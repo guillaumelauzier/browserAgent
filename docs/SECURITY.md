@@ -276,6 +276,26 @@ Now:
 
 Limitations: http keys to LAN hosts are no longer sent (use https or a localhost tunnel); scrubbing is pattern-based and cannot recognise every vendor format, so the verbatim key is also removed where known; Google tokens are obtained through `chrome.identity` and were not exercised against real Google (synthetic tests only).
 
+## GitHub issues for QA findings (#356)
+
+Source: [GitHubClient](../src/integrations/github/GitHubClient.ts), [IssuePublisher](../src/qa/issues/IssuePublisher.ts). Tests: [qa-issue-publish](../tests/integration/qa-issue-publish.test.ts), against a mock only. Details: [QA-GITHUB-ISSUES.md](QA-GITHUB-ISSUES.md).
+
+* The owner's fine-grained token is bound to `https://api.github.com`, follows no redirect and is never returned to the panel. Access to that host is requested from the owner's click through the optional host permission; the manifest is unchanged.
+* The repository comes only from the owner's entry. Page text, reports, models and texts read from GitHub cannot choose repository, labels or action, and are shown escaped.
+* Each post needs its own approval, bound to a digest of repository, visibility, account, action, target and exact text, single-use and valid for 10 minutes. Everything is read again before the post.
+* The intent is saved first and the request is sent once. An unclear outcome blocks further posts for the finding until it is reconciled by reading.
+* The client has no call that edits, closes or deletes.
+
+## Retests of QA findings (#357)
+
+Source: [RetestService](../src/qa/retest/RetestService.ts), [outcome](../src/qa/retest/outcome.ts), [origin](../src/qa/retest/origin.ts). Tests: [qa-retest](../tests/integration/qa-retest.test.ts), [qa-retest-comment](../tests/integration/qa-retest-comment.test.ts), with a synthetic runner only. Details: [QA-RETESTS.md](QA-RETESTS.md).
+
+* This version has no runner, so nothing opens a site. No permission was added.
+* A build notification is untrusted: it may name a build for a project the owner set up, and any other field refuses it. The site address, the limits and the repository come only from the owner.
+* The runner's answer is untrusted too. The address must equal the owner's exact origin and the page must confirm the build; otherwise the result is *not verified*.
+* A run is claimed on disk before it starts. The stop switch is checked in the same transaction and survives a restart.
+* A retest comment needs its own approval like every post, and goes only to the linked issue.
+
 ## Approval expiry and stale targets (#24)
 
 Source: [`ApprovalManager`](../src/security/approval/ApprovalManager.ts),

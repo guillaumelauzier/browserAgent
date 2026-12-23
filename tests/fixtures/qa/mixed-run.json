@@ -1,0 +1,721 @@
+{
+  "schema": "qa-report/1",
+  "runState": "Incomplete",
+  "incompleteBecause": [
+    "The run stopped before its end.",
+    "1 planned item was not run.",
+    "1 planned item was blocked.",
+    "1 check did not run."
+  ],
+  "filter": {},
+  "totals": {
+    "findings": 4,
+    "confirmed": 1,
+    "intermittent": 1,
+    "hypothesis": 1,
+    "untested": 1,
+    "critical": 1,
+    "high": 1,
+    "medium": 1,
+    "low": 1,
+    "P0": 1,
+    "P1": 1,
+    "P2": 2,
+    "P3": 0,
+    "blockers": 1,
+    "barriers": 1,
+    "widespread": 2,
+    "repeats": 2,
+    "not-retested": 4,
+    "passed": 0,
+    "failed": 0,
+    "blocked": 0
+  },
+  "shown": {
+    "counts": {
+      "findings": 4,
+      "confirmed": 1,
+      "intermittent": 1,
+      "hypothesis": 1,
+      "untested": 1,
+      "critical": 1,
+      "high": 1,
+      "medium": 1,
+      "low": 1,
+      "P0": 1,
+      "P1": 1,
+      "P2": 2,
+      "P3": 0,
+      "blockers": 1,
+      "barriers": 1,
+      "widespread": 2,
+      "repeats": 2,
+      "not-retested": 4,
+      "passed": 0,
+      "failed": 0,
+      "blocked": 0
+    },
+    "findings": [
+      "qaf1_522a234b3e427c2e0c76120ccd1bdcc8",
+      "qaf1_c9472cabb97273387e651d0990fa17dc",
+      "qaf1_c4f9df83ea94333742b84fa1b587f829",
+      "qaf1_0981dacd1317a393cb63be413cfe831b"
+    ]
+  },
+  "run": {
+    "facts": {
+      "id": "run-1",
+      "startedAt": 1767603600000,
+      "endedAt": 1767604354000,
+      "status": "partial",
+      "coverage": [
+        {
+          "area": "journey",
+          "name": "Buy an item",
+          "outcome": "tested"
+        },
+        {
+          "area": "journey",
+          "name": "Return an item",
+          "outcome": "blocked",
+          "reason": "The sign-in page asked for a code"
+        },
+        {
+          "area": "journey",
+          "name": "Change the address",
+          "outcome": "not-run"
+        },
+        {
+          "area": "role",
+          "name": "Buyer",
+          "outcome": "tested"
+        },
+        {
+          "area": "device",
+          "name": "Phone 390x844",
+          "outcome": "tested"
+        },
+        {
+          "area": "device",
+          "name": "Watch",
+          "outcome": "unsupported",
+          "reason": "This size cannot be emulated"
+        },
+        {
+          "area": "route",
+          "name": "/checkout",
+          "outcome": "tested"
+        }
+      ]
+    },
+    "leftOut": 0,
+    "findings": {
+      "schema": "qa-findings/1",
+      "observations": [
+        {
+          "id": "obs-1",
+          "runId": "run-1",
+          "projectKey": "qp_00000000000000000000000000000354",
+          "basis": "observed",
+          "component": "checkout-form",
+          "rule": "save-persists",
+          "failureCondition": "Saved order is missing after reload",
+          "title": "Order is lost after saving",
+          "build": "build-41",
+          "route": "/checkout",
+          "viewport": {
+            "width": 390,
+            "height": 844,
+            "name": "phone"
+          },
+          "locale": "en-GB",
+          "userState": "signed in as synthetic buyer",
+          "expected": "The order is listed after a reload",
+          "actual": "The list is empty",
+          "steps": [
+            "Open the checkout",
+            "Press Save",
+            "Reload the page"
+          ],
+          "attempts": 3,
+          "failures": 3,
+          "audience": {
+            "label": "buyers",
+            "reach": "most"
+          },
+          "workaround": "Save twice",
+          "severity": {
+            "level": "high",
+            "rationale": "The order has to be entered again"
+          },
+          "impact": {
+            "blocksCriticalPath": true,
+            "accessibilityBarrier": false
+          },
+          "confidence": "high",
+          "acceptanceTest": "A saved order is listed after a reload",
+          "observedAt": 1767603601000,
+          "formFields": [],
+          "evidence": [
+            {
+              "kind": "text",
+              "ref": "log-1",
+              "text": "Save finished without a body"
+            },
+            {
+              "kind": "image",
+              "ref": "shot-1m",
+              "note": "Order list",
+              "maskedRegions": 1
+            },
+            {
+              "kind": "withheld",
+              "reason": "unsupported-kind"
+            }
+          ]
+        },
+        {
+          "id": "obs-2",
+          "runId": "run-1",
+          "projectKey": "qp_00000000000000000000000000000354",
+          "basis": "observed",
+          "component": "checkout-form",
+          "rule": "save-persists",
+          "failureCondition": "Saved order is missing after reload",
+          "title": "Order is lost after saving",
+          "build": "build-41",
+          "route": "/checkout",
+          "viewport": {
+            "width": 390,
+            "height": 844,
+            "name": "phone"
+          },
+          "locale": "en-GB",
+          "userState": "signed in as synthetic buyer",
+          "expected": "The order is listed after a reload",
+          "actual": "The list is empty",
+          "steps": [
+            "Open the checkout",
+            "Press Save",
+            "Reload the page"
+          ],
+          "attempts": 3,
+          "failures": 3,
+          "audience": {
+            "label": "buyers",
+            "reach": "most"
+          },
+          "workaround": "Save twice",
+          "severity": {
+            "level": "high",
+            "rationale": "The order has to be entered again"
+          },
+          "impact": {
+            "blocksCriticalPath": true,
+            "accessibilityBarrier": false
+          },
+          "confidence": "high",
+          "acceptanceTest": "A saved order is listed after a reload",
+          "observedAt": 1767603602000,
+          "formFields": [],
+          "evidence": [
+            {
+              "kind": "text",
+              "ref": "log-1",
+              "text": "Second try, same result"
+            }
+          ]
+        },
+        {
+          "id": "obs-3",
+          "runId": "run-1",
+          "projectKey": "qp_00000000000000000000000000000354",
+          "basis": "observed",
+          "component": "checkout-form",
+          "rule": "save-persists",
+          "failureCondition": "Saved order is missing after reload",
+          "title": "Order is lost after saving",
+          "build": "build-41",
+          "route": "/orders",
+          "viewport": {
+            "width": 1280,
+            "height": 800,
+            "name": "laptop"
+          },
+          "locale": "en-GB",
+          "userState": "signed in as synthetic buyer",
+          "expected": "The order is listed after a reload",
+          "actual": "The list is empty",
+          "steps": [
+            "Open the checkout",
+            "Press Save",
+            "Reload the page"
+          ],
+          "attempts": 3,
+          "failures": 3,
+          "audience": {
+            "label": "staff",
+            "reach": "some"
+          },
+          "workaround": "Save twice",
+          "severity": {
+            "level": "high",
+            "rationale": "The order has to be entered again"
+          },
+          "impact": {
+            "blocksCriticalPath": true,
+            "accessibilityBarrier": false
+          },
+          "confidence": "high",
+          "acceptanceTest": "A saved order is listed after a reload",
+          "observedAt": 1767603603000,
+          "formFields": [],
+          "evidence": []
+        },
+        {
+          "id": "obs-4",
+          "runId": "run-1",
+          "projectKey": "qp_00000000000000000000000000000354",
+          "basis": "observed",
+          "component": "menu",
+          "rule": "opens",
+          "failureCondition": "The menu stays closed",
+          "title": "Menu does not always open",
+          "build": "build-41",
+          "route": "/checkout",
+          "viewport": {
+            "width": 390,
+            "height": 844,
+            "name": "phone"
+          },
+          "locale": "en-GB",
+          "userState": "signed in as synthetic buyer",
+          "expected": "The order is listed after a reload",
+          "actual": "The list is empty",
+          "steps": [
+            "Open the checkout",
+            "Press Save",
+            "Reload the page"
+          ],
+          "attempts": 3,
+          "failures": 1,
+          "audience": {
+            "label": "buyers",
+            "reach": "most"
+          },
+          "workaround": "Save twice",
+          "severity": {
+            "level": "medium",
+            "rationale": "A second press helps"
+          },
+          "impact": {
+            "blocksCriticalPath": false,
+            "accessibilityBarrier": true
+          },
+          "confidence": "high",
+          "acceptanceTest": "The menu opens on the first press",
+          "observedAt": 1767603604000,
+          "formFields": [],
+          "evidence": []
+        },
+        {
+          "id": "obs-5",
+          "runId": "run-1",
+          "projectKey": "qp_00000000000000000000000000000354",
+          "basis": "opinion",
+          "component": "hero",
+          "rule": "copy-clear",
+          "failureCondition": "The headline names no benefit",
+          "title": "Headline is vague",
+          "build": "build-41",
+          "route": "/checkout",
+          "viewport": {
+            "width": 390,
+            "height": 844,
+            "name": "phone"
+          },
+          "locale": "en-GB",
+          "userState": "signed in as synthetic buyer",
+          "expected": "The order is listed after a reload",
+          "actual": "The list is empty",
+          "steps": [
+            "Open the checkout",
+            "Press Save",
+            "Reload the page"
+          ],
+          "attempts": 3,
+          "failures": 3,
+          "audience": {
+            "label": "buyers",
+            "reach": "most"
+          },
+          "workaround": "Save twice",
+          "severity": {
+            "level": "low",
+            "rationale": "Visitors may leave"
+          },
+          "impact": {
+            "blocksCriticalPath": false,
+            "accessibilityBarrier": false
+          },
+          "confidence": "high",
+          "acceptanceTest": "A saved order is listed after a reload",
+          "observedAt": 1767603605000,
+          "formFields": [],
+          "evidence": []
+        },
+        {
+          "id": "obs-6",
+          "runId": "run-1",
+          "projectKey": "qp_00000000000000000000000000000354",
+          "basis": "observed",
+          "component": "refund-form",
+          "rule": "submits",
+          "failureCondition": "The refund is not sent",
+          "title": "Refund form",
+          "build": "build-41",
+          "route": "/checkout",
+          "viewport": {
+            "width": 390,
+            "height": 844,
+            "name": "phone"
+          },
+          "locale": "en-GB",
+          "userState": "signed in as synthetic buyer",
+          "expected": "The order is listed after a reload",
+          "actual": "The list is empty",
+          "steps": [
+            "Open the checkout",
+            "Press Save",
+            "Reload the page"
+          ],
+          "attempts": 0,
+          "failures": 0,
+          "audience": {
+            "label": "buyers",
+            "reach": "most"
+          },
+          "workaround": "Save twice",
+          "severity": {
+            "level": "critical",
+            "rationale": "Money is involved"
+          },
+          "impact": {
+            "blocksCriticalPath": true,
+            "accessibilityBarrier": false
+          },
+          "confidence": "high",
+          "acceptanceTest": "A saved order is listed after a reload",
+          "observedAt": 1767603606000,
+          "formFields": [],
+          "evidence": []
+        },
+        {
+          "id": "obs-7",
+          "runId": "run-1",
+          "projectKey": "qp_00000000000000000000000000000354",
+          "basis": "observed",
+          "component": "footer",
+          "rule": "links-work",
+          "failureCondition": "A footer link is broken",
+          "title": "Order is lost after saving",
+          "build": "build-41",
+          "route": "/checkout",
+          "viewport": {
+            "width": 390,
+            "height": 844,
+            "name": "phone"
+          },
+          "locale": "en-GB",
+          "userState": "signed in as synthetic buyer",
+          "expected": "The order is listed after a reload",
+          "actual": "The list is empty",
+          "steps": [
+            "Open the checkout",
+            "Press Save",
+            "Reload the page"
+          ],
+          "attempts": 3,
+          "failures": 0,
+          "audience": {
+            "label": "buyers",
+            "reach": "most"
+          },
+          "workaround": "Save twice",
+          "severity": {
+            "level": "high",
+            "rationale": "The order has to be entered again"
+          },
+          "impact": {
+            "blocksCriticalPath": true,
+            "accessibilityBarrier": false
+          },
+          "confidence": "high",
+          "acceptanceTest": "A saved order is listed after a reload",
+          "observedAt": 1767603607000,
+          "formFields": [],
+          "evidence": []
+        }
+      ],
+      "overrides": [],
+      "defects": [
+        {
+          "fingerprint": "qaf1_522a234b3e427c2e0c76120ccd1bdcc8",
+          "projectKey": "qp_00000000000000000000000000000354",
+          "component": "checkout-form",
+          "rule": "save-persists",
+          "failureCondition": "Saved order is missing after reload",
+          "title": "Order is lost after saving",
+          "state": "confirmed",
+          "stateReason": "It failed every time under the conditions where it fails.",
+          "expected": "The order is listed after a reload",
+          "actual": "The list is empty",
+          "steps": [
+            "Open the checkout",
+            "Press Save",
+            "Reload the page"
+          ],
+          "workaround": "Save twice",
+          "acceptanceTest": "A saved order is listed after a reload",
+          "severity": {
+            "level": "high",
+            "rationale": "The order has to be entered again"
+          },
+          "impact": {
+            "blocksCriticalPath": true,
+            "accessibilityBarrier": false
+          },
+          "reach": "most",
+          "confidence": "high",
+          "priority": {
+            "level": "P0",
+            "explanation": "P0: high severity, blocks a critical path, affects most of the audience.",
+            "calculated": {
+              "level": "P0",
+              "points": 6,
+              "explanation": "P0: high severity, blocks a critical path, affects most of the audience."
+            }
+          },
+          "frequency": {
+            "failures": 9,
+            "attempts": 9
+          },
+          "builds": [
+            "build-41"
+          ],
+          "routes": [
+            "/checkout",
+            "/orders"
+          ],
+          "viewports": [
+            "1280x800",
+            "390x844"
+          ],
+          "userStates": [
+            "signed in as synthetic buyer"
+          ],
+          "audiences": [
+            "buyers",
+            "staff"
+          ],
+          "withheldEvidence": [
+            "There is no redaction for this kind of evidence."
+          ],
+          "occurrences": [
+            "run-1/obs-1",
+            "run-1/obs-2",
+            "run-1/obs-3"
+          ]
+        },
+        {
+          "fingerprint": "qaf1_c9472cabb97273387e651d0990fa17dc",
+          "projectKey": "qp_00000000000000000000000000000354",
+          "component": "menu",
+          "rule": "opens",
+          "failureCondition": "The menu stays closed",
+          "title": "Menu does not always open",
+          "state": "intermittent",
+          "stateReason": "It both failed and passed under the same conditions.",
+          "expected": "The order is listed after a reload",
+          "actual": "The list is empty",
+          "steps": [
+            "Open the checkout",
+            "Press Save",
+            "Reload the page"
+          ],
+          "workaround": "Save twice",
+          "acceptanceTest": "The menu opens on the first press",
+          "severity": {
+            "level": "medium",
+            "rationale": "A second press helps"
+          },
+          "impact": {
+            "blocksCriticalPath": false,
+            "accessibilityBarrier": true
+          },
+          "reach": "most",
+          "confidence": "high",
+          "priority": {
+            "level": "P1",
+            "explanation": "P1: medium severity, is an accessibility barrier, affects most of the audience.",
+            "calculated": {
+              "level": "P1",
+              "points": 5,
+              "explanation": "P1: medium severity, is an accessibility barrier, affects most of the audience."
+            }
+          },
+          "frequency": {
+            "failures": 1,
+            "attempts": 3
+          },
+          "builds": [
+            "build-41"
+          ],
+          "routes": [
+            "/checkout"
+          ],
+          "viewports": [
+            "390x844"
+          ],
+          "userStates": [
+            "signed in as synthetic buyer"
+          ],
+          "audiences": [
+            "buyers"
+          ],
+          "withheldEvidence": [],
+          "occurrences": [
+            "run-1/obs-4"
+          ]
+        }
+      ],
+      "hypotheses": [
+        {
+          "fingerprint": "qaf1_c4f9df83ea94333742b84fa1b587f829",
+          "projectKey": "qp_00000000000000000000000000000354",
+          "component": "hero",
+          "rule": "copy-clear",
+          "failureCondition": "The headline names no benefit",
+          "title": "Headline is vague",
+          "state": "hypothesis",
+          "stateReason": "It is a reviewer’s or model’s opinion, not a measured failure.",
+          "expected": "The order is listed after a reload",
+          "actual": "The list is empty",
+          "steps": [
+            "Open the checkout",
+            "Press Save",
+            "Reload the page"
+          ],
+          "workaround": "Save twice",
+          "acceptanceTest": "A saved order is listed after a reload",
+          "severity": {
+            "level": "low",
+            "rationale": "Visitors may leave"
+          },
+          "impact": {
+            "blocksCriticalPath": false,
+            "accessibilityBarrier": false
+          },
+          "reach": "most",
+          "confidence": "medium",
+          "priority": {
+            "level": "P2",
+            "explanation": "P2: low severity, affects most of the audience.",
+            "calculated": {
+              "level": "P2",
+              "points": 2,
+              "explanation": "P2: low severity, affects most of the audience."
+            }
+          },
+          "frequency": {
+            "failures": 3,
+            "attempts": 3
+          },
+          "builds": [
+            "build-41"
+          ],
+          "routes": [
+            "/checkout"
+          ],
+          "viewports": [
+            "390x844"
+          ],
+          "userStates": [
+            "signed in as synthetic buyer"
+          ],
+          "audiences": [
+            "buyers"
+          ],
+          "withheldEvidence": [],
+          "occurrences": [
+            "run-1/obs-5"
+          ]
+        }
+      ],
+      "untested": [
+        {
+          "fingerprint": "qaf1_0981dacd1317a393cb63be413cfe831b",
+          "projectKey": "qp_00000000000000000000000000000354",
+          "component": "refund-form",
+          "rule": "submits",
+          "failureCondition": "The refund is not sent",
+          "title": "Refund form",
+          "state": "untested",
+          "stateReason": "The check did not run.",
+          "expected": "The order is listed after a reload",
+          "actual": "The list is empty",
+          "steps": [
+            "Open the checkout",
+            "Press Save",
+            "Reload the page"
+          ],
+          "workaround": "Save twice",
+          "acceptanceTest": "A saved order is listed after a reload",
+          "severity": {
+            "level": "critical",
+            "rationale": "Money is involved"
+          },
+          "impact": {
+            "blocksCriticalPath": true,
+            "accessibilityBarrier": false
+          },
+          "reach": "most",
+          "confidence": "low",
+          "priority": {
+            "level": "P2",
+            "explanation": "P2: critical severity, blocks a critical path, affects most of the audience, limited to P2 because it is not established.",
+            "calculated": {
+              "level": "P2",
+              "points": 7,
+              "explanation": "P2: critical severity, blocks a critical path, affects most of the audience, limited to P2 because it is not established."
+            }
+          },
+          "frequency": {
+            "failures": 0,
+            "attempts": 0
+          },
+          "builds": [
+            "build-41"
+          ],
+          "routes": [
+            "/checkout"
+          ],
+          "viewports": [
+            "390x844"
+          ],
+          "userStates": [
+            "signed in as synthetic buyer"
+          ],
+          "audiences": [
+            "buyers"
+          ],
+          "withheldEvidence": [],
+          "occurrences": [
+            "run-1/obs-6"
+          ]
+        }
+      ]
+    }
+  },
+  "annotations": []
+}

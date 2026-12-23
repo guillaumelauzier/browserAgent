@@ -102,6 +102,15 @@ import { sheetsClientTransport, sheetsClientWorkbook } from '../../src/crm/trans
 import { newId } from '../../src/shared/util/id';
 import { originOf } from '../../src/shared/util/url';
 import { MemoryStore, openMemoryDatabase } from '../../src/storage/memory/MemoryStore';
+import { GITHUB_API } from '../../src/integrations/github/GitHubClient';
+import { GitHubTokenStore } from '../../src/integrations/github/GitHubTokenStore';
+import { IssuePublisher } from '../../src/qa/issues/IssuePublisher';
+import { IssueStore, openQaIssuesDatabase } from '../../src/qa/issues/IssueStore';
+import { LocalProjectRepositories } from '../../src/qa/issues/projectRepository';
+import { RetestService } from '../../src/qa/retest/RetestService';
+import { RetestStore, openQaRetestsDatabase } from '../../src/qa/retest/RetestStore';
+import { retestRunner } from '../../src/qa/retest/runner';
+import { QaReportStore, openQaDatabase } from '../../src/qa/store/QaReportStore';
 import { CandidateService } from '../../src/candidate/service';
 import { CandidateStore, openCandidateDatabase } from '../../src/candidate/store';
 import { TaskMemory } from '../../src/agent/context/taskMemory';
@@ -252,6 +261,46 @@ const memoryStore = new MemoryStore({
 });
 // Retention applies whether or not memory is on: expired records are removed at every worker start.
 void memoryStore.purgeExpired().catch((e: unknown) => log.warn('memory purge failed', { error: String(e) }));
+// QA reports (#355): their own database, local only.
+let qaDbPromise: Promise<IDBDatabase> | null = null;
+const qaReportStore = new QaReportStore({
+  getDb: () => (qaDbPromise ??= openQaDatabase().catch((e: unknown) => {
+    qaDbPromise = null;
+    throw e;
+  })),
+});
+// Retests of QA findings (#357). There is no runner yet, so nothing here opens a page.
+let qaRetestsDbPromise: Promise<IDBDatabase> | null = null;
+const qaRetests = new RetestService({
+  runs: qaReportStore,
+  store: new RetestStore(() => (qaRetestsDbPromise ??= openQaRetestsDatabase().catch((e: unknown) => {
+    qaRetestsDbPromise = null;
+    throw e;
+  }))),
+  ...(retestRunner && { runner: retestRunner }),
+  loadPrivateAddresses: () => researchSessions.list(),
+});
+// A retest that a stopped worker left open is closed as not verified, never started again.
+void qaRetests.recover().catch((e: unknown) => log.warn('QA retest recovery failed', { error: String(e) }));
+// GitHub issues for QA findings (#356). E2E builds use the mock in tests/e2e/mockGitHub.mjs; no test reaches GitHub.
+const githubBase = import.meta.env.MODE === 'e2e' ? `${E2E_ORIGIN}/mock-github` : GITHUB_API;
+const githubTokens = new GitHubTokenStore(chromeLocalArea(), githubBase);
+const qaRepositories = new LocalProjectRepositories(chromeLocalArea());
+let qaIssuesDbPromise: Promise<IDBDatabase> | null = null;
+const qaIssuePublisher = new IssuePublisher({
+  runs: qaReportStore,
+  retests: qaRetests,
+  store: new IssueStore(() => (qaIssuesDbPromise ??= openQaIssuesDatabase().catch((e: unknown) => {
+    qaIssuesDbPromise = null;
+    throw e;
+  }))),
+  targets: qaRepositories,
+  tokens: githubTokens,
+  hasAccess: () => (import.meta.env.MODE === 'e2e' ? Promise.resolve(true) : chrome.permissions.contains({ origins: [`${GITHUB_API}/*`] })),
+  loadPrivateAddresses: () => researchSessions.list(),
+  audit: { append: (e) => audit.append(e) },
+  github: { base: githubBase },
+});
 // Candidate profile (#342): its own database, handed only to its own routes.
 let candidateDbPromise: Promise<IDBDatabase> | null = null;
 const candidate = new CandidateService({
@@ -790,6 +839,10 @@ chrome.alarms?.onAlarm.addListener((a) => {
 chrome.alarms?.onAlarm.addListener((a) => {
   if (a.name === 'bia-research-loop') void sessionTabs.retryGrouping().catch(() => undefined);
 });
+// Projects with scheduled retests (#357) are looked at when they are due; each has its own interval in hours.
+chrome.alarms?.onAlarm.addListener((a) => {
+  if (a.name === 'bia-research-loop') void qaRetests.lookForBuilds().catch((e: unknown) => log.warn('QA retest check failed', { error: String(e) }));
+});
 // A rollover interrupted by a restart is reconciled (and a committed one adopted) before any loop continues.
 void loopRollover
   .recover()
@@ -932,7 +985,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (!isExtensionPageSender(sender, chrome.runtime.id, chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: `${E2E_ORIGIN}/mock-google/oauth2/tokeninfo` }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, profiles: verificationProfiles, recoveryAccount: async () => { await google.getToken([SCOPES.driveFile], false); return google.currentAccountId([SCOPES.driveFile]); }, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, connections: crmConnections, sheets: crmSheets, readProfile: url => readSelectedProfile(tabs, url, async u => checkDomain(u, (await settings.get()).domainPolicy).allowed) }, memory: { store: memoryStore }, projects, capabilities: capabilityRuns, diagnostics, verification: humanVerification, build: BUILD_INFO, candidate: { service: candidate } }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: `${E2E_ORIGIN}/mock-google/oauth2/tokeninfo` }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, profiles: verificationProfiles, recoveryAccount: async () => { await google.getToken([SCOPES.driveFile], false); return google.currentAccountId([SCOPES.driveFile]); }, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, connections: crmConnections, sheets: crmSheets, readProfile: url => readSelectedProfile(tabs, url, async u => checkDomain(u, (await settings.get()).domainPolicy).allowed) }, memory: { store: memoryStore }, qa: { store: qaReportStore, loadPrivateAddresses: () => researchSessions.list() }, qaIssues: { publisher: qaIssuePublisher, targets: qaRepositories, tokens: githubTokens }, qaRetests, projects, capabilities: capabilityRuns, diagnostics, verification: humanVerification, build: BUILD_INFO, candidate: { service: candidate } }).then(sendResponse);
   return true;
 });
 

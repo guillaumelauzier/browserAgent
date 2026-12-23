@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Fictional Garden Club (clean)</title>
+<style>
+  body { font: 16px/1.5 sans-serif; margin: 0; background: #fff; color: #222; }
+  main { padding: 16px; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .skip:not(:focus) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  a { color: #0645ad; }
+  .icon { width: 24px; height: 24px; padding: 0; border: 1px solid #333; }
+  input[type=text], input[type=email] { border: 1px solid #767676; padding: 8px; }
+  .edge1 { color: #767676; }            /* 4.54:1 on white */
+  .large { color: #949494; font-size: 24px; } /* 3.03:1, large */
+  .bold { color: #949494; font-size: 18.6667px; font-weight: 700; }
+  .alpha { background: #000; } .alpha p { color: rgba(255,255,255,.6); margin: 0; }
+  .logo { color: #bbb; }
+  .photo { background-image: linear-gradient(#fff, #000); color: #888; }
+  .tiny { display: inline-block; width: 16px; height: 16px; background: #333; border: 0; padding: 0; }
+  .far .tiny { margin: 0 20px; }
+</style></head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<header><span class="logo" id="logo">Garden Club</span>
+  <nav aria-label="Main"><a href="#one">Plants</a> <a href="#two">Tools and advice</a></nav></header>
+<main id="content">
+  <h1>Plants</h1>
+  <h2 id="one">Search</h2>
+  <button class="icon" id="search" aria-label="Search">⌕</button>
+  <button class="icon" id="close"><svg width="12" height="12" aria-hidden="true"><path d="M0 0L12 12"/></svg><span class="sr">Close</span></button>
+  <p>Read the <a href="#two" id="inline">planting notes</a> before you start with a new bed in the garden.</p>
+  <h2 id="two">Join</h2>
+  <form>
+    <label for="mail">E-mail</label> <input type="email" id="mail" aria-invalid="true" aria-describedby="mail-error">
+    <span id="mail-error">Enter an address such as name@example.com.</span>
+    <label for="phone">Phone</label> <input type="text" id="phone">
+    <label><input type="checkbox" id="news"> Send me the newsletter</label>
+    <button disabled style="color:#aaa;background:#eee" id="off">Join later</button>
+  </form>
+  <img id="rose" alt="A red rose" width="40" height="40" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+  <img id="line" alt="" width="40" height="4" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+  <p class="edge1" id="edge">Just enough contrast.</p>
+  <p class="large" id="large">Large text needs less.</p>
+  <p class="bold" id="bold">So does bold text of 14 points.</p>
+  <div class="alpha"><p id="alpha">Half transparent white on black.</p></div>
+  <p class="photo" id="photo">Text on a gradient.</p>
+  <div class="far"><button class="tiny" id="far1" aria-label="First"></button><button class="tiny" id="far2" aria-label="Second"></button></div>
+  <div id="custom" role="checkbox" aria-checked="false" tabindex="0">Water daily</div>
+</main>
+</body></html>

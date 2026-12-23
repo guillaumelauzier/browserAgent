@@ -10,6 +10,7 @@ const NAV: { id: PageId; label: string }[] = [
   { id: 'research', label: 'Research' },
   { id: 'loop', label: 'Loop' },
   { id: 'workflows', label: 'Workflows' },
+  { id: 'qa', label: 'QA' },
   { id: 'control', label: 'Browser' },
   { id: 'history', label: 'History' },
   { id: 'settings', label: 'Settings' },

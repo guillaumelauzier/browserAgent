@@ -51,9 +51,12 @@ import type { CrmView, ReviewAction } from '../../crm/service';
 import type { SyncJob } from '../../crm/sync';
 import type { CandidateRequest, CandidateResponseMap } from './candidateMessages';
 import type { MemoryRequest, MemoryResponseMap } from './memoryMessages';
+import type { QaIssueRequest, QaIssueResponseMap } from './qaIssueMessages';
 import type { ProjectRequest, ProjectResponseMap } from './projectMessages';
 import type { CapabilityRequest, CapabilityResponseMap } from './capabilityMessages';
 import type { CapabilityRunView } from '../../capabilities/types';
+import type { QaRequest, QaResponseMap } from './qaMessages';
+import type { QaRetestRequest, QaRetestResponseMap } from './qaRetestMessages';
 import type { BuildInfo } from '../buildInfo';
 import type { DiagnosticsFile, SelfTestResult } from './diagnostics';
 
@@ -330,6 +333,12 @@ export type UiRequest =
   | { type: 'orchRegisterSharingSet'; projectId: string; shared: boolean }
   // Project memory (M9, #10).
   | MemoryRequest
+  // QA reports (#355).
+  | QaRequest
+  // GitHub issues for QA findings (#356).
+  | QaIssueRequest
+  // Retests of QA findings (#357).
+  | QaRetestRequest
   // Project profiles and run plans (#344).
   | ProjectRequest
   // Runs of a registered feature (#370).
@@ -337,7 +346,7 @@ export type UiRequest =
   // Candidate profile (#342).
   | CandidateRequest;
 
-export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap, CapabilityResponseMap, CandidateResponseMap {
+export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap, QaResponseMap, QaIssueResponseMap, QaRetestResponseMap, CapabilityResponseMap, CandidateResponseMap {
   executeAction: ActionResult;
   getActiveTab: TabInfo | null;
   getSettings: Settings;

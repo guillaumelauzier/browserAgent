@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Fictional editor with a trap</title>
+<style>
+  body { font: 16px/1.5 sans-serif; margin: 0; background: #fff; color: #222; }
+  main { padding: 16px; }
+  button, a, input { margin: 4px; min-height: 28px; font-size: 16px; }
+  a { color: #0645ad; }
+  input { border: 1px solid #555; }
+  [role=menu], .dialog { border: 1px solid #333; padding: 12px; background: #fff; width: 260px; }
+  [role=menuitem] { padding: 6px; }
+</style></head>
+<body>
+<main><h1>Notes</h1>
+  <button id="before">Before</button>
+  <div id="editor"><button id="bold">Bold</button><button id="italic">Italic</button></div>
+  <button id="after">After</button></main>
+<script>
+// Tab and Shift+Tab go round in the editor. ?escape: Escape lets go. ?back: Shift+Tab works.
+const q = location.search, ids = ['bold', 'italic'];
+let on = true;
+document.getElementById('editor').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && q === '?escape') on = false;
+  if (e.key !== 'Tab' || !on || (e.shiftKey && q === '?back')) return;
+  e.preventDefault();
+  document.getElementById(ids[1 - ids.indexOf(e.target.id)]).focus();
+});
+</script>
+</body></html>
