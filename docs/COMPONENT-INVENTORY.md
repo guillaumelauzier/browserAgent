@@ -94,6 +94,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `src/browser/verification` | COMPLETE | 1 | 74 | 0 | - | BrowserActionVerifier; no direct test file, exercised by browser-controller integration test and E2E. | no open issue |
 | `src/business` | PARTIAL | 5 | 837 | 1 | 28 | Pure business record schema, validator, derived field status and identity comparison (#343); unit tests on synthetic companies. Not wired into the extension. | #367, #368, #369 |
 | `src/business/website` | PARTIAL | 6 | 1226 | 3 | 81 | Address checks, page choice, fact extraction and a bounded inspection run for approved company websites (#367); 100 synthetic sites with an answer key. Facts map to the business record. Not connected to the browser; waits for #344. | #367 |
+| `src/business/sheets` | PARTIAL | 4 | 529 | 1 | 26 | Partner and competitor rows, proposed diff, approved writes with read-back and change alerts (#369); 100 synthetic companies on an in-memory worksheet. Not wired into the extension. | #369, #370 |
 | `src/candidate` | COMPLETE | 9 | 968 | 2 | - | Local candidate profile and evidence-backed drafts (#342), no model or external service; candidate-profile and candidate-privacy tests, candidate-profile.spec.ts E2E. | no open issue |
 | `src/crm` | NEEDS VERIFICATION | 16 | 2588 | 9 | 121 | CRM review queue, capture, ICP, mapping, dedup, append and new worksheet (#71-#75 closed, #76 code merged); fake Sheets only, crm.spec.ts E2E. Live Google Sheets run pending owner authorization. | #70, #76 |
 | `src/crm/connections` | NEEDS VERIFICATION | 6 | 1496 | 3 | 51 | Connections export import: streaming CSV reader, row dispositions, staging store and import run over the verified sync; fake Sheets only, crm-connections.spec.ts E2E. No live Google Sheets run. | #358 |
@@ -103,6 +104,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `src/integrations/jobs` | COMPLETE | 3 | 367 | 2 | 35 | Job-source registry, permission decision and manual vacancy parsing (#341); data only, no adapter. job-sources.test.ts, job-sources-ui.test.tsx. Every source awaits owner review. | #341 |
 | `src/integrations/table` | COMPLETE | 5 | 331 | 2 | 24 | Local table store, A1 notation, CSV, header drift (#14); unit and integration tests, data.spec.ts E2E. | no open issue |
 | `src/jobs` | NEEDS VERIFICATION | 5 | 1251 | 3 | 32 | TableJobRunner with column-drift detection (#14 closed); table-jobs integration test against fake Sheets; no live Sheets run. | #5 |
+| `src/projects` | COMPLETE | 6 | 1233 | 3 | - | Project profiles, page scope, reviewed run plans and the guard BrowserController asks (#344); project-scope, project-runs and project-settings-ui tests, projects.spec.ts E2E. Local only; synthetic sites. | no open issue |
 | `src/qa` | COMPLETE | 0 | 0 | 0 | - | Directory only (no own files). | no open issue |
 | `src/qa/content` | PARTIAL | 11 | 1272 | 4 | 47 | Content review (#353): content map, English wording rules, comparison of two audiences, reviewer decisions, check against the page; unit tests on synthetic pages, scored against judgements by an engineering agent (QA-CONTENT-REVIEW.md). Panel not mounted, nothing saved, human scoring open; #339 and #349 not merged. | #353, #339, #349 |
 | `src/qa/runtime` | PARTIAL | 6 | 1241 | 3 | 35 | Runtime checks (#352): bounded page observer, lab values, owner budgets, observations for #354; unit tests and qa-runtime.spec.ts E2E on synthetic pages (QA-RUNTIME-CHECKS.md). No UI or journey uses it yet; not live-certified. | #352, #337, #344, #349 |
@@ -151,6 +153,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `tests/orchestrationFixtures.ts` | COMPLETE | 1 | 42 | 0 | - | Synthetic orchestration fixtures. | no open issue |
 | `tests/perf` | COMPLETE | 3 | 817 | 3 | - | Perf benches (npm run bench:*; #59), not part of npm test. | no open issue |
 | `tests/privacyCanaries.ts` | COMPLETE | 1 | 31 | 0 | - | Synthetic canary strings for privacy tests. | no open issue |
+| `tests/projectFixtures.ts` | COMPLETE | 1 | 81 | 3 | - | Five synthetic projects shared by the project tests (#344). | no open issue |
 | `tests/runRecordFixtures.ts` | COMPLETE | 1 | 82 | 0 | - | Synthetic run records, one per kind of project work (#337). | no open issue |
 | `tests/security` | COMPLETE | 1 | 214 | 0 | - | Adversarial fixture builders used by security tests. | no open issue |
 | `tests/setup.ts` | COMPLETE | 1 | 26 | 0 | - | Vitest setup (fake IndexedDB, chrome stubs). | no open issue |
