@@ -89,7 +89,7 @@ function open(name: string, factory: IDBFactory): Promise<IDBDatabase> {
   });
 }
 
-export class ConnectionsStore implements CrmJobRepo {
+export class ConnectionsStore implements Pick<CrmJobRepo, 'getJob' | 'putJob'> {
   private db?: Promise<IDBDatabase>;
   /** Changes when stored CRM data is deleted: a preview made before that is no longer valid. */
   generation = 0;
@@ -195,17 +195,13 @@ export class ConnectionsStore implements CrmJobRepo {
     await this.write((s) => void s('jobs').delete(id));
   }
 
-  // The sync engine's own storage. An import never colours a cell, so it neither sees nor changes colour records.
+  // The sync engine's jobs. Its colour records stay with the CRM (see `engine` in importer.ts).
   async getJob(id: string): Promise<SyncJob | undefined> {
     return this.read('jobs', (s) => s.get(id) as IDBRequest<SyncJob | undefined>);
   }
   async putJob(job: SyncJob): Promise<void> {
     await this.write((s) => void s('jobs').put(job));
   }
-  async getOwned(): Promise<[]> {
-    return [];
-  }
-  async putOwned(): Promise<void> {}
 
   /** A write of the import may still be in flight: it must be checked against its own worksheet first. */
   async hasOpenWrite(): Promise<boolean> {

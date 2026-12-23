@@ -21,7 +21,7 @@ import { contactRef } from './redact';
 import { currentOutcome, importReviewQueue, queueCounts, recordOutcome, reopenItem, skipItem, statusText, type QueueImportIssue, type ReviewItem } from './reviewQueue';
 import { describeSchemaProblem, lastColumn, resolveSchema, validateSchema, type CrmSchema } from './schema';
 import { expireJobs, hasOpenIntent, scrubJobs, type CrmConfig, type CrmState, type CrmStore } from './store';
-import { CrmSyncEngine, MAX_DATA_ROWS, type ContactProposal, type CrmAuditEvent, type SyncJob } from './sync';
+import { CrmSyncEngine, MAX_DATA_ROWS, type ContactProposal, type CrmAuditEvent, type CrmJobRepo, type SyncJob } from './sync';
 import type { CrmSheetRef, CrmSheetsTransport, CrmWorkbook, RowSpan } from './transport';
 import { createWorksheet, reconcileWorksheet, type WorksheetDeps, type WorksheetIntent } from './worksheet';
 import { CONTACT_FIELDS, ICP_INPUT_FIELDS, REVIEW_OUTCOMES, type CrmColumnKey, type ReviewOutcome, type ReviewStatus } from './types';
@@ -295,10 +295,10 @@ export class CrmService {
     }
   }
 
-  /** What the connections import works with (#358): the same endpoint guard, account check, transport and audit as every sync. */
-  async importSession(): Promise<{ state: CrmState; transport: CrmSheetsTransport; audit: (e: CrmAuditEvent) => Promise<void> }> {
+  /** What the connections import works with (#358): the same endpoint guard, account check, transport, colour records and audit as every sync. */
+  async importSession(): Promise<{ state: CrmState; transport: CrmSheetsTransport; colours: Pick<CrmJobRepo, 'getOwned' | 'putOwned'>; audit: (e: CrmAuditEvent) => Promise<void> }> {
     const { s, t } = await this.transport();
-    return { state: s, transport: t, audit: (e) => this.audit(e) };
+    return { state: s, transport: t, colours: this.d.store, audit: (e) => this.audit(e) };
   }
 
   /** The key for hashing contact identities on this device (#358), made on first use. */

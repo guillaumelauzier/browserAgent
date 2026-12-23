@@ -247,7 +247,7 @@ export function ConnectionsImportCard({ hasSheet, syncing }: { hasSheet: boolean
             {preview.beyondQueue && <p className="warning-text">The worksheet will hold more than 5,000 rows. The review queue and “Preview changes” only read the first 5,000.</p>}
             {!preview.fits && <p className="warning-text">The new contacts do not fit: an import handles worksheets of up to 20,000 rows.</p>}
             {preview.summary.counts.new > 0 && <Toggle checked={newRows} onChange={setNewRows} label={`Add ${preview.summary.counts.new} new row(s)`} description={`Cells: ${list(preview.summary.newCells)}`} />}
-            {preview.summary.counts.update > 0 && <Toggle checked={fills} onChange={setFills} label={`Fill blank cells in ${preview.summary.counts.update} existing row(s)`} description={`Cells: ${list(preview.summary.filledCells)}`} />}
+            {preview.summary.counts.update > 0 && <Toggle checked={fills} onChange={setFills} label={`Fill blank cells in ${preview.summary.counts.update} existing row(s)`} description={`Cells: ${list(preview.summary.filledCells)}. A filled cell loses the grey “missing” colour if BrowserAgent set it.`} />}
             {preview.summary.counts.new + preview.summary.counts.update === 0 && <p className="small">Nothing to write.</p>}
             <div className="row end">
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => { forgetPreview(); setChosen(null); }}>Discard</Button>
