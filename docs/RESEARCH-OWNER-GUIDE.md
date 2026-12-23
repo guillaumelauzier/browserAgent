@@ -353,6 +353,8 @@ The session tab of the coordinator is held during a rollover. Afterwards it foll
 
 ### 13. Troubleshooting
 
+If Exact mode reports that no coordinator reply can be read but the completed reply is visible, do not send the prompt again. This may be a page-layout compatibility problem rather than an empty conversation. The ChatGPT reader supports the original author markers and alternate explicitly role-labelled conversation turns (synthetic regression coverage; live verification still required). It does not infer an assistant reply from a sidebar, unlabelled code block or ambiguous response body. After updating to a tested build, re-read the existing finished reply with Start research loop / Resume if offered. Never clear conversation history to recover this state.
+
 | Symptom | Likely cause | What to do |
 |---|---|---|
 | Tabs did not open on save | The preference is off, or the loop has **Open configured conversations on save** off, or the batch is above 12 | Check the preferences; use **Open sessions** or **Open N tabs** in the card |
