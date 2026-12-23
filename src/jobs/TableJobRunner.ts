@@ -10,8 +10,7 @@ import type { Plan, TaskRecord, TaskSpec } from '../agent/types';
 import { outlinePlan } from '../agent/planner/TaskPlanner';
 import { detectHeaderRow, variableNames } from '../integrations/table/header';
 import { MAX_TABLE_COLS, MAX_TABLE_ROWS, describeSource, pad, type CellWrite, type TableSource, type TableSourceRef } from '../integrations/table/types';
-import { compileRow } from '../workflows/compileRow';
-import { withinDomains } from '../workflows/inputs';
+import { compileRow, repeatRefusal } from '../workflows/compileRow';
 import type { WorkflowCheckpoint, WorkflowDefinition, WorkflowRun } from '../workflows/types';
 import type { JobRepository } from './JobRepository';
 import { applyRemap, describeDrift, detectColumnDrift, jobBindings, type ColumnRemap } from './columns';
@@ -719,8 +718,11 @@ export class TableJobRunner {
     const c = job.compiled;
     const tabId = job.config.tabId;
     if (!c || !this.d.rows || tabId === undefined) return false;
-    if (c.variables.some((v) => !inputs[v]?.trim())) return false; // a blank value: what to do with it is not in the steps
-    if (!withinDomains(await this.d.tabUrl?.(tabId).catch(() => undefined), c.definition.allowedDomains)) return false;
+    const refused = repeatRefusal(c, job.config.instruction, inputs, await this.d.tabUrl?.(tabId).catch(() => undefined));
+    if (refused) {
+      this.addLog(job, `Steps not repeated for this row: ${refused} The agent does it.`, row);
+      return false;
+    }
     const id = newId('wfr_');
     // Saved before anything runs, so a restart finds the run (or its absence) and never does the row twice.
     job.current = { row, runId: id };
