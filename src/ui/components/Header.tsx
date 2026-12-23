@@ -6,6 +6,7 @@ const NAV: { id: PageId; label: string }[] = [
   { id: 'agent', label: 'Agent' },
   { id: 'data', label: 'Data' },
   { id: 'crm', label: 'CRM' },
+  { id: 'applications', label: 'Applications' },
   { id: 'research', label: 'Research' },
   { id: 'loop', label: 'Loop' },
   { id: 'workflows', label: 'Workflows' },
