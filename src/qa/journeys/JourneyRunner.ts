@@ -20,6 +20,7 @@ import { MemoryWorkflowRunRepository } from '../../workflows/WorkflowRunReposito
 import type { WorkflowDefinitionRepository } from '../../workflows/WorkflowDefinitionRepository';
 import type { QaOutcome, QaScope, QaScopeAction } from '../types';
 import { clean, countBefore, describeJourneyCheck, describeNever, evaluate, firstNever, needsText, type JourneyView } from './checks';
+import { isManualOnlyDomain } from '../../security/policy/SecurityPolicy';
 import { toCheckResults, withChecks, type Reading, type StepDraft } from './results';
 import { asStepChecks, compileStep, compileWorkflow, JOURNEY_LIMITS, mutates, neverAsAbsent, scopeActions, validateJourney } from './schema';
 import type { JourneyStore } from './store';
@@ -750,6 +751,7 @@ function checkBaseUrl(raw: string): string {
   if (!u || isRestrictedUrl(u)) throw new AgentError('INVALID_ACTION', 'The base address must be an http(s) address the extension may open.', false);
   const parsed = new URL(u);
   if (parsed.username || parsed.password) throw new AgentError('INVALID_ACTION', 'The base address may not contain an account.', false);
+  if (isManualOnlyDomain(u)) throw new AgentError('POLICY_BLOCKED', 'This site is manual-only: a journey never opens it.');
   return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
 }
 

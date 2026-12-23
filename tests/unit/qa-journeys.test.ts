@@ -171,7 +171,7 @@ describe('journey definitions', () => {
     has(step({ extra: 1 }), 'steps[0].extra: Unknown field.');
   });
   it('takes test data only', () => {
-    has(problems({ data: { title: 'someone@corp-mail.io' } }), 'e-mail address');
+    has(problems({ data: { title: 'tester@not-reserved.0000' } }), 'e-mail address');
     has(problems({ data: { title: '4111 1111 1111 1111' } }), 'payment card');
     has(problems({ data: { title: 'password=abcdef123456' } }), 'credential');
     expect(problems({ data: { title: 'tester@example.com' } })).toEqual([]);
@@ -422,6 +422,19 @@ describe('running a journey', () => {
     });
     expect((await run(journey(), { executeOptions, minimize: true })).reproduction?.reruns).toBeGreaterThan(0);
     expect(new Set(options)).toEqual(new Set([executeOptions]));
+  });
+
+  it('never opens a manual-only site: not as the site under test, and not from a definition', async () => {
+    const { app, asked, run } = setup();
+    await expect(run(journey(), { baseUrl: 'https://www.linkedin.com/' })).rejects.toThrow(/manual-only/);
+    const seen: string[] = [];
+    app.onAct = (a) => void ('url' in a && seen.push(String(a.url)));
+    for (const over of [{ start: 'https://www.linkedin.com/feed/' }, { goal: { ...journey().goal, readBack: { via: { url: 'https://www.linkedin.com/feed/' } } } }]) {
+      const r = await run({ ...journey(), ...over }).catch((e: Error) => e);
+      expect(r instanceof Error ? 'refused' : r.outcome).not.toBe('pass');
+    }
+    expect(seen.length + asked.length).toBeGreaterThan(0);
+    expect(seen.filter((u) => u.includes('linkedin'))).toEqual([]);
   });
 
   it('a tab lost during a submit is uncertain', async () => {

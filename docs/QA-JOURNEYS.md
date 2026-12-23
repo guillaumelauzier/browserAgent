@@ -77,7 +77,7 @@ Each step also says what a run record (#337) needs: its effect (`read`, `local` 
 
 - **No scope, no run.** The project scope is asked before every action and every reading. A step that may change data also needs `mutate`. An error from the scope counts as a refusal.
 - There is no second execution engine. Each step is a one-step [workflow](WORKFLOWS.md) run, and every action goes through the browser controller with its domain rules, approvals, verification and audit. The scope can only narrow this. Sending, paying and deleting still ask the person.
-- The journey stays on the host of its base address.
+- The journey stays on the host of its base address. A manual-only site is refused before anything opens.
 - An action that may have happened is never repeated. Only failures that prove nothing was done are tried again.
 - The step about to act is stored first, in a separate local database. If the extension's worker stops, `recover` closes the run without touching the browser: an open submit is `uncertain`. The teardown then waits until someone asks for it (`cleanUp`).
 - The teardown runs after a pass, a failure and a cancel, under the same rules. It stops at the first step that is refused or does not work, and the report says that test data may be left. It does not run if no step acted, for example because a precondition showed the wrong site.
