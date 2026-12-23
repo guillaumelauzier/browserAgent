@@ -11,6 +11,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [PRIVACY.md](../PRIVACY.md) | All | Policy; release requirements not yet certified | Repository owner |
 | [Research loop security and privacy](RESEARCH-LOOP-SECURITY.md) | Developers, reviewers | Implemented (fixtures); known gaps listed | Repository owner |
 | [CRM enrichment and ICP segmentation](CRM.md) | Owner, developers, reviewers | Implemented (fake/mock Sheets fixtures); LinkedIn manual-only; not live-certified | Repository owner |
+| [Candidate profile and application drafts](CANDIDATE-PROFILE.md) | Owner, developers, reviewers | Implemented (synthetic tests); local only, no model, no submission | Repository owner |
 | [CRM setup guide](CRM-SETUP.md) | Owner | Procedure: Google OAuth client, wizard, worksheet and mapping, ICP segments, manual review, preview/approve/sync, statuses and fixes; labels checked against code, not live-run | Repository owner |
 | [Business facts from company websites](BUSINESS-WEBSITE-FACTS.md) | Developers, reviewers | Implemented (synthetic fixtures); not connected to the browser yet; not live-certified | Repository owner |
 
@@ -54,6 +55,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Development](DEVELOPMENT.md) | Developers | Implemented | Repository owner |
 | [Updating a local install](UPDATING.md) | Owner | Procedure; Chromium e2e and Linux transcript verified, macOS Chrome UI steps owner-run | Repository owner |
 | [Testing](TESTING.md) | Developers, reviewers | Policy; synthetic performance suite implemented | Repository owner |
+| [QA runtime checks (#352)](QA-RUNTIME-CHECKS.md) | Developers, reviewers | Implemented as modules: page observer, lab values, budgets, observations for the findings model (synthetic pages in Chromium, `npm run bench:qa-runtime`); no UI or journey uses it yet; not live-certified | Repository owner |
 | [QA findings (#354)](QA-FINDINGS.md) | Developers, reviewers | Implemented as pure modules: redaction, fingerprints, states, priority, export check (synthetic fixtures, `npm run bench:qa-findings`); no checker or UI uses it yet; not live-certified | Repository owner |
 | [Content review (#353)](QA-CONTENT-REVIEW.md) | Developers, reviewers | Implemented as pure modules and an unmounted panel: content map, rules for one audience, comparison, reviewer decisions, scoring rubric (synthetic pages; most unseen wording is missed; human scoring round open); not live-certified | Repository owner |
 | [Benchmark scenario catalog](BENCHMARKS.md) | Developers, reviewers | Implemented catalog (executed vs proposed scenarios); no live scenarios executed | Repository owner |
