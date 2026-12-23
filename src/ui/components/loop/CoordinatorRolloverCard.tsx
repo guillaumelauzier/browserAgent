@@ -151,12 +151,12 @@ export function RolloverView({ view: v, busy, url, reply, onUrl, onReply, onStar
   );
 }
 
-/** Loads the rollover state of a loop and wires the view to the `orchRollover*` routes. */
 /** An unmatched generic handoff from an older build can only be cancelled in Exact mode. */
 export function hasLegacyExactRollover(view: LoopRolloverView, exactIntentId?: string): boolean {
   return !!view.current && view.current.id !== exactIntentId;
 }
 
+/** Loads the rollover state of a loop and wires the view to the `orchRollover*` routes. */
 export function CoordinatorRolloverCard({ loopId, refreshKey, onChanged, exactPanel, exactIntentId }: { loopId: string; refreshKey?: unknown; onChanged?: () => void; exactPanel?: ReactNode; exactIntentId?: string }) {
   const [view, setView] = useState<LoopRolloverView | null>(null);
   const [error, setError] = useState<string | null>(null);

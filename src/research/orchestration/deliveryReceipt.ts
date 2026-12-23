@@ -249,6 +249,10 @@ function nameMatches(name: string, a: VerifyDeliveryInput['assignment']): boolea
 
 function classify(e: unknown, what: string): { reason: InaccessibleReason; message: string } {
   const err = e instanceof AgentError ? e : toActionError(e);
+  const { kind, reason } = err.details ?? {};
+  // #253/#278: our own fixed, e-mail-free text for a project bound to another account.
+  if (err.code === 'AUTH_REQUIRED' && kind === 'account_mismatch') return { reason: 'auth', message: err.message };
+  if (err.code === 'AUTH_REQUIRED' && kind === undefined && reason === undefined) return { reason: 'auth', message: 'Connect Google Drive so deliveries can be checked.' };
   const diagnostic = driveAccessDiagnostic(err.code, err.details, what);
   return { reason: diagnostic.reason === 'missing' ? 'not_found' : diagnostic.reason, message: diagnostic.message };
 }

@@ -15,6 +15,7 @@ import { coordinatorReplyCutOff, noteReplyPage, readWaveReply } from './coordina
 import { captureConversationUrl } from '../orchestration/adapters/chatgpt';
 import type { FolderCheck, PublicationVerifier } from './DriveVerifier';
 import { driveAccessDiagnostic } from './driveAccessDiagnostic';
+import { baselineFolders } from './exactDelivery';
 import { adaptLegacyRegister, assignmentLabel, deliveryGateProblem, freezeLegacyWave, fromEnvelope, lastFrozenWave, legacyEnvelopeContext, legacyReceipt, legacyRegistry, legacyRoster, legacyWaveInput, receiptOf, requiredLegacyAgents, waveBinding, type LegacyCoordinatorReply } from './legacyPool';
 import { claimedFiles, conversationConflict, redactConversationUrls, redactedConversationUrl } from './isolation';
 import { deriveOps } from './opsView';
@@ -28,7 +29,7 @@ import { checkLoopConversationUrl, driveFolderUrl, parseDriveFileId, parseDriveF
 import type { LoopRepository } from './LoopRepository';
 import { StepLeases, acquireOrTakeOver, acquiringOwned, claimRecordedLease, findOrphanedDispatch, instanceHolder, isEngineHolder, mutateSchedulerState, newDurabilityStats, refreshInPlace, transientStepError, withSchedulerLock, type DurabilityStats } from './durability';
 import { ASSIGNMENT_PROTOCOL, newWaveNonce, nextMessage } from '../orchestration/assignmentProtocol';
-import { baselineFolder, evaluateWaveDeliveries, listFolderComplete, recheckReceipt, verifyDelivery, waveGateMessage, type DeliveryReceipt as PoolReceipt, type DriveReadPort } from '../orchestration/deliveryReceipt';
+import { baselineFolder, evaluateWaveDeliveries, recheckReceipt, verifyDelivery, waveGateMessage, type DeliveryReceipt as PoolReceipt, type DriveReadPort } from '../orchestration/deliveryReceipt';
 import { receiptsMessage, runRegisterGate, type GateResult, type SheetsReadPort } from '../orchestration/registerGate';
 import { hubAccountCheck, hubRegisterProblems, hubVerifyDelivery, withScopeHolds, withdrawReceipt, type HubDeliveryResult, type LoopVerificationHook, type VerificationPass } from './hubGate';
 import type { ChangeCheckPlan } from '../verification/changeHints';
@@ -1377,13 +1378,17 @@ export class ResearchLoopEngine {
       if (held) return { ok: false, reason: held === 'busy' ? 'error' : 'auth', message: held === 'busy' ? 'Google account verification is busy. Retry shortly.' : held };
     }
     const check = await this.d.verifier.checkFolder(folderId, !!p.orchestration || isExactMode(p.config) || p.config.verification.mode === 'content');
-    if (!check.ok || !p.orchestration || !isExactMode(p.config)) return check;
-    // The exact pool uses this separate read port when establishing its dispatch
-    // baseline. A successful metadata request does not establish listing access.
+    const exact = isExactMode(p.config);
+    if (!check.ok || (!p.orchestration && !exact)) return check;
+    // Folder metadata does not establish listing access. Run the same read as the
+    // dispatch baseline (root, researcher folders, subfolders) and discard it.
     const port = this.d.orchestration?.drive ?? this.recheckPort();
     if (!port) return { ok: false, reason: 'auth', message: 'Connect Google Drive so the research folder can be listed.' };
     try {
-      await listFolderComplete(port, folderId);
+      const folders = exact ? baselineFolders((await this.exactLoop().scope(p)) ?? { rootFolderId: folderId }) : [folderId];
+      const b = await baselineFolder(port, folders, this.now());
+      if (!b.ok) return { ok: false, reason: b.reason === 'not_found' ? 'missing' : b.reason, message: b.message };
+      if (exact && b.baseline.truncated) return { ok: false, reason: 'error', message: 'The Google Drive folder listing is incomplete, so a wave could not be dispatched.' };
       return check;
     } catch (e) {
       const err = toActionError(e);
@@ -1395,6 +1400,8 @@ export class ResearchLoopEngine {
   private async checkSessions(p: LoopProject): Promise<void> {
     const launchProblem = p.exactPoolLaunch && launchIntentProblem(p, await this.pool(p).catch(() => undefined));
     if (launchProblem) return this.block(p, launchProblem);
+    // The hub's queue is full: a wait, not an owner hold. The next step asks again.
+    if (p.orchestration && (await this.accountHold(p, p.orchestration.registryProjectId)) === 'busy') return;
     const problems: string[] = [];
     // A linked loop sends research to the pool's researchers, not to its two configured agents.
     const keys: LoopSessionKey[] = p.orchestration ? ['coordinator'] : ['coordinator', ...LOOP_AGENTS];
