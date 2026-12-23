@@ -51,6 +51,7 @@ import type { CrmView, ReviewAction } from '../../crm/service';
 import type { SyncJob } from '../../crm/sync';
 import type { CandidateRequest, CandidateResponseMap } from './candidateMessages';
 import type { MemoryRequest, MemoryResponseMap } from './memoryMessages';
+import type { QaIssueRequest, QaIssueResponseMap } from './qaIssueMessages';
 import type { ProjectRequest, ProjectResponseMap } from './projectMessages';
 import type { QaRequest, QaResponseMap } from './qaMessages';
 import type { BuildInfo } from '../buildInfo';
@@ -331,12 +332,14 @@ export type UiRequest =
   | MemoryRequest
   // QA reports (#355).
   | QaRequest
+  // GitHub issues for QA findings (#356).
+  | QaIssueRequest
   // Project profiles and run plans (#344).
   | ProjectRequest
   // Candidate profile (#342).
   | CandidateRequest;
 
-export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap, QaResponseMap, CandidateResponseMap {
+export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap, QaResponseMap, QaIssueResponseMap, CandidateResponseMap {
   executeAction: ActionResult;
   getActiveTab: TabInfo | null;
   getSettings: Settings;

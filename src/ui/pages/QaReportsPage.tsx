@@ -151,7 +151,7 @@ function Report({ runId }: { runId: string }) {
           </div>
           <ul className="task-list" aria-label="Findings">
             {view.findings.map((f) => (
-              <FindingItem key={f.fingerprint} f={f} onSaved={load} />
+              <FindingItem key={f.fingerprint} runId={runId} f={f} onSaved={load} />
             ))}
           </ul>
         </div>
@@ -163,7 +163,7 @@ function Report({ runId }: { runId: string }) {
   );
 }
 
-/** Reports of QA runs (#355): bring one in, read it, note owners and retests, export it. All local. */
+/** Reports of QA runs (#355): bring one in, read it, note owners and retests, export it. Local, except for posting an issue (#356). */
 export function QaReportsPage() {
   const [runs, setRuns] = useState<RunSummary[] | null>(null);
   const [open, setOpen] = useState<string | null>(null);
