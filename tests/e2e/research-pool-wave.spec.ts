@@ -74,6 +74,7 @@ async function savePool(send: Send, { tag, perProvider, folder = FOLDER, workshe
 
 interface Scenario {
   waves: number;
+  perplexityComposerDelayMs?: number;
   holdRegister?: boolean;
   hold?: string[];
   folders?: string[];
@@ -84,7 +85,7 @@ interface Scenario {
 
 async function resetMocks(pools: Pool[], scenario: Scenario) {
   await post('/mock-google/reset', { [SHEET]: { title: 'Synthetic register', sheets: ['Register', 'RegisterB'].map((title, i) => ({ sheetId: i + 1, title, values: [scenario.projectColumn ? [...HEADER, 'project_id'] : HEADER] })) } });
-  await post('/mock-chat-ctl/reset', { replyMs: 600, pool: { ...scenario, roster: pools.flatMap((p) => p.researchers.map(({ id, provider }) => ({ id, provider }))) } });
+  await post('/mock-chat-ctl/reset', { replyMs: 600, perplexityComposerDelayMs: scenario.perplexityComposerDelayMs, pool: { ...scenario, roster: pools.flatMap((p) => p.researchers.map(({ id, provider }) => ({ id, provider }))) } });
 }
 
 async function connectDrive(panel: Page) {
@@ -119,7 +120,7 @@ const loopStatus = async (send: Send, id: string) => {
 test.describe('researcher-pool waves (real extension, mock chat sites, Drive and register)', () => {
   test('1 + 4 + 4, two waves: every researcher is prompted once per wave, and "Next" follows the verified documents and the register', async ({ panel, send }) => {
     test.setTimeout(180_000);
-    const { pool, coordinator } = await setUpPool(panel, send, 'full', 4, { waves: 2 });
+    const { pool, coordinator } = await setUpPool(panel, send, 'full', 4, { waves: 2, perplexityComposerDelayMs: 1200 });
     await expect(panel.getByTestId('loop-completion')).toContainText('Pool research successfully completed', { timeout: 120_000 });
 
     const s = await mockState();
