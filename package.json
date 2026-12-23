@@ -30,6 +30,7 @@
     "bench:selected": "vitest run -c vitest.perf.config.ts --silent=false tests/perf/selected-profile",
     "bench:primitives": "vitest run -c vitest.perf.config.ts tests/perf/primitives",
     "bench:qa-findings": "vitest run -c vitest.perf.config.ts --silent=false tests/perf/qa-findings",
+    "bench:qa-content": "vitest run -c vitest.perf.config.ts --silent=false tests/perf/qa-content",
     "bench:forms": "vitest run -c vitest.perf.config.ts --silent=false tests/perf/form-interactions",
     "bench:workflows": "vitest run -c vitest.perf.config.ts --silent=false tests/perf/workflow-replay",
     "bench:observation": "vitest run -c vitest.perf.config.ts --silent=false tests/perf/page-observation",
