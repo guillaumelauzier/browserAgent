@@ -25,6 +25,8 @@ export interface FieldFacts {
   readonly explained: boolean;
   /** A box the page ticked itself. What the visitor ticked is not read. */
   readonly preselected: boolean;
+  /** Which form on the page it is in; 0 for none. */
+  readonly form: number;
 }
 
 /** One thing a visitor can see. */
@@ -156,4 +158,4 @@ export interface Evaluation {
   readonly recommendations: readonly Recommendation[];
 }
 
-export type EvaluationResult = { ok: true; evaluation: Evaluation } | { ok: false; reason: 'language-not-supported' | 'empty-page'; message: string };
+export type EvaluationResult = { ok: true; evaluation: Evaluation } | { ok: false; reason: 'language-not-supported' | 'empty-page' | 'invalid-audience'; message: string };
