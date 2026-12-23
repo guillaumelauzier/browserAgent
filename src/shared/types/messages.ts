@@ -54,6 +54,7 @@ import type { MemoryRequest, MemoryResponseMap } from './memoryMessages';
 import type { QaIssueRequest, QaIssueResponseMap } from './qaIssueMessages';
 import type { ProjectRequest, ProjectResponseMap } from './projectMessages';
 import type { QaRequest, QaResponseMap } from './qaMessages';
+import type { QaRetestRequest, QaRetestResponseMap } from './qaRetestMessages';
 import type { BuildInfo } from '../buildInfo';
 import type { DiagnosticsFile, SelfTestResult } from './diagnostics';
 
@@ -334,12 +335,14 @@ export type UiRequest =
   | QaRequest
   // GitHub issues for QA findings (#356).
   | QaIssueRequest
+  // Retests of QA findings (#357).
+  | QaRetestRequest
   // Project profiles and run plans (#344).
   | ProjectRequest
   // Candidate profile (#342).
   | CandidateRequest;
 
-export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap, QaResponseMap, QaIssueResponseMap, CandidateResponseMap {
+export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap, QaResponseMap, QaIssueResponseMap, QaRetestResponseMap, CandidateResponseMap {
   executeAction: ActionResult;
   getActiveTab: TabInfo | null;
   getSettings: Settings;

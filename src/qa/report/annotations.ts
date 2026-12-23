@@ -27,7 +27,8 @@ export interface AnnotationPatch {
   owner?: string;
   criteria?: readonly string[];
   suggestion?: { before: string; after: string } | null;
-  retest?: { status: RetestStatus; note?: string };
+  /** `at`: when it was tested, if that was earlier than now. */
+  retest?: { status: RetestStatus; note?: string; at?: number };
 }
 
 const FINGERPRINT_RE = /^qaf1_[0-9a-f]{32}$/;
@@ -56,7 +57,7 @@ export function annotate(fingerprint: string, current: Annotation | undefined, p
       ...rest,
       fingerprint,
       ...(suggestion ? { suggestion } : {}),
-      ...(status === undefined ? (current?.retest ? { retest: current.retest } : {}) : status === 'not-retested' ? {} : { retest: { ...(retest?.note !== undefined ? { note: retest.note } : {}), status, at: now } }),
+      ...(status === undefined ? (current?.retest ? { retest: current.retest } : {}) : status === 'not-retested' ? {} : { retest: { ...(retest?.note !== undefined ? { note: retest.note } : {}), status, at: Math.min(patch.retest?.at ?? now, now) } }),
     });
   });
 }
