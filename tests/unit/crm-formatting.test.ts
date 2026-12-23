@@ -25,6 +25,15 @@ describe('planFormatting (#76)', () => {
     ]);
   });
 
+  it('a selected review colours only a free status cell for a confirmed missing profile', () => {
+    const plan = (cells: SheetCell[], owned: OwnedFormat[] = []) => planFormatting('li:x', 'profile_unavailable', 4, cells, idx, owned, []);
+    const grey: OwnedFormat = { contactId: 'li:x', key: 'email', color: 'grey' };
+    expect(plan(blank(), [grey])).toEqual([{ contactId: 'li:x', key: 'reviewStatus', row: 4, column: 5, action: 'apply', color: 'red' }]);
+    for (const status of [{ value: '', background: YELLOW }, { value: '', formula: true }, { value: '', background: COLORS.red }]) {
+      expect(plan([...blank().slice(0, 4), status])).toEqual([]);
+    }
+  });
+
   it.each(['login_wall', 'rate_limited', 'permission_error', 'transient_error'] as const)('%s never colours and never clears', (o) => {
     const owned: OwnedFormat[] = [{ contactId: 'li:x', key: 'profileUrl', color: 'red' }];
     expect(planFormatting('li:x', o, 4, blank(), idx, owned)).toEqual([]);

@@ -41,3 +41,27 @@ Optional fields added to stored records without a schema version change. Older r
 | `ResearchResponse` | `via?` | Transport (and manual conversation URL) the answer came through; drives context recaps. Missing = treated as seen by the current chat. | #23 |
 
 **Reviewed pool launch:** the optional local `LoopProject.exactPoolLaunch` records the approved linked registry ID/revision, required researcher IDs and optional one-time coordinator preparation. It is stored on the existing project record; older records need no migration. The actual send uses the existing durable round/turn ledger. Pasted legacy proposals are checked, not persisted as executable workflows.
+
+## Run records (CORE-01, #337)
+
+Contracts only: no store exists yet, and no IndexedDB version changes. See
+[architecture](ARCHITECTURE.md#run-records-and-verified-outcomes-core-01-337).
+
+* **Versions:** a record names its `schemaVersion`. A build reads the versions it
+  lists and refuses any other, so a newer record is never half-read.
+* **Older history:** `runFromTask` reads an existing task as a run without
+  changing it. The caller names the project, because tasks do not. A completed
+  task becomes `executed` at most: it never recorded what its result had to show.
+  An unconfirmed click or an interrupted action becomes `uncertain`.
+* **Private fields:** the objective, step titles, expected and actual values,
+  evidence text, `localRef`, `sha256`, and the project, run and evidence ids.
+  Evidence is `private` unless marked `shareable`. Typed text and field values are
+  never copied from an action.
+* **Export:** only `exportRun` produces a shareable form. A `page_audit` gives
+  statuses, checks without their values, and statements whose evidence is all
+  shareable. `crm_row`, `application`, `business_record` and `browser_task` give
+  counts only.
+* **Retention:** `retainUntil` says when a record may be deleted; without it, the
+  record is kept until the owner deletes it. No default periods are set and
+  nothing deletes automatically yet. Both belong to the store (#345) and are the
+  owner's choice.
