@@ -103,6 +103,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `src/integrations/jobs` | COMPLETE | 3 | 367 | 2 | 35 | Job-source registry, permission decision and manual vacancy parsing (#341); data only, no adapter. job-sources.test.ts, job-sources-ui.test.tsx. Every source awaits owner review. | #341 |
 | `src/integrations/table` | COMPLETE | 5 | 331 | 2 | 24 | Local table store, A1 notation, CSV, header drift (#14); unit and integration tests, data.spec.ts E2E. | no open issue |
 | `src/jobs` | NEEDS VERIFICATION | 5 | 1251 | 3 | 32 | TableJobRunner with column-drift detection (#14 closed); table-jobs integration test against fake Sheets; no live Sheets run. | #5 |
+| `src/projects` | COMPLETE | 6 | 1233 | 3 | - | Project profiles, page scope, reviewed run plans and the guard BrowserController asks (#344); project-scope, project-runs and project-settings-ui tests, projects.spec.ts E2E. Local only; synthetic sites. | no open issue |
 | `src/qa` | NEEDS VERIFICATION | 1 | 63 | 2 | - | Shared result and scope types of the QA checks; types only, used by the checks below it. | #336 |
 | `src/qa/a11y` | NEEDS VERIFICATION | 14 | 2094 | 2 | 37 | Accessibility rules, computed focus order, keyboard checks and manual checklist (QA-ACCESSIBILITY.md); unit tests and qa-a11y.spec.ts E2E on synthetic pages. Not wired to the side panel; no real site checked. | #351, #370 |
 | `src/qa/content` | PARTIAL | 11 | 1272 | 4 | 47 | Content review (#353): content map, English wording rules, comparison of two audiences, reviewer decisions, check against the page; unit tests on synthetic pages, scored against judgements by an engineering agent (QA-CONTENT-REVIEW.md). Panel not mounted, nothing saved, human scoring open; #339 and #349 not merged. | #353, #339, #349 |
@@ -152,6 +153,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `tests/orchestrationFixtures.ts` | COMPLETE | 1 | 42 | 0 | - | Synthetic orchestration fixtures. | no open issue |
 | `tests/perf` | COMPLETE | 3 | 817 | 3 | - | Perf benches (npm run bench:*; #59), not part of npm test. | no open issue |
 | `tests/privacyCanaries.ts` | COMPLETE | 1 | 31 | 0 | - | Synthetic canary strings for privacy tests. | no open issue |
+| `tests/projectFixtures.ts` | COMPLETE | 1 | 81 | 3 | - | Five synthetic projects shared by the project tests (#344). | no open issue |
 | `tests/runRecordFixtures.ts` | COMPLETE | 1 | 82 | 0 | - | Synthetic run records, one per kind of project work (#337). | no open issue |
 | `tests/security` | COMPLETE | 1 | 214 | 0 | - | Adversarial fixture builders used by security tests. | no open issue |
 | `tests/setup.ts` | COMPLETE | 1 | 26 | 0 | - | Vitest setup (fake IndexedDB, chrome stubs). | no open issue |

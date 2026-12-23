@@ -100,10 +100,13 @@ import { ConnectionsStore } from '../../src/crm/connections/importStore';
 import { CrmStore } from '../../src/crm/store';
 import { sheetsClientTransport, sheetsClientWorkbook } from '../../src/crm/transport';
 import { newId } from '../../src/shared/util/id';
+import { originOf } from '../../src/shared/util/url';
 import { MemoryStore, openMemoryDatabase } from '../../src/storage/memory/MemoryStore';
 import { CandidateService } from '../../src/candidate/service';
 import { CandidateStore, openCandidateDatabase } from '../../src/candidate/store';
 import { TaskMemory } from '../../src/agent/context/taskMemory';
+import { ProjectService } from '../../src/projects/ProjectService';
+import { IndexedDbProjectRepository } from '../../src/projects/ProjectRepository';
 
 const log = createLogger('background');
 
@@ -156,6 +159,26 @@ const screenshots = new ScreenshotController();
 const sourceVerifier = new SourceVerifier({ projects: researchProjects, approvals, reader: new BrowserSourceReader({ tabs, navigation, content, pageStatus: chromePageStatus }), getDomainPolicy: async () => (await settings.get()).domainPolicy });
 
 const frameAccess = new FrameAccessTracker();
+// Project runs (#344): the controller asks this service about every action, whoever started it.
+const projects = new ProjectService({
+  repo: new IndexedDbProjectRepository(),
+  tabs,
+  modelFacts: async () => {
+    const [v, { privacy }] = await Promise.all([providers.view(), settings.get()]);
+    const origin = originOf(v.baseUrl);
+    return { configured: v.configured, ...(origin !== undefined && { origin }), model: v.model, textAllowed: privacy.allowExternalModelText, screenshotsAllowed: privacy.allowExternalModelScreenshots };
+  },
+  // Session storage is emptied when the browser restarts, which is when tab ids start over.
+  browserSession: async () => {
+    const key = 'projects.browserSession';
+    const known = (await chrome.storage.session.get(key))[key] as string | undefined;
+    if (known) return known;
+    const id = newId('bs_');
+    await chrome.storage.session.set({ [key]: id });
+    return id;
+  },
+});
+
 const controller = new BrowserController({
   tabs,
   navigation,
@@ -166,6 +189,7 @@ const controller = new BrowserController({
   getSettings: () => settings.get(),
   emit: (entry) => hub.emit({ type: 'timeline', entry }),
   points: new PointProbe(screenshots),
+  scope: projects,
   framePort: content,
   onFrames: (tabId, frames) => {
     if (frameAccess.update(tabId, frames)) hub.emit({ type: 'frameAccess', tabId, patterns: frameAccess.get(tabId) });
@@ -806,6 +830,7 @@ chrome.storage.onChanged.addListener((_changes, area) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   void tabs.forget(tabId);
+  void projects.onTabRemoved(tabId).catch(() => undefined);
   void sessionTabs.onTabRemoved(tabId).catch(() => undefined);
   controller.frames.forgetTab(tabId);
   frameAccess.forget(tabId);
@@ -872,7 +897,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (!isExtensionPageSender(sender, chrome.runtime.id, chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: `${E2E_ORIGIN}/mock-google/oauth2/tokeninfo` }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, profiles: verificationProfiles, recoveryAccount: async () => { await google.getToken([SCOPES.driveFile], false); return google.currentAccountId([SCOPES.driveFile]); }, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, connections: crmConnections, sheets: crmSheets, readProfile: url => readSelectedProfile(tabs, url, async u => checkDomain(u, (await settings.get()).domainPolicy).allowed) }, memory: { store: memoryStore }, diagnostics, verification: humanVerification, build: BUILD_INFO, candidate: { service: candidate } }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: `${E2E_ORIGIN}/mock-google/oauth2/tokeninfo` }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, profiles: verificationProfiles, recoveryAccount: async () => { await google.getToken([SCOPES.driveFile], false); return google.currentAccountId([SCOPES.driveFile]); }, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, connections: crmConnections, sheets: crmSheets, readProfile: url => readSelectedProfile(tabs, url, async u => checkDomain(u, (await settings.get()).domainPolicy).allowed) }, memory: { store: memoryStore }, projects, diagnostics, verification: humanVerification, build: BUILD_INFO, candidate: { service: candidate } }).then(sendResponse);
   return true;
 });
 
