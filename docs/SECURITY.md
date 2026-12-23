@@ -276,6 +276,16 @@ Now:
 
 Limitations: http keys to LAN hosts are no longer sent (use https or a localhost tunnel); scrubbing is pattern-based and cannot recognise every vendor format, so the verbatim key is also removed where known; Google tokens are obtained through `chrome.identity` and were not exercised against real Google (synthetic tests only).
 
+## GitHub issues for QA findings (#356)
+
+Source: [GitHubClient](../src/integrations/github/GitHubClient.ts), [IssuePublisher](../src/qa/issues/IssuePublisher.ts). Tests: [qa-issue-publish](../tests/integration/qa-issue-publish.test.ts), against a mock only. Details: [QA-GITHUB-ISSUES.md](QA-GITHUB-ISSUES.md).
+
+* The owner's fine-grained token is bound to `https://api.github.com`, follows no redirect and is never returned to the panel. Access to that host is requested from the owner's click through the optional host permission; the manifest is unchanged.
+* The repository comes only from the owner's entry. Page text, reports, models and texts read from GitHub cannot choose repository, labels or action, and are shown escaped.
+* Each post needs its own approval, bound to a digest of repository, visibility, account, action, target and exact text, single-use and valid for 10 minutes. Everything is read again before the post.
+* The intent is saved first and the request is sent once. An unclear outcome blocks further posts for the finding until it is reconciled by reading.
+* The client has no call that edits, closes or deletes.
+
 ## Approval expiry and stale targets (#24)
 
 Source: [`ApprovalManager`](../src/security/approval/ApprovalManager.ts),

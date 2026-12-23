@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Fictional orders (broken)</title>
+<style>
+  body { font: 16px/1.5 sans-serif; margin: 0; background: #fff; color: #222; }
+  main { padding: 16px; }
+  button, a, input { margin: 4px; min-height: 28px; font-size: 16px; }
+  a { color: #0645ad; }
+  input { border: 1px solid #555; }
+  [role=menu], .dialog { border: 1px solid #333; padding: 12px; background: #fff; width: 260px; }
+  [role=menuitem] { padding: 6px; }
+
+  :focus-visible { outline: 3px solid #0645ad; outline-offset: 2px; }
+  #plain:focus { outline: none; }
+  #nav2:focus { outline: 3px solid #fff; }
+  .bar { position: fixed; left: 0; right: 0; bottom: 0; height: 60px; background: #222; color: #fff; }
+  #last { margin-bottom: 0; }
+</style></head>
+<body>
+<a href="#content" id="skip">Skip to content</a>
+<nav aria-label="Main"><a href="#a" id="nav1">Plants</a><a href="#b" id="nav2">Tools</a></nav>
+<main id="content">
+  <h1>Orders</h1>
+  <button id="plain">Refresh</button>
+  <fieldset><legend>Size</legend>
+    <label><input type="radio" name="size" id="small"> Small</label>
+    <label><input type="radio" name="size" id="big"> Big</label></fieldset>
+  <button id="menu-button" aria-haspopup="menu" aria-expanded="false">Options</button>
+  <div role="menu" id="menu" aria-label="Options" hidden>
+    <div role="menuitem" tabindex="-1" id="item1">Copy</div>
+    <div role="menuitem" tabindex="-1" id="item2">Print</div></div>
+  <button id="open">Delete order</button>
+  <div class="dialog" id="dialog" role="dialog" aria-modal="true" aria-labelledby="dt" hidden>
+    <h2 id="dt">Delete this order?</h2>
+    <button id="yes">Delete</button><button id="no">Keep</button>
+  </div>
+  <div id="details" role="button" tabindex="0" aria-controls="more">Details</div>
+  <p id="more" hidden>Two packets of seeds.</p>
+  <form id="form" novalidate>
+    <label for="qty">Quantity</label> <input type="text" id="qty" aria-describedby="qty-error">
+    <span id="qty-error"></span>
+    <button id="submit">Order</button></form>
+  <p id="last">End of the page. <a href="#top" id="end">Back to the top</a></p>
+</main>
+<div style="height:700px"></div><p style="margin:0"><a href="#top" id="under">Under the bar</a></p><div class="bar">Offer of the week</div>
+<script>
+const $ = (id) => document.getElementById(id);
+// Skip link that only scrolls.
+$('skip').addEventListener('click', (e) => { e.preventDefault(); scrollTo(0, 100); });
+// Menu: opens, but nothing in it can be reached and nothing closes it.
+$('menu-button').addEventListener('click', () => { $('menu').hidden = false; });
+$('item1').removeAttribute('tabindex'); $('item2').removeAttribute('tabindex');
+// Dialog: Tab leaves it; closing it drops the focus.
+$('open').addEventListener('click', () => { $('dialog').hidden = false; $('yes').focus(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('dialog').hidden) { document.activeElement.blur(); $('dialog').hidden = true; } });
+// A div that only listens to the mouse.
+$('details').addEventListener('click', () => { $('more').hidden = false; });
+$('form').addEventListener('submit', (e) => { e.preventDefault(); if (!$('qty').value) $('qty').setAttribute('aria-invalid', 'true'); });
+</script>
+</body></html>

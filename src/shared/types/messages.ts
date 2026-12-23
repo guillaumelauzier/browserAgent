@@ -52,7 +52,9 @@ import type { SyncJob } from '../../crm/sync';
 import type { MeasureOptions, PageMeasure } from '../../qa/visual/types';
 import type { CandidateRequest, CandidateResponseMap } from './candidateMessages';
 import type { MemoryRequest, MemoryResponseMap } from './memoryMessages';
+import type { QaIssueRequest, QaIssueResponseMap } from './qaIssueMessages';
 import type { ProjectRequest, ProjectResponseMap } from './projectMessages';
+import type { QaRequest, QaResponseMap } from './qaMessages';
 import type { BuildInfo } from '../buildInfo';
 import type { DiagnosticsFile, SelfTestResult } from './diagnostics';
 
@@ -329,12 +331,16 @@ export type UiRequest =
   | { type: 'orchRegisterSharingSet'; projectId: string; shared: boolean }
   // Project memory (M9, #10).
   | MemoryRequest
+  // QA reports (#355).
+  | QaRequest
+  // GitHub issues for QA findings (#356).
+  | QaIssueRequest
   // Project profiles and run plans (#344).
   | ProjectRequest
   // Candidate profile (#342).
   | CandidateRequest;
 
-export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap, CandidateResponseMap {
+export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap, QaResponseMap, QaIssueResponseMap, CandidateResponseMap {
   executeAction: ActionResult;
   getActiveTab: TabInfo | null;
   getSettings: Settings;

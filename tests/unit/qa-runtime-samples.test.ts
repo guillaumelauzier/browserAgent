@@ -86,6 +86,18 @@ describe('failed files', () => {
     });
     expect(s.assets.failed.map((a) => a.path)).toEqual(['/app.js', '/background.png', '/site.css']);
   });
+
+  it('leaves out the icon the browser asks for by itself, and nothing else', () => {
+    const icon = 'https://shop.example.test/favicon.ico';
+    const own = sampleOf({ resources: [resource(icon, { initiator: 'other', status: 404 })] });
+    expect(own.assets).toEqual({ seen: 0, cached: 0, failed: [] });
+    const failures = (s: typeof own) => sampleObservations(s, [], RUN).find((o) => o.rule === 'files-load')!.failures;
+    expect(failures(own)).toBe(0);
+
+    for (const r of [resource(icon, { initiator: 'css', status: 404 }), resource(icon, { status: 404 }), resource('https://cdn.example.test/favicon.ico', { initiator: 'other', status: 404 }), resource('https://shop.example.test/shop/favicon.ico', { initiator: 'other', status: 404 })]) {
+      expect(sampleOf({ resources: [r] }).assets.failed).toHaveLength(1);
+    }
+  });
 });
 
 describe('observations', () => {
