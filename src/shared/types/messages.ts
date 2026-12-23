@@ -40,7 +40,9 @@ import type { RunView, WorkflowRunner } from '../../workflows/WorkflowRunner';
 import type { UncertainDecision } from '../../workflows/checkpoints';
 import type { WorkflowDraft } from '../../workflows/authoring';
 import type { CaptureInput, FieldError } from '../../crm/capture';
+import type { FitStatus } from '../../crm/fitRules';
 import type { IcpTaxonomy } from '../../crm/icp';
+import type { ContactFit } from '../../crm/projectIcp';
 import type { FieldApproval } from '../../crm/plan';
 import type { QueueImportIssue } from '../../crm/reviewQueue';
 import type { CrmSchema } from '../../crm/schema';
@@ -226,6 +228,10 @@ export type UiRequest =
   | { type: 'crmImport' }
   | { type: 'crmReview'; contactId: string; action: ReviewAction; confirmUnavailable?: boolean }
   | { type: 'crmCapture'; input: CaptureInput }
+  /** One contact's fit per ICP segment and project (#339). Local, read-only. */
+  | { type: 'crmFits'; contactId: string }
+  /** The owner's own assessment; null returns to the rules. */
+  | { type: 'crmReviewFit'; contactId: string; projectId: string; status: FitStatus | null }
   | { type: 'crmSelectedPreview'; selection: import('../../crm/selectedReview').Selection }
   | { type: 'crmPreview' }
   | { type: 'crmApprove'; jobId: string; approvals: FieldApproval[]; formatting: boolean; append?: string[] }
@@ -490,6 +496,8 @@ export interface UiResponseMap extends MemoryResponseMap {
   crmConfigure: CrmView;
   crmImport: { view: CrmView; added: number; kept: number; issues: QueueImportIssue[] };
   crmReview: CrmView;
+  crmFits: ContactFit[];
+  crmReviewFit: ContactFit[];
   crmCapture: { ok: true; view: CrmView } | { ok: false; errors: FieldError[] };
   crmSelectedPreview: Awaited<ReturnType<import('../../crm/service').CrmService['previewSelected']>>;
   crmPreview: SyncJob;

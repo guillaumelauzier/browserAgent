@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { CAPTURE_SOURCES, LAWFUL_BASES, suggestFromPaste, type CaptureSource, type ContactCapture, type FieldError, type LawfulBasis } from '../../crm/capture';
 import { profileLink } from '../../crm/guard';
+import { FIT_STATUSES, type FitStatus } from '../../crm/fitRules';
 import type { IcpTaxonomy } from '../../crm/icp';
+import { describeFit, type ContactFit } from '../../crm/projectIcp';
 import type { FieldApproval, FieldChange } from '../../crm/plan';
 import type { CrmView, ReviewAction } from '../../crm/service';
 import { describeSchemaProblem, resolveSchema, suggestMapping, type CrmSchema } from '../../crm/schema';
@@ -35,6 +37,12 @@ const COLUMN_LABEL: Record<CrmColumnKey, string> = {
   industry: 'Industry (ICP input)',
   companySize: 'Company size (ICP input)',
   investmentFocus: 'Investment focus (ICP input)',
+  companyStage: 'Company stage (ICP input)',
+  needs: 'Professional needs (ICP input)',
+  languages: 'Working languages (ICP input)',
+  decisionContext: 'Decision context (ICP input)',
+  objections: 'Objections (ICP input)',
+  goals: 'Goals (ICP input)',
   icpTags: 'ICP tags',
   icpRationale: 'ICP rationale',
   source: 'Source',
@@ -202,7 +210,7 @@ export function CrmPage() {
         )}
       </Card>
 
-      {item && <ReviewPanel key={item.id} item={item} capture={view.captures.find((c) => c.contactId === item.id)} busy={busy} run={run} onView={setView} />}
+      {item && <ReviewPanel view={view} key={item.id} item={item} capture={view.captures.find((c) => c.contactId === item.id)} busy={busy} run={run} onView={setView} />}
 
       {!!view.queue.length && <SelectedReview key={view.selectionKey} view={view} busy={busy || syncing} run={run} onJob={onJob} />}
       <ConnectionsImportCard key={`import-${view.selectionKey}`} hasSheet={!!view.config.sheet} syncing={syncing} />
@@ -343,7 +351,7 @@ function SheetSetup({ view, busy, run, onView }: { view: CrmView; busy: boolean;
         <Field label="Keep captured details (days)">
           <Input type="number" min={1} max={3650} value={days} onChange={(e) => setDays(e.target.value)} />
         </Field>
-        <Field label="ICP segments (JSON)" hint="Professional criteria only (role, industry, seniority, company size, geography, investment focus). Sensitive traits are refused.">
+        <Field label="ICP segments and projects (JSON)" hint="Professional criteria only. Per-project ICPs go in &quot;projects&quot; with &quot;version&quot;: 2. Listed sensitive traits, stand-ins for them and contact details are refused; the list is not complete, so check your wording.">
           <TextArea rows={6} value={taxonomy} onChange={(e) => setTaxonomy(e.target.value)} />
         </Field>
         <Button size="sm" disabled={busy} onClick={() => void run(async () => {
@@ -360,7 +368,38 @@ function SheetSetup({ view, busy, run, onView }: { view: CrmView; busy: boolean;
   );
 }
 
-function ReviewPanel({ item, capture, busy, run, onView }: { item: CrmView['queue'][number]; capture: ContactCapture | undefined; busy: boolean; run: Run; onView: (v: CrmView) => void }) {
+/** Fit per ICP segment and project, with the owner's own assessment on top (#339). */
+function FitReview({ contactId, view, busy, run }: { contactId: string; view: CrmView; busy: boolean; run: Run }) {
+  const [fits, setFits] = useState<ContactFit[]>([]);
+  // The view changes with every saved detail or rule, which can change a fit.
+  useEffect(() => {
+    let live = true;
+    void request({ type: 'crmFits', contactId }).then((f) => { if (live) setFits(f); }, () => { if (live) setFits([]); });
+    return () => { live = false; };
+  }, [contactId, view]);
+  if (!fits.length) return null;
+  return <FitList fits={fits} busy={busy} onReview={(projectId, status) => void run(async () => setFits(await request({ type: 'crmReviewFit', contactId, projectId, status })))} />;
+}
+
+export function FitList({ fits, busy, onReview }: { fits: ContactFit[]; busy: boolean; onReview: (projectId: string, status: FitStatus | null) => void }) {
+  return (
+    <details data-testid="crm-fits">
+      <summary className="small">ICP fit</summary>
+      {fits.map((f) => (
+        <div key={f.projectId} className="stack small">
+          <span>{describeFit(f)}</span>
+          <span className="muted">Evidence: {[...new Set(f.reasons.flatMap((r) => r.refs))].join(', ') || 'none'}. Rules {f.ruleVersion}.</span>
+          <Select aria-label={`Your assessment for ${f.label}`} value={f.decidedBy === 'owner' ? f.status : ''} disabled={busy} onChange={(e) => onReview(f.projectId, (e.target.value || null) as FitStatus | null)}>
+            <option value="">Use the rules ({f.ruleStatus})</option>
+            {FIT_STATUSES.map((s) => <option key={s} value={s}>Your assessment: {s}</option>)}
+          </Select>
+        </div>
+      ))}
+    </details>
+  );
+}
+
+function ReviewPanel({ view, item, capture, busy, run, onView }: { view: CrmView; item: CrmView['queue'][number]; capture: ContactCapture | undefined; busy: boolean; run: Run; onView: (v: CrmView) => void }) {
   // No outcome is preselected: the owner picks what they saw.
   const [outcome, setOutcome] = useState<ReviewOutcome | ''>('');
   const [confirming, setConfirming] = useState(false);
@@ -421,6 +460,7 @@ function ReviewPanel({ item, capture, busy, run, onView }: { item: CrmView['queu
             {item.status !== 'pending' && <Button size="sm" variant="ghost" disabled={busy} onClick={() => review('reopen')}>Reopen</Button>}
           </div>
         )}
+        <FitReview contactId={item.id} view={view} busy={busy} run={run} />
         <h3 className="small">Professional contact details</h3>
         {capture && <p className="muted small" data-testid="crm-capture-prefilled">Details saved on {capture.provenance.capturedOn} are filled in. Saving replaces them with what is shown here: a box you empty is removed from the saved details.</p>}
         {CONTACT_FIELDS.map((f) => (
@@ -506,7 +546,7 @@ function SelectedReview({ view, busy, run, onJob }: { view: CrmView; busy: boole
   const confirmed = confirmation === signature;
   return <Card title="Selected LinkedIn rows">
     <p className="small">Import the queue first. Review up to 25 rows. Each opens in a background tab. Matching uses visible professional sections and your saved ICP rules. No messages or invitations are sent.</p>
-    {!view.config.taxonomy.segments.length && <p className="muted small">No project rules yet. Add one ICP segment per project in settings to include fit assessments.</p>}
+    {!view.config.taxonomy.segments.length && !view.config.taxonomy.projects?.length && <p className="muted small">No project rules yet. Add one ICP segment per project in settings to include fit assessments.</p>}
     <Field label="Worksheet rows"><Input placeholder="2-8, 12" value={range} disabled={busy} onChange={e => { setRange(e.target.value); confirmSelection(''); setResult(undefined); }} /></Field>
     {range && (!valid || selected.length !== chosen.size) && <p className="warning-text">Choose up to 25 imported rows with valid profile URLs.</p>}
     {valid && <details><summary>{selected.length} selected profiles</summary>{selected.map(r => <div className="small" key={r.id}>{r.row} · {r.url}</div>)}</details>}
