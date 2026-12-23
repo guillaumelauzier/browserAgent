@@ -34,6 +34,7 @@
     "bench:qa-content": "vitest run -c vitest.perf.config.ts --silent=false tests/perf/qa-content",
     "bench:forms": "vitest run -c vitest.perf.config.ts --silent=false tests/perf/form-interactions",
     "bench:workflows": "vitest run -c vitest.perf.config.ts --silent=false tests/perf/workflow-replay",
+    "bench:observation": "vitest run -c vitest.perf.config.ts --silent=false tests/perf/page-observation",
     "bench:bridge": "vitest run -c vitest.perf.config.ts tests/perf/content-bridge",
     "bench:connections": "vitest run -c vitest.perf.config.ts --silent=false tests/perf/connections-import",
     "bench:telemetry": "vitest run -c vitest.perf.config.ts --silent=false tests/perf/telemetry-consistency",
