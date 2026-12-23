@@ -29,6 +29,8 @@ import { isQaIssueRequest, routeQaIssue, type QaIssueDeps } from './qaIssueRoute
 import { isQaRetestRequest, routeQaRetest } from './qaRetestRoutes';
 import { isProjectRequest, routeProject } from './projectRoutes';
 import type { ProjectService } from '../projects/ProjectService';
+import { isCapabilityRequest, routeCapability } from './capabilityRoutes';
+import type { CapabilityRuns } from '../capabilities/CapabilityRuns';
 import { isQaRequest, routeQa, type QaDeps } from './qaRoutes';
 import { isCandidateRequest, routeCandidate, type CandidateDeps } from './candidateRoutes';
 import type { Diagnostics } from './diagnostics';
@@ -63,6 +65,8 @@ export interface RouterDeps {
   memory?: MemoryDeps;
   /** Project profiles and run plans (#344). Absent: project requests are refused. */
   projects?: ProjectService;
+  /** Runs of registered features (#370). Absent: those requests are refused. */
+  capabilities?: CapabilityRuns;
   /** QA reports (#355). Absent: their requests are refused. */
   qa?: QaDeps;
   /** GitHub issues for QA findings (#356). Absent: their requests are refused. */
@@ -124,6 +128,10 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
   if (isProjectRequest(req)) {
     if (!d.projects) throw new AgentError('INVALID_STATE', 'Projects are not available.', false);
     return routeProject(req, d.projects);
+  }
+  if (isCapabilityRequest(req)) {
+    if (!d.capabilities) throw new AgentError('INVALID_STATE', 'Runs are not available.', false);
+    return routeCapability(req, d.capabilities);
   }
   if (isQaRequest(req)) {
     if (!d.qa) throw new AgentError('INVALID_STATE', 'QA reports are not available.', false);

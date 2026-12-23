@@ -32,6 +32,7 @@ Boundaries follow the existing `src/` directories ([architecture](ARCHITECTURE.m
 | Tables and jobs | `src/integrations/`, `src/jobs/` | Sheets/Drive/CSV, table job runner | Routine |
 | Candidate profile | `src/candidate/` | Private CV facts, file references and drafts ([contract](CANDIDATE-PROFILE.md)) | Imported only by its routes and page; a boundary test enforces this |
 | Workflows | `src/workflows/` | Definitions, runs, checkpoints | Routine |
+| Capability runs | `src/capabilities/` | Registered features run from the panel ([run panel](RUN-PANEL.md)) | `types.ts` is *shared*: features register through it |
 | Item runs | `src/recovery/` | Per-item recovery adapter ([item runs](ITEM-RUNS.md)) | Routine |
 | Vision | `src/vision/` | Screenshot, marks, OCR contracts | Routine |
 | UI | `src/ui/` | React side panel | Routine |

@@ -7,6 +7,7 @@ No version has been published, tagged or submitted to the Chrome Web Store. Entr
 ## [Unreleased]
 
 ### Added
+- Run a check (#370), at the top of the Workflows page: describe a goal or fill in a form, review the exact plan of a project run, then follow it page by page, pause, resume, stop, and see what changed since the last run. The quick smoke check is the first kind; the others are listed as unavailable. See [docs/RUN-PANEL.md](docs/RUN-PANEL.md).
 - Facts from company websites can be added to a business record (#367), not used by the extension yet. What does not fit is listed with a reason. Synthetic fixtures only ([docs/BUSINESS-WEBSITE-FACTS.md](docs/BUSINESS-WEBSITE-FACTS.md)).
 - Partner and competitor worksheets (#369), not used by the extension yet: rows keyed by registration, a proposed diff that keeps formulas and the owner's cells, approval bound to account, worksheet and plan, and read-back after every write. Synthetic fixtures only ([docs/BUSINESS-SHEETS.md](docs/BUSINESS-SHEETS.md)).
 - Applications page (#342): a local candidate profile with sourced, verified facts and permitted uses, approved file versions, and CV and cover letter drafts that state only verified facts; no model and no submission. See [docs/CANDIDATE-PROFILE.md](docs/CANDIDATE-PROFILE.md).

@@ -1,0 +1,192 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { CapabilityId, CapabilityOverview, CapabilityReview, CapabilityRunView } from '../../../capabilities/types';
+import type { ProjectProfile } from '../../../projects/types';
+import { request, subscribe } from '../../api/client';
+import { useBackground } from '../../hooks/useBackground';
+import { RunScope } from '../ProjectSettings';
+import { Button, Card, Field, Input, Select, TextArea } from '../primitives';
+import { isOver, openPages, RunView } from './RunView';
+
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const lines = (s: string) => s.split('\n').map((x) => x.trim()).filter(Boolean);
+
+interface Form { capability: CapabilityId; projectId: string; environmentId: string; pages: string; seconds: string; audience: string }
+const EMPTY: Form = { capability: 'quick_smoke', projectId: '', environmentId: '', pages: '', seconds: '3', audience: '' };
+
+/** Start a run without writing JSON (#370). The background resolves the scope and decides; this is a form and a view. */
+export function RunPanel() {
+  const { activeTab, setPage } = useBackground();
+  const [view, setView] = useState<CapabilityOverview | null>(null);
+  const [projects, setProjects] = useState<ProjectProfile[]>([]);
+  const [form, setForm] = useState<Form>(EMPTY);
+  const [goal, setGoal] = useState('');
+  const [notes, setNotes] = useState<string[]>([]);
+  const [review, setReview] = useState<CapabilityReview | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const reviewRef = useRef<HTMLDivElement>(null);
+  /** Raised by every edit: an answer to an older form is dropped. */
+  const edition = useRef(0);
+
+  const project = projects.find((p) => p.id === form.projectId);
+  const environment = project?.config.environments.find((e) => e.id === form.environmentId) ?? project?.config.environments[0];
+
+  /** Any change makes the shown plan stale, so it is taken away. */
+  const change = (patch: Partial<Form>) => {
+    edition.current++;
+    setReview(null);
+    setForm((f) => ({ ...f, ...patch }));
+  };
+  const setupOf = useCallback((o: CapabilityOverview | null, projectId: string, capability: CapabilityId): Partial<Form> => {
+    const s = o?.saved.find((x) => x.projectId === projectId && x.capability === capability);
+    const settings = (s?.settings ?? {}) as { watchSeconds?: number; audience?: string };
+    return { projectId, capability, environmentId: s?.environmentId ?? '', pages: s?.startUrls.join('\n') ?? '', seconds: String(settings.watchSeconds ?? 3), audience: settings.audience ?? '' };
+  }, []);
+
+  const showRun = useCallback((run: CapabilityRunView) => setView((o) => o && { ...o, runs: [run, ...o.runs.filter((r) => r.planId !== run.planId)].sort((a, b) => b.startedAt - a.startedAt) }), []);
+  const load = useCallback(async () => {
+    const [o, l] = await Promise.all([request({ type: 'capabilityOverview' }), request({ type: 'projectList' })]);
+    const active = l.projects.filter((p) => p.active);
+    setView(o);
+    setProjects(active);
+    setForm((f) => {
+      if (active.some((p) => p.id === f.projectId)) return f;
+      const first = active.find((p) => p.id === l.selectedId) ?? active[0];
+      return first ? { ...f, ...setupOf(o, first.id, f.capability) } : f;
+    });
+  }, [setupOf]);
+  useEffect(() => {
+    const refresh = () => void load().catch((e: unknown) => setError(errText(e)));
+    refresh();
+    return subscribe((e) => e.type === 'capabilityRun' && showRun(e.run), refresh);
+  }, [load, showRun]);
+  useEffect(() => reviewRef.current?.focus(), [review]);
+
+  const act = async (work: () => Promise<void>) => {
+    setError('');
+    setBusy(true);
+    try {
+      await work();
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const readGoal = () => act(async () => {
+    const at = edition.current;
+    const g = await request({ type: 'capabilityGoal', text: goal });
+    if (at !== edition.current) return;
+    setNotes(g.notes);
+    // Pages named in the goal belong to the first project that has their site; the review checks it.
+    const origin = g.startUrls[0] && new URL(g.startUrls[0]).origin;
+    const owner = origin ? projects.find((p) => p.config.environments.some((e) => e.sites.some((s) => s.origin === origin))) : undefined;
+    const projectId = g.projectId ?? owner?.id ?? form.projectId;
+    const environmentId = g.environmentId ?? owner?.config.environments.find((e) => e.sites.some((s) => s.origin === origin))?.id;
+    const capability = g.capability ?? form.capability;
+    change({ ...setupOf(view, projectId, capability), ...(environmentId !== undefined && { environmentId }), ...(g.startUrls.length && { pages: g.startUrls.join('\n') }), ...(g.audience && { audience: g.audience }) });
+  });
+  const reviewWith = (f: Form) => act(async () => {
+    const p = projects.find((x) => x.id === f.projectId);
+    const env = p?.config.environments.find((e) => e.id === f.environmentId) ?? p?.config.environments[0];
+    if (!p || !env) throw new Error('Choose a project first.');
+    const at = edition.current;
+    const pages = lines(f.pages);
+    const r = await request({
+      type: 'capabilityReview', capability: f.capability, projectId: p.id, environmentId: env.id, startUrls: pages.length ? pages : [`${env.sites[0]!.origin}/`],
+      settings: { watchSeconds: Number(f.seconds), ...(f.audience.trim() && { audience: f.audience.trim() }) },
+    });
+    if (at === edition.current) setReview(r);
+  });
+  const start = (r: CapabilityReview, tabId: number) => act(async () => {
+    showRun(await request({ type: 'capabilityStart', planId: r.preview.plan.id, digest: r.preview.plan.digest, tabId }));
+    setReview(null);
+  });
+  const again = (run: CapabilityRunView) => {
+    const next: Form = { ...form, ...(setupOf(view, run.projectId, run.capability)), environmentId: run.environmentId, pages: openPages(run).join('\n') };
+    change(next);
+    void reviewWith(next);
+  };
+
+  const chosen = view?.capabilities.find((c) => c.id === form.capability);
+  const usable = chosen?.availability.ok === true;
+  const tab = activeTab.tab;
+  const current = view?.runs.filter((r) => !isOver(r)) ?? [];
+  const past = view?.runs.filter(isOver) ?? [];
+  return (
+    <Card title="Run a check">
+      {view && projects.length === 0 && (
+        <div className="row wrap">
+          <span className="small">A run needs a project that says which sites it may open.</span>
+          <Button size="sm" onClick={() => setPage('settings')}>Create a project in Settings</Button>
+        </div>
+      )}
+      {current.map((r) => <RunView key={r.planId} run={r} onChange={showRun} onError={setError} onAgain={again} />)}
+      {projects.length > 0 && view && (
+        <>
+          <form className="run-form" onSubmit={(e) => { e.preventDefault(); void readGoal(); }}>
+            <Field label="Goal" hint="In English, for example: Quick check of this site for first-time buyers. It only fills in the form below.">
+              <Input value={goal} maxLength={500} onChange={(e) => setGoal(e.target.value)} />
+            </Field>
+            <div className="row end"><Button size="sm" type="submit" disabled={busy || !goal.trim()}>Fill in the form</Button></div>
+          </form>
+          {notes.length > 0 && <ul className="small" role="status" data-testid="goal-notes">{notes.map((n) => <li key={n}>{n}</li>)}</ul>}
+          <form className="run-form" onSubmit={(e) => { e.preventDefault(); void reviewWith(form); }}>
+            <div className="grid-2">
+              <Field label="Kind of run">
+                <Select value={form.capability} onChange={(e) => change(setupOf(view, form.projectId, e.target.value as CapabilityId))}>
+                  {view.capabilities.map((c) => <option key={c.id} value={c.id}>{c.label}{c.availability.ok ? '' : ' (unavailable)'}</option>)}
+                </Select>
+              </Field>
+              <Field label="Project for this run">
+                <Select value={form.projectId} onChange={(e) => change(setupOf(view, e.target.value, form.capability))}>
+                  {projects.map((p) => <option key={p.id} value={p.id}>{p.config.name}</option>)}
+                </Select>
+              </Field>
+            </div>
+            {chosen && !chosen.availability.ok && <div className="small" role="status">{chosen.label}: {chosen.availability.message}</div>}
+            {usable && project && environment && (
+              <>
+                <div className="small muted">{chosen!.description}</div>
+                <div className="grid-2">
+                  <Field label="Environment">
+                    <Select value={environment.id} onChange={(e) => change({ environmentId: e.target.value })}>
+                      {project.config.environments.map((e) => <option key={e.id} value={e.id}>{e.label}</option>)}
+                    </Select>
+                  </Field>
+                  <Field label="Seconds per page"><Input type="number" min={1} max={15} value={form.seconds} onChange={(e) => change({ seconds: e.target.value })} /></Field>
+                </div>
+                <Field label="Pages to check" hint={`One address per line. Empty: ${environment.sites[0]!.origin}/`}><TextArea rows={2} value={form.pages} onChange={(e) => change({ pages: e.target.value })} /></Field>
+                <Field label="Audience" hint="Only a label on the findings."><Input value={form.audience} maxLength={80} onChange={(e) => change({ audience: e.target.value })} /></Field>
+              </>
+            )}
+            <div className="row end"><Button size="sm" type="submit" disabled={busy || !usable || !project}>Review the plan</Button></div>
+          </form>
+        </>
+      )}
+      {error && <div className="result-error small" role="alert">{error}</div>}
+      {review && (
+        <div className="memory-record" data-testid="capability-review" ref={reviewRef} tabIndex={-1} aria-label="Plan to approve">
+          <strong>{review.preview.projectName}: {review.preview.environment.label} ({review.preview.environment.kind})</strong>
+          <ul className="small">
+            {review.plan.steps.map((s) => <li key={s}>{s}</li>)}
+            <li>Kept on this device: {review.plan.localDrafts.join(', ')}</li>
+            <li>Sent or published: {review.plan.externalWrites.join(', ') || 'nothing'}</li>
+          </ul>
+          <RunScope p={review.preview} />
+          <div className="small">Runs in the active tab: {tab?.title || tab?.url || 'none'}. Keep it in front, or parts of the page cannot be checked.</div>
+          <div className="row end">
+            <Button size="sm" variant="primary" disabled={busy || tab?.id === undefined} onClick={() => tab?.id !== undefined && void start(review, tab.id)}>Approve and start in the active tab</Button>
+          </div>
+        </div>
+      )}
+      {past[0] && <RunView key={past[0].planId} run={past[0]} onChange={showRun} onError={setError} onAgain={again} />}
+      {past.length > 1 && (
+        <details>
+          <summary>Earlier runs ({past.length - 1})</summary>
+          {past.slice(1).map((r) => <RunView key={r.planId} run={r} onChange={showRun} onError={setError} onAgain={again} />)}
+        </details>
+      )}
+    </Card>
+  );
+}

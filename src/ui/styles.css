@@ -116,6 +116,7 @@ button { font: inherit; }
 .field-hint { font-size: 11px; color: var(--text-3); }
 .check-inline { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 12px; cursor: pointer; }
 
+.run-form { display: flex; flex-direction: column; gap: 8px; }
 .row { display: flex; gap: 6px; align-items: center; }
 .row.wrap { flex-wrap: wrap; }
 .row.end { justify-content: flex-end; }
