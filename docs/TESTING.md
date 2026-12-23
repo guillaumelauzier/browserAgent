@@ -30,12 +30,15 @@ Prompt injection oracles are exercised by the synthetic [prompt injection corpus
 
 ## Continuous integration (#12)
 
-`.github/workflows/ci.yml` runs on every pull request and on pushes to `main`. Two jobs:
+`.github/workflows/ci.yml` runs on every pull request and on pushes to `main`:
 
 | Job | Steps (each with its own `timeout-minutes`) | Job limit |
 |---|---|---|
 | `checks` | `npm ci` → `npm run scan:private` → `npm audit --audit-level=high` → `npm audit signatures` → `npm run typecheck` → `npm test` → `npm run build` | 20 min |
-| `e2e` | `npm ci` → `npx playwright install --with-deps chromium` (version from the lockfile) → `xvfb-run -a npm run test:e2e`; on failure, `test-results/` is uploaded for 7 days | 25 min |
+| `e2e-shard` (4 runners) | `npm ci` → `npx playwright install --with-deps chromium` (version from the lockfile) → `xvfb-run -a npm run test:e2e -- <files of this shard>`; on failure, `test-results/` passes the privacy scan and is uploaded for 7 days, one artifact per shard | 25 min |
+| `e2e` | Fails unless every shard succeeded, also when one was cancelled or timed out. The name to require in a branch rule | 5 min |
+
+**E2E shards (#414).** [`scripts/e2e-shard.mjs`](../scripts/e2e-shard.mjs) deals the spec files out by measured duration, and a unit test proves that the shards together run every file once. New spec files are included automatically. If one shard becomes much slower than the others, update the durations at the top of the script. To add a shard, extend the `matrix` list in the workflow. To repeat one shard locally: `npm run test:e2e -- $(node scripts/e2e-shard.mjs 2/4)`.
 
 Invariants, enforced by `tests/unit/ci-workflow.test.ts` (part of `npm test`, so a change that breaks them fails CI):
 

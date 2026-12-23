@@ -48,6 +48,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `scripts/check-docs.mjs` | COMPLETE | 1 | 347 | 1 | 13 | CI step check:docs; links, anchors, Mermaid structure (#2), schemas, certification status; check-docs.test.ts. | no open issue |
 | `scripts/component-inventory.mjs` | COMPLETE | 1 | 318 | 1 | 12 | CI step check:inventory (#2); component-inventory.test.ts. | no open issue |
 | `scripts/dev.mjs` | COMPLETE | 1 | 22 | 0 | - | npm run dev (#144): builds the extension and the content script into dist/, then watches both; no test (thin wrapper over the Vite build API). | no open issue |
+| `scripts/e2e-shard.mjs` | COMPLETE | 1 | 60 | 1 | 3 | Lists the E2E spec files of one CI shard, balanced by duration (#414); e2e-shard.test.ts, ci-workflow.test.ts. | #414 |
 | `scripts/generate-icons.mjs` | COMPLETE | 1 | 22 | 0 | - | One-off icon generator; output committed under extension/public. No test (deterministic asset script). | no open issue |
 | `scripts/install-crm-chromium.mjs` | NEEDS VERIFICATION | 1 | 44 | 0 | - | Optional pinned Chrome for Testing installer. Fresh Linux x64 cache verified, macOS checks pending. | #76 |
 | `scripts/license-texts` | COMPLETE | 18 | 22 | 0 | - | License texts shipped with the package; check:sbom verifies the inventory. | no open issue |
