@@ -73,3 +73,38 @@ An uncertain application is **never sent again automatically**. The owner opens 
 The record is kept in `chrome.storage.local` under `jobApplications`: job, status, dates, evidence, document versions and a fingerprint, **not the answers**. `exportStatuses` writes only chosen rows the owner approved, through a Sheets writer the caller supplies.
 
 Limits: a file is recognized by its name, because a page does not reveal the content of a file the owner attached. Receipts are recognized in five languages by fixed phrases, so an unusual wording stays uncertain. E-mail confirmations are not read.
+
+## Sources (#365, #366)
+
+Code: [`sources/`](../src/jobsearch/sources/). A source says where a listing may come from. What happens at the employer is separate and the same for every source: verify, prepare, submit once.
+
+**No source is searched automatically.** That needs a recorded permission review (#341), and none exists. The owner searches, then brings the listing in one of three general formats:
+
+- the `JobPosting` data in the page's own source,
+- a CSV file with a header row,
+- copied text with labels in English, German, French, Italian or Arabic.
+
+| Market | Priority sources, import tested with synthetic fixtures | Listed only, not tested | Closed or renamed |
+| --- | --- | --- | --- |
+| Europe | Indeed, LinkedIn Jobs, StepStone, EURES, Welcome to the Jungle | XING, Arbeitsagentur, France Travail, Hellowork, Reed, Totaljobs, CV-Library, InfoJobs Spain, InfoJobs Italy, Nationale Vacaturebank, Pracuj.pl, Net-Empregos, FINN, Jobindex, Duunitori, JobTeaser | |
+| Switzerland | jobs.ch, jobup.ch, JobScout24, Job-Room, Indeed | jobs.admin.ch, Jobagent, SwissDevJobs, JobTeaser, arbeit.swiss | |
+| Canada | Indeed, LinkedIn Jobs, Job Bank, Jobillico, Eluta | ZipRecruiter, GC Jobs, Glassdoor | Workopolis (now Indeed) |
+| UAE | Bayt, Naukrigulf, GulfTalent, LinkedIn Jobs, Indeed | Dubizzle Jobs, Foundit Gulf, Michael Page, Tanqeeb, Glassdoor | Monster Gulf (now Foundit) |
+
+| Counts | Automatic | Manual, tested | Closed or renamed | Untested |
+| --- | --- | --- | --- | --- |
+| Europe | 0 | 5 | 0 | 16 |
+| Switzerland | 0 | 5 | 0 | 5 |
+| Canada | 0 | 5 | 1 | 3 |
+| UAE | 0 | 5 | 1 | 5 |
+
+"Tested" means the general formats, **not a provider's real pages or export files**. Domains come from general knowledge and were not opened. The two renames come from public reports, not from the sites.
+
+- **Pages.** `assessPage` refuses unknown and look-alike domains, a redirect away from the source, throttling, a human check, a closed listing and server errors. It never retries. A former name is recorded under the board that serves the page.
+- **Employer check.** After a redirect to an application system, `verifyEmployerPage` needs an origin approved for this job, the employer's name, and the role or requisition.
+- **Dates.** `03/04/2027` is read day first, except for Canada, where it stays unread. Set `locale` when a listing uses another language than its board.
+- **Salary.** A bare `$` counts as CAD on a Canadian board and is marked as assumed. Hourly, monthly and yearly pay stay distinct.
+- **Filters.** Canton (code, or the name of the canton or its capital in four languages) and work model. A listing that does not say is returned separately as unknown. Any other town needs the canton code.
+- **Limits.** 200 listings and 2 million characters per import. Listings without title or employer are reported, not guessed.
+
+To add a source: add its row to `europe.ts` or `canadaUae.ts`, a synthetic fixture and a line in `PAIRS` of `tests/unit/jobsearch-sources.test.ts`, then set `import: 'tested'`.

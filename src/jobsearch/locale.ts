@@ -73,15 +73,15 @@ export function parseAmount(text: string): number | undefined {
 }
 
 const NUMBER = String.raw`\d{1,3}(?:[.,'’ ]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?`;
-const RANGE = new RegExp(String.raw`(${NUMBER})\s*(k)?(?:\s*(?:[€$£]|\b(?:CHF|EUR|GBP|AED|CAD|USD)\b)?\s*(?:[-–—]|\bto\b|\bbis\b|\bà\b|\ba\b|إلى|الى)\s*[^\d\n]{0,8}?(${NUMBER})\s*(k)?)?`, 'gi');
+const RANGE = new RegExp(String.raw`(${NUMBER})\s*(k)?(?:\s*(?:[€$£]|\b(?:CHF|EUR|GBP|AED|CAD|USD)\b)?\s*(?:[-–—]|\bto\b|\bbis\b|(?<=\s)à(?=\s)|\ba\b|إلى|الى)\s*[^\d\n]{0,8}?(${NUMBER})\s*(k)?)?`, 'gi');
 
 /** Undefined when the text states no amount ("competitive", "n. V.", "à négocier"): never zero. */
 export function parseSalary(input: string | undefined, market?: string): Salary | undefined {
   if (!input?.trim()) return undefined;
   const raw = clean(input).slice(0, 200);
   const flat = raw.normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
-  // "13 x", "13 Monatslöhne", "sur 13 mois": how often it is paid, not an amount.
-  const times = /\b(1[2-4])\s*(?:x\b|×|monatslohne?n?\b|mensilita\b|mensualites?\b|monatsgehalter\b)|\bsur (1[2-4]) mois\b/i.exec(flat);
+  // "13 x", "x 13", "13 Monatslöhne", "sur 13 mois": how often it is paid, not an amount.
+  const times = /\b(1[2-4])\s*(?:x\b|×|monatslohne?n?\b|mensilita\b|mensualites?\b|monatsgehalter\b)|\bsur (1[2-4]) mois\b|\s[x×]\s?(1[2-4])\b/i.exec(flat);
   const text = times ? raw.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(times[0], ' ') : raw;
   // Several numbers ("40 h/week, CHF 35 per hour"): the one written next to a currency.
   const found = [...text.matchAll(RANGE)];
@@ -103,7 +103,7 @@ export function parseSalary(input: string | undefined, market?: string): Salary 
   else if (!stated.length && raw.includes('$') && market === 'ca') Object.assign(out, { currency: 'CAD', currencyBasis: 'market' });
   const periods = [...new Set(PERIOD.filter(([re]) => re.test(flat) || re.test(raw)).map(([, p]) => p))];
   if (periods.length === 1) out.period = periods[0]!;
-  if (times) out.paymentsPerYear = Number(times[1] ?? times[2]);
+  if (times) out.paymentsPerYear = Number(times[1] ?? times[2] ?? times[3]);
   return out;
 }
 
