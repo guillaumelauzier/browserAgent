@@ -33,6 +33,17 @@ export function rowRange(sheet: string, row: number, lastCol: number): string {
   return `${quoteSheet(sheet)}!A${row}:${columnLetter(lastCol)}${row}`;
 }
 
+/** Rows as ranges, in the order asked: following rows of the same width become one range. */
+export function rowSpans(rows: readonly { row: number; lastCol: number }[]): { from: number; to: number; lastCol: number }[] {
+  const out: { from: number; to: number; lastCol: number }[] = [];
+  for (const { row, lastCol } of rows) {
+    const last = out.at(-1);
+    if (last && last.lastCol === lastCol && last.to === row - 1) last.to = row;
+    else out.push({ from: row, to: row, lastCol });
+  }
+  return out;
+}
+
 /** Extracts the spreadsheet id (and optional gid) from a Google Sheets URL, or accepts a bare id. */
 export function parseSpreadsheetUrl(input: string): { spreadsheetId: string; gid?: number } | null {
   const s = input.trim();

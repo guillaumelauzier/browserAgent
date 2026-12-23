@@ -33,6 +33,7 @@
     "bench:qa-content": "vitest run -c vitest.perf.config.ts --silent=false tests/perf/qa-content",
     "bench:forms": "vitest run -c vitest.perf.config.ts --silent=false tests/perf/form-interactions",
     "bench:workflows": "vitest run -c vitest.perf.config.ts --silent=false tests/perf/workflow-replay",
+    "bench:reads": "vitest run -c vitest.perf.config.ts --silent=false tests/perf/read-scheduler",
     "bench:bridge": "vitest run -c vitest.perf.config.ts tests/perf/content-bridge",
     "bench:telemetry": "vitest run -c vitest.perf.config.ts --silent=false tests/perf/telemetry-consistency",
     "bench:tabs": "npm run build:e2e && playwright test tests/e2e/perf-session-tabs.spec.ts --trace off",

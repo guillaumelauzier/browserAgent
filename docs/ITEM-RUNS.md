@@ -133,7 +133,8 @@ reconciliation or a person's answer, stored with its time in `settled`.
 `ready()` lists the items that may start; `kind` (`isRead`) tells reads from
 writes. `execute(id)` runs one attempt. Reads may be executed at the same time.
 Writes queue behind each other whatever the caller does. `after` keeps
-dependent items in order.
+dependent items in order. `driveRun` does this within limits: see
+[read scheduling](READ-SCHEDULING.md).
 
 ## Storage
 
