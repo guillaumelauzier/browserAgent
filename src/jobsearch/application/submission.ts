@@ -1,0 +1,379 @@
+/**
+ * Submits one approved application, at most once (#364).
+ *
+ * The approval covers one exact payload, read from the page itself. The intent
+ * is stored before the button is pressed. What cannot be proven afterwards is
+ * `uncertain`: it is checked by reading and never sent again.
+ */
+import { AgentError, type ErrorCode } from '../../shared/types/results';
+import type { KeyValueArea } from '../../storage/settings/SettingsStore';
+import { fold } from '../locale';
+import { canonicalUrl, employerKey, requisitionKey } from '../listing';
+import { checkPage, type ApplicationTarget, type ApprovedDocument, type FormPage, type FormPort } from './draft';
+import { isFinalSubmit } from './fields';
+
+/** Everything the owner sees before approving, and everything the approval is bound to. */
+export interface ApplicationPayload {
+  jobKeys: string[];
+  employer: string;
+  title: string;
+  requisitionId?: string;
+  /** Address the form is on. */
+  destination: string;
+  applicantEmail: string;
+  /** Last day the listing accepts applications, when known. */
+  deadline?: string;
+  answers: { label: string; section?: string; value: string }[];
+  documents: { field: string; name: string; id: string; version: string; sha256: string }[];
+  declarations: { label: string; section?: string; checked: boolean }[];
+}
+
+export interface PayloadReview {
+  payload: ApplicationPayload;
+  fingerprint: string;
+  /** Reasons this cannot be sent yet. */
+  problems: string[];
+}
+
+export interface SubmissionApproval {
+  id: string;
+  fingerprint: string;
+  approvedAt: number;
+  /** Earlier applications the owner looked at and says are for another job. */
+  notDuplicates?: string[];
+}
+
+export interface JobContext {
+  target: ApplicationTarget;
+  jobKeys: readonly string[];
+  documents: readonly ApprovedDocument[];
+  deadline?: string;
+}
+
+async function sha256(text: string): Promise<string> {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** Reads the payload from the page as it is now, the owner's own entries included. Sends nothing. */
+export async function reviewPayload(page: FormPage, ctx: JobContext): Promise<PayloadReview> {
+  const { target } = ctx;
+  const problems: string[] = [];
+  const at = (f: { label: string; section?: string }) => ({ label: f.label, ...(f.section && { section: f.section }) });
+  const payload: ApplicationPayload = {
+    jobKeys: [...ctx.jobKeys].sort(), employer: target.employer, title: target.title, ...(target.requisitionId && { requisitionId: target.requisitionId }),
+    destination: canonicalUrl(page.url) ?? page.url, applicantEmail: target.applicantEmail, ...(ctx.deadline && { deadline: ctx.deadline }),
+    answers: [], documents: [], declarations: [],
+  };
+  for (const f of page.fields) {
+    if (f.sensitive) problems.push(`The page asks for “${f.label || 'a password'}”. Sign in or complete that step yourself first.`);
+    else if (f.kind === 'checkbox') payload.declarations.push({ ...at(f), checked: f.checked === true });
+    else if (f.kind === 'radio') {
+      if (f.checked) payload.answers.push({ label: f.section ?? '', value: f.label });
+    } else if (f.kind === 'file') {
+      const name = f.value.split(/[\\/]/).pop() ?? '';
+      const docs = ctx.documents.filter((d) => d.approved && d.name === name);
+      if (docs.length === 1) payload.documents.push({ field: f.label, name, id: docs[0]!.id, version: docs[0]!.version, sha256: docs[0]!.sha256 });
+      else if (name) problems.push(docs.length ? `Several approved versions are named “${name}”.` : `“${name}” is not an approved document.`);
+    } else payload.answers.push({ ...at(f), value: f.value });
+    if (f.required && (f.kind === 'checkbox' ? !f.checked : f.kind !== 'radio' && !f.sensitive && !f.value)) problems.push(`“${f.label}” is required and empty.`);
+  }
+  if (!ctx.jobKeys.length) problems.push('The job has no identity to protect against a second application.');
+  if (finalButtons(page).length !== 1) problems.push('There is no single submit button on this page.');
+  return { payload, fingerprint: await sha256(JSON.stringify(payload)), problems };
+}
+
+const finalButtons = (page: FormPage) => page.buttons.filter((b) => isFinalSubmit(b.name) && !b.href);
+
+export type ApplicationStatus = 'draft' | 'awaiting_approval' | 'submitting' | 'submitted' | 'confirmed' | 'uncertain' | 'rejected' | 'withdrawn';
+
+export interface ApplicationRecord {
+  id: string;
+  jobKeys: string[];
+  employer: string;
+  title: string;
+  requisitionId?: string;
+  /** Origins on which a receipt may be looked for. */
+  origins: string[];
+  status: ApplicationStatus;
+  /** Reference the employer gave, when a receipt shows one. */
+  reference?: string;
+  /** Document versions sent. The answers themselves are not kept. */
+  documents?: { name: string; version: string }[];
+  fingerprint?: string;
+  usedApprovals: string[];
+  history: { status: ApplicationStatus; at: number; evidence: string }[];
+}
+
+/** States in which the employer may already have an application. */
+const SENT: readonly ApplicationStatus[] = ['submitting', 'submitted', 'confirmed', 'uncertain', 'rejected', 'withdrawn'];
+const KEY = 'jobApplications';
+const MAX_RECORDS = 5_000;
+
+export type RefusalCode = 'duplicate' | 'possible_duplicate' | 'approval_used' | 'not_ready';
+const refuse = (code: RefusalCode, message: string): never => {
+  throw new AgentError('INVALID_STATE', message, false, { reason: code });
+};
+
+/** Local record of applications (chrome.storage.local). Updates run one after another. */
+export class ApplicationLedger {
+  private queue: Promise<unknown> = Promise.resolve();
+  private recovered = false;
+
+  constructor(private readonly area: KeyValueArea, private readonly now: () => number = Date.now, private readonly newId: () => string = () => crypto.randomUUID()) {}
+
+  private async load(): Promise<ApplicationRecord[]> {
+    const raw = (await this.area.get(KEY))[KEY] as { version?: number; records?: ApplicationRecord[] } | undefined;
+    if (raw && raw.version !== 1) throw new AgentError('INVALID_STATE', 'The application records were written by another version. Nothing is sent.', false);
+    const records = structuredClone(raw?.records ?? []);
+    if (!this.recovered) {
+      // The worker stopped while a submission was under way: whether it arrived is unknown.
+      for (const r of records) if (r.status === 'submitting') this.set(r, 'uncertain', 'The browser stopped before the result was read.');
+    }
+    return records;
+  }
+
+  private update<T>(fn: (records: ApplicationRecord[]) => T): Promise<T> {
+    const run = this.queue.then(async () => {
+      const records = await this.load();
+      const out = fn(records);
+      await this.area.set({ [KEY]: { version: 1, records } });
+      this.recovered = true;
+      return structuredClone(out);
+    });
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  private set(r: ApplicationRecord, status: ApplicationStatus, evidence: string): void {
+    r.status = status;
+    r.history.push({ status, at: this.now(), evidence });
+  }
+
+  private find(records: ApplicationRecord[], id: string): ApplicationRecord {
+    return records.find((r) => r.id === id) ?? refuse('not_ready', 'Application not found.');
+  }
+
+  list(): Promise<ApplicationRecord[]> {
+    return this.update((records) => records);
+  }
+
+  /** For the shortlist: jobs the owner applied to, or may have. */
+  async appliedKeys(): Promise<string[]> {
+    return [...new Set((await this.list()).filter((r) => SENT.includes(r.status)).flatMap((r) => r.jobKeys))];
+  }
+
+  /** Opens a draft, or returns the one that exists for the same job. */
+  open(job: { jobKeys: readonly string[]; target: ApplicationTarget }): Promise<ApplicationRecord> {
+    return this.update((records) => {
+      const existing = records.find((r) => r.jobKeys.some((k) => job.jobKeys.includes(k)));
+      if (existing) {
+        if (SENT.includes(existing.status)) refuse('duplicate', `You already have an application for this job (${existing.status}).`);
+        existing.jobKeys = [...new Set([...existing.jobKeys, ...job.jobKeys])].sort();
+        return existing;
+      }
+      if (records.length >= MAX_RECORDS) refuse('not_ready', 'Too many application records. Export and remove old ones.');
+      const { employer, title, requisitionId, origins } = job.target;
+      const r: ApplicationRecord = { id: this.newId(), jobKeys: [...job.jobKeys].sort(), employer, title, ...(requisitionId && { requisitionId }), origins: [...origins], status: 'draft', usedApprovals: [], history: [] };
+      this.set(r, 'draft', 'Draft opened.');
+      records.push(r);
+      return r;
+    });
+  }
+
+  /** The exact payload is on screen for the owner. */
+  awaitApproval(id: string, review: PayloadReview): Promise<ApplicationRecord> {
+    return this.update((records) => {
+      const r = this.find(records, id);
+      if (r.status !== 'draft' && r.status !== 'awaiting_approval') refuse('not_ready', `This application is ${r.status}.`);
+      if (review.problems.length) refuse('not_ready', review.problems[0]!);
+      r.fingerprint = review.fingerprint;
+      this.set(r, 'awaiting_approval', 'Shown for approval.');
+      return r;
+    });
+  }
+
+  /** Other applications to the same employer for a job with the same title. */
+  private similar(records: readonly ApplicationRecord[], r: ApplicationRecord): ApplicationRecord[] {
+    return records.filter((x) => x.id !== r.id && SENT.includes(x.status) && employerKey(x.employer) === employerKey(r.employer) && fold(x.title) === fold(r.title)
+      && !(x.requisitionId && r.requisitionId && requisitionKey(x.requisitionId) !== requisitionKey(r.requisitionId)));
+  }
+
+  /** Stores the intent to submit. Only one caller can get past this for a job. */
+  begin(id: string, review: PayloadReview, approval: SubmissionApproval): Promise<ApplicationRecord> {
+    return this.update((records) => {
+      const r = this.find(records, id);
+      if (SENT.includes(r.status)) refuse('duplicate', `This application is ${r.status}. It is not sent again.`);
+      if (r.status !== 'awaiting_approval' || r.fingerprint !== review.fingerprint || approval.fingerprint !== review.fingerprint) refuse('not_ready', 'The application changed since you approved it. Review it again.');
+      if (r.usedApprovals.includes(approval.id)) refuse('approval_used', 'This approval was already used.');
+      const keys = new Set(review.payload.jobKeys);
+      if (records.some((x) => x.id !== r.id && SENT.includes(x.status) && x.jobKeys.some((k) => keys.has(k)))) refuse('duplicate', 'You already applied to this job through another board.');
+      if (this.similar(records, r).some((x) => !approval.notDuplicates?.includes(x.id))) refuse('possible_duplicate', `You already applied to ${r.employer} for “${r.title}”. Confirm that this is another job.`);
+      r.usedApprovals.push(approval.id);
+      r.documents = review.payload.documents.map(({ name, version }) => ({ name, version }));
+      this.set(r, 'submitting', 'Approved by you. Sending.');
+      return r;
+    });
+  }
+
+  /** Records what a read of the employer's page proved. */
+  settle(id: string, receipt: Receipt): Promise<ApplicationRecord> {
+    return this.update((records) => {
+      const r = this.find(records, id);
+      if (!['submitting', 'uncertain', 'submitted'].includes(r.status)) refuse('not_ready', `This application is ${r.status}.`);
+      // A weaker reading never takes back an earlier acknowledgement.
+      const status = r.status === 'submitted' && receipt.status === 'uncertain' ? 'submitted' : receipt.status;
+      if (receipt.reference) r.reference = receipt.reference;
+      this.set(r, status, receipt.evidence);
+      return r;
+    });
+  }
+
+  /** The submission stopped before the click. Another try needs a new review and approval. */
+  notSent(id: string, evidence: string): Promise<ApplicationRecord> {
+    return this.update((records) => {
+      const r = this.find(records, id);
+      if (r.status !== 'submitting') refuse('not_ready', `This application is ${r.status}.`);
+      delete r.fingerprint;
+      this.set(r, 'draft', evidence);
+      return r;
+    });
+  }
+
+  /**
+   * The owner's own knowledge. `not_sent` reopens an uncertain application as a
+   * draft, which needs a new review and a new approval.
+   */
+  ownerDecision(id: string, decision: 'not_sent' | 'confirmed' | 'rejected' | 'withdrawn', evidence: string): Promise<ApplicationRecord> {
+    return this.update((records) => {
+      const r = this.find(records, id);
+      if (!evidence.trim()) refuse('not_ready', 'Say how you know.');
+      const from: ApplicationStatus[] = decision === 'not_sent' ? ['uncertain'] : ['uncertain', 'submitted', 'confirmed'];
+      if (!from.includes(r.status)) refuse('not_ready', `This application is ${r.status}.`);
+      if (decision === 'not_sent') delete r.fingerprint;
+      this.set(r, decision === 'not_sent' ? 'draft' : decision, `You: ${evidence.trim().slice(0, 300)}`);
+      return r;
+    });
+  }
+
+  /** Rows for a private Sheet. Only the applications the owner chose; no answers. */
+  async exportRows(ids: readonly string[]): Promise<string[][]> {
+    const chosen = (await this.list()).filter((r) => ids.includes(r.id));
+    const day = (at: number | undefined) => (at === undefined ? '' : new Date(at).toISOString().slice(0, 10));
+    return [
+      ['Employer', 'Role', 'Requisition', 'Status', 'Sent on', 'Updated on', 'Reference'],
+      ...chosen.map((r) => [r.employer, r.title, r.requisitionId ?? '', r.status.replace(/_/g, ' '), day(r.history.filter((h) => h.status === 'submitting').pop()?.at), day(r.history[r.history.length - 1]?.at), r.reference ?? '']),
+    ];
+  }
+}
+
+/** Writes selected statuses through the caller's Sheets path. Refused without the owner's approval of these rows. */
+export async function exportStatuses(ledger: ApplicationLedger, ids: readonly string[], approvedRows: readonly string[][] | undefined, write: (rows: string[][]) => Promise<void>): Promise<number> {
+  const rows = await ledger.exportRows(ids);
+  if (!approvedRows || JSON.stringify(rows) !== JSON.stringify(approvedRows)) throw new AgentError('APPROVAL_REJECTED', 'Approve these rows before they are written.', false);
+  if (rows.length > 1) await write(rows);
+  return rows.length - 1;
+}
+
+export interface Receipt {
+  /** `confirmed` names this job. `submitted` thanks for an application without saying which. */
+  status: 'confirmed' | 'submitted' | 'uncertain';
+  evidence: string;
+  reference?: string;
+}
+
+const RECEIVED = [
+  /\b(?:thank you for (?:applying|your application)|(?:your )?application\b[^.\n]{0,120}?\b(?:has been|was|is) (?:successfully )?(?:received|submitted|sent)|we(?: have|'ve)? received your application|application (?:received|submitted))\b/,
+  /\b(?:(?:vielen dank|danke) fur (?:ihre|deine) bewerbung|bewerbung\b[^.\n]{0,120}?\b(?:ist |wurde )(?:erfolgreich )?(?:eingegangen|ubermittelt|gesendet|erhalten)|haben (?:ihre|deine) bewerbung erhalten)\b/,
+  /\b(?:merci (?:pour|de) votre candidature|candidature\b[^.\n]{0,120}?\b(?:a (?:bien )?ete |est (?:bien )?)(?:envoyee|recue|transmise|enregistree)|avons bien recu votre candidature)\b/,
+  /\b(?:grazie per (?:la tua|la sua|esserti) candidat\w*|candidatura\b[^.\n]{0,120}?\b(?:e stata )(?:correttamente )?(?:inviata|ricevuta|registrata)|abbiamo ricevuto la (?:tua|sua) candidatura)\b/,
+  /تم (?:استلام|ارسال|تقديم) (?:طلبك|طلب)|شكرا لتقديم/,
+];
+/** The sentence speaks about later, about a condition, or about failure. */
+const NOT_YET = /\b(?:not|n't|never|once|when|if|after|until|before|unless|will|could|cannot|error|failed|nicht|sobald|wenn|nachdem|bevor|bis|wird|werden|fehler|pas|lorsque|quand|si|apres|avant|sera|erreur|non|quando|se|dopo|prima|verra|errore)\b|(?:^|\s)(?:لم|عند|بعد|اذا|قبل|سيتم)(?:\s|$)/;
+const REFERENCE = /\b(?:(?:application|confirmation|candidature|reference|referenz|bewerbungs?|riferimento)[\s-]*(?:id|number|no|nummer|nr|numero|code)?|reference|referenz|riferimento)\s*[.:#°]*\s*([a-z0-9][a-z0-9-]{3,30})/g;
+
+function receivedSentences(page: FormPage): string[] {
+  return `${page.title}\n${page.text}`.split(/\n|(?<=[.!?])\s+/).map((s) => s.trim()).filter((s) => {
+    const flat = fold(s);
+    return RECEIVED.some((re) => re.test(flat)) && !NOT_YET.test(flat);
+  });
+}
+
+/**
+ * What a page proves about one application. `before` is the form page as it was
+ * before Submit: a sentence that already stood there proves nothing.
+ */
+export function readReceipt(page: FormPage, record: Pick<ApplicationRecord, 'employer' | 'title' | 'requisitionId' | 'origins'>, before?: FormPage): Receipt {
+  const uncertain = (evidence: string): Receipt => ({ status: 'uncertain', evidence });
+  let origin = '';
+  try {
+    origin = new URL(page.url).origin;
+  } catch { /* unreadable address */ }
+  if (!record.origins.includes(origin)) return uncertain('The page is on a site you did not approve for this job.');
+  if (page.challenge) return uncertain('The site asks for a human check.');
+  if (finalButtons(page).length) return uncertain('The form is still open. It may or may not have been received.');
+  const old = new Set(before ? receivedSentences(before) : []);
+  const found = receivedSentences(page).filter((s) => !old.has(s));
+  if (!found.length) return uncertain('The page does not say that the application was received.');
+  const text = ` ${employerKey(`${page.title}\n${page.text}`)} `;
+  const names = (s: string | undefined) => !!s && !!employerKey(s) && text.includes(` ${employerKey(s)} `);
+  const quote = found[0]!.slice(0, 160);
+  if (!names(record.employer) || !(names(record.title) || names(record.requisitionId))) return { status: 'submitted', evidence: `“${quote}”, without naming this job.` };
+  const reference = [...fold(page.text).matchAll(REFERENCE)].map((m) => m[1]!).find((r) => /\d/.test(r) && requisitionKey(r) !== requisitionKey(record.requisitionId))?.toUpperCase();
+  return { status: 'confirmed', evidence: `“${quote}”`, ...(reference && { reference }) };
+}
+
+export interface SubmitDeps {
+  ledger: ApplicationLedger;
+  port: Pick<FormPort, 'read' | 'click'>;
+  /** `YYYY-MM-DD` in the owner's time zone. */
+  today: string;
+  /** Pause between reads of the result page. */
+  wait: () => Promise<void>;
+  /** Reads of the result page (default 5). Reads only, never another click. */
+  reads?: number;
+}
+
+export type SubmitResult = { outcome: 'paused'; reason: string } | { outcome: 'settled'; record: ApplicationRecord };
+
+/** The browser layer refuses with these before it touches the page. */
+const NOT_CLICKED: readonly ErrorCode[] = ['APPROVAL_REJECTED', 'APPROVAL_STALE', 'POLICY_BLOCKED', 'PERMISSION_REQUIRED', 'RESTRICTED_PAGE', 'STALE_REF'];
+
+/** Presses Submit once for exactly the approved payload, then looks for proof. */
+export async function submitApproved(id: string, ctx: JobContext, approval: SubmissionApproval, d: SubmitDeps): Promise<SubmitResult> {
+  const paused = (reason: string): SubmitResult => ({ outcome: 'paused', reason });
+  if (ctx.target.mode === 'manual') return paused('This site is set to manual. Submit it yourself, then record the result.');
+  if (ctx.deadline && ctx.deadline < d.today) return paused(`The listing closed on ${ctx.deadline}.`);
+  const page = await d.port.read();
+  const problem = checkPage(page, ctx.target);
+  if (problem) return paused(problem.detail);
+  const review = await reviewPayload(page, ctx);
+  if (review.problems.length) return paused(review.problems[0]!);
+  if (review.fingerprint !== approval.fingerprint) return paused('The application changed since you approved it. Review it again.');
+  const [button] = finalButtons(page);
+  const record = await d.ledger.begin(id, review, approval);
+  // From here on the application may have been sent, whatever happens.
+  try {
+    await d.port.click(button!.ref);
+  } catch (e) {
+    // Refused before the click: nothing was sent. Any other failure may still have reached the page.
+    if (e instanceof AgentError && NOT_CLICKED.includes(e.code)) return { outcome: 'settled', record: await d.ledger.notSent(id, 'The click was refused before it reached the page.') };
+  }
+  let receipt: Receipt = { status: 'uncertain', evidence: 'The result page could not be read.' };
+  for (let i = 0; i < (d.reads ?? 5); i++) {
+    if (i) await d.wait();
+    try {
+      receipt = readReceipt(await d.port.read(), record, page);
+    } catch { /* still loading, or offline */ }
+    if (receipt.status !== 'uncertain') break;
+  }
+  return { outcome: 'settled', record: await d.ledger.settle(id, receipt) };
+}
+
+/** Looks for proof on a page the owner opened (a confirmation or status page). Never clicks. */
+export async function reconcile(id: string, d: Pick<SubmitDeps, 'ledger' | 'port'>): Promise<ApplicationRecord> {
+  const record = (await d.ledger.list()).find((r) => r.id === id);
+  if (!record || !['uncertain', 'submitted'].includes(record.status)) return refuse('not_ready', 'There is nothing to check for this application.');
+  return d.ledger.settle(id, readReceipt(await d.port.read(), record));
+}

@@ -1,0 +1,19 @@
+Title: Early Childhood Educator
+Employer: Sample Daycare
+Location: Gatineau, QC
+Reference: ECE-5
+Salary: $24.50 per hour
+Deadline: 2027-02-10
+Requirements:
+- English
+- French
+---
+Titre du poste: Éducatrice ou éducateur de la petite enfance
+Employeur: Sample Daycare
+Lieu: Gatineau (Québec)
+Référence: ECE-5
+Salaire: 24,50 $ par heure
+Date limite: 10 février 2027
+Exigences:
+- Français
+- Anglais

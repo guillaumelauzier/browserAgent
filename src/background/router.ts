@@ -27,6 +27,8 @@ import { redactPanelError } from '../shared/privacy/panelError';
 import { isMemoryRequest, routeMemory, type MemoryDeps } from './memoryRoutes';
 import { isQaIssueRequest, routeQaIssue, type QaIssueDeps } from './qaIssueRoutes';
 import { isQaRetestRequest, routeQaRetest } from './qaRetestRoutes';
+import { isProjectRequest, routeProject } from './projectRoutes';
+import type { ProjectService } from '../projects/ProjectService';
 import { isQaRequest, routeQa, type QaDeps } from './qaRoutes';
 import { isCandidateRequest, routeCandidate, type CandidateDeps } from './candidateRoutes';
 import type { Diagnostics } from './diagnostics';
@@ -59,6 +61,8 @@ export interface RouterDeps {
   crm?: CrmDeps;
   /** Project memory review (M9, #10). Absent: memory requests are refused. */
   memory?: MemoryDeps;
+  /** Project profiles and run plans (#344). Absent: project requests are refused. */
+  projects?: ProjectService;
   /** QA reports (#355). Absent: their requests are refused. */
   qa?: QaDeps;
   /** GitHub issues for QA findings (#356). Absent: their requests are refused. */
@@ -116,6 +120,10 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
   if (isQaRetestRequest(req)) {
     if (!d.qaRetests) throw new AgentError('INVALID_STATE', 'Retests are not available.', false);
     return routeQaRetest(req, d.qaRetests);
+  }
+  if (isProjectRequest(req)) {
+    if (!d.projects) throw new AgentError('INVALID_STATE', 'Projects are not available.', false);
+    return routeProject(req, d.projects);
   }
   if (isQaRequest(req)) {
     if (!d.qa) throw new AgentError('INVALID_STATE', 'QA reports are not available.', false);

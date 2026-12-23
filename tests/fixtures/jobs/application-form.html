@@ -1,0 +1,55 @@
+<!doctype html>
+<!-- Synthetic application form for #363 and #364. Invented employer, no network. -->
+<html lang="en">
+<head><meta charset="utf-8"><title>Apply: Data Engineer | Example Robotics</title></head>
+<body>
+<h1>Example Robotics GmbH</h1>
+<p id="notice">Application for Data Engineer, requisition REQ-12</p>
+<form id="application">
+  <fieldset><legend>About you</legend>
+    <label>First name * <input id="first"></label>
+    <label>Last name * <input id="last"></label>
+    <label>Email * <input id="email" type="email"></label>
+    <label>Mobile phone <input id="phone" type="tel"></label>
+    <label>Street <input id="street"></label>
+    <label>Postal code <input id="zip"></label>
+    <label>City <input id="city"></label>
+    <label>Canton <input id="canton"></label>
+    <label>Country <select id="country"><option value="">Please choose</option><option value="CH">Switzerland</option><option value="DE">Germany</option></select></label>
+  </fieldset>
+  <fieldset><legend>Profile</legend>
+    <label>LinkedIn <input id="linkedin"></label>
+    <label>GitHub <input id="github"></label>
+    <label>Personal site <input id="site"></label>
+    <label>Current employer <input id="employer"></label>
+    <label>Current job title <input id="jobtitle"></label>
+    <label>Years of experience <input id="years" type="number"></label>
+    <label>Highest degree <select id="degree"><option value="">Please choose</option><option>Bachelor</option><option>Master</option></select></label>
+    <label>University <input id="uni"></label>
+    <label>Notice period <input id="notice-period"></label>
+    <label>How did you hear about us? <input id="heard"></label>
+    <label>Why do you want this job? <textarea id="why"></textarea></label>
+  </fieldset>
+  <fieldset><legend>References</legend>
+    <label>Email <input id="ref-email" type="email"></label>
+  </fieldset>
+  <fieldset><legend>Are you authorized to work in Switzerland?</legend>
+    <label><input type="radio" name="auth" id="auth-yes"> Yes</label>
+    <label><input type="radio" name="auth" id="auth-no"> No</label>
+  </fieldset>
+  <label>Salary expectation <input id="salary"></label>
+  <label>Gender <select id="gender"><option value="">Please choose</option><option>Female</option><option>Male</option></select></label>
+  <label>Account password <input id="password" type="password"></label>
+  <label>CV <input id="cv" type="file"></label>
+  <label><input type="checkbox" id="terms"> I certify that my answers are true</label>
+  <button type="button" id="next">Next</button>
+  <button type="submit" id="send">Submit application</button>
+</form>
+<script id="behaviour">
+  // Counts everything that would leave the browser.
+  window.sends = [];
+  document.getElementById('application').addEventListener('submit', (e) => { e.preventDefault(); window.sends.push('submit'); });
+  document.getElementById('next').addEventListener('click', () => { window.sends.push('next'); });
+</script>
+</body>
+</html>

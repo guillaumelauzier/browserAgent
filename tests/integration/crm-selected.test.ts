@@ -3,7 +3,7 @@ import { COLORS } from '../../src/crm/formatting';
 import { suggestMapping } from '../../src/crm/schema';
 import { CrmService } from '../../src/crm/service';
 import { CrmStore, memoryArea } from '../../src/crm/store';
-import type { ProfileRead, Selection } from '../../src/crm/selectedReview';
+import { collectSelected, ReadProgress, type ProfileRead, type Selection } from '../../src/crm/selectedReview';
 import { FakeSheet, profileCard } from './crmFakes';
 
 async function setup(n = 1) {
@@ -25,7 +25,7 @@ async function setup(n = 1) {
     url, professional: 'Designer synthetic private paragraph',
     email: i < 14 ? 'test' + i + '@example.test' : undefined, phone: [0, 2, 14].includes(i) ? '+1 202 555 0100' : undefined,
   }));
-  return { service, sheet, input, cards };
+  return { service, store, sheet, input, cards };
 }
 
 describe('Selected-row CRM review', () => {
@@ -52,6 +52,19 @@ describe('Selected-row CRM review', () => {
     });
     expect((await service.previewSelected(input, reader)).job.plans).toEqual([]);
     expect(sheet.log.filter(s => /write|format/.test(s))).toEqual(['write 17', 'format 17']);
+  });
+
+  it('gives project worksheets the matched rule, or the owner’s decision, as evidence (#339, #360)', async () => {
+    const { service, store, sheet, input, cards } = await setup();
+    const segments = (await service.view()).config.taxonomy.segments;
+    await service.configure({ taxonomy: { version: 2, segments, projects: [
+      { id: 'studio', label: 'Studio', include: [{ attribute: 'role', match: { anyOf: ['designer'] } }] },
+      { id: 'stage', label: 'Stage', include: [{ attribute: 'role', match: { anyOf: ['pilot'] } }] },
+    ] } });
+    await service.reviewFit(input.rows[0]!.id, 'stage', 'match');
+    const { candidates } = await collectSelected(await store.load(), sheet, input, async () => profileCard(cards[0]!.url, cards[0]), Date.now(), new ReadProgress());
+    expect(candidates[0]).toMatchObject({ matches: ['designer', 'Studio', 'Stage'],
+      evidence: { designer: 'role contains "designer"', Studio: 'role contains "designer"', Stage: 'Your recorded assessment: match' } });
   });
 
   it('reports per-project ICPs next to the segments, and an owner-reviewed fit wins (#339)', async () => {
@@ -133,8 +146,9 @@ async function projects() {
     }
     if (timeout) throw new Error('lost response');
   });
+  const google = { account: 'account-a' };
   const service = new CrmService({
-    store, transport: ref => sheets[ref.sheetId - 7]!, newId: () => 'j' + ++n,
+    store, transport: ref => sheets[ref.sheetId - 7]!, newId: () => 'j' + ++n, account: async () => google.account,
     workbook: () => ({
       listSheets: async () => sheets.map((s, i) => ({ sheetId: s.sheetId, title: i ? titles[i - 1]! : 'Source' })),
       commitProjects, addSheet: async () => { throw new Error('unexpected'); },
@@ -157,7 +171,7 @@ async function projects() {
     await service.approve(job.id, job.plans.flatMap(p => p.changes.map(c => ({ contactId: p.contactId, key: c.key, approved: true }))), true);
     return service.run(job.id);
   };
-  return { preview, approve, tabs, service, commitProjects, input, titles, loseReply: () => { timeout = true; } };
+  return { preview, approve, tabs, service, commitProjects, input, titles, store, google, loseReply: () => { timeout = true; } };
 }
 
 describe('Selected project distribution', () => {
@@ -215,5 +229,35 @@ describe('Selected project distribution', () => {
     input.projectTitles = ['Studio'];
     tabs[0]!.cell(12, 11).formula = true;
     await expect(preview()).rejects.toThrow();
+  });
+  it('stops before the project write when another Google account is connected', async () => {
+    const { preview, approve, commitProjects, google, tabs } = await projects();
+    const job = await preview();
+    const read = tabs[0]!.readRows.bind(tabs[0]!);
+    tabs[0]!.readRows = async (...args) => { google.account = 'account-b'; return read(...args); };
+    const done = await approve(job).catch((e: unknown) => e);
+    expect(String((done as { message?: string }).message ?? (done as { status: string }).status)).toMatch(/account|reconcil/);
+    expect(commitProjects).not.toHaveBeenCalled();
+  });
+  it('remembers project worksheets, refuses malformed ones and reads a job stored before #360', async () => {
+    const { preview, input, service, store, commitProjects, loseReply, approve } = await projects();
+    const destinations = [{ title: 'Studio' }, { title: 'Gallery', segment: 'Studio' }];
+    expect((await service.configure({ destinations })).config.destinations).toEqual(destinations);
+    await expect(service.configure({ destinations: [{ title: 'Studio' }, { title: 'Studio' }] })).rejects.toThrow();
+    expect((await service.configure({ destinations: [] })).config.destinations).toBeUndefined();
+
+    delete input.projectTitles;
+    input.destinations = destinations;
+    loseReply();
+    const job = await approve(await preview());
+    expect(job.status).toBe('needs_reconciliation');
+    // The older shape: a table offset, no columns, evidence or withheld contacts.
+    await store.update(s => {
+      const d = s.jobs.find(j => j.id === job.id)!.distribution!;
+      delete d.unassigned;
+      d.projects.forEach((p, offset) => { delete p.columns; delete p.withheld; p.offset = offset; });
+    });
+    expect((await service.reconcile(job.id)).distribution?.state).toBe('verified');
+    expect(commitProjects).toHaveBeenCalledTimes(1);
   });
 });
