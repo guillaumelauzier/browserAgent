@@ -1,0 +1,55 @@
+# Business facts from company websites
+
+**Status:** FIXTURE only (#367, part of #336). The modules work and are tested on synthetic pages. They are **not connected** to the browser, the side panel or any stored record yet, and no real website has been read.
+
+Code: `src/business/website/`. Everything runs locally and deterministically: no model call, and no request of its own.
+
+## What it does
+
+`inspectCompanyWebsite` reads a few public pages of one approved company and returns what the company says about itself. The caller supplies how a page is opened (`InspectPorts.open`).
+
+| Step | Module | Rule |
+|---|---|---|
+| Address | `address.ts` | Only the owner's approved domains and subsidiaries. IP addresses, internal names, ports, logins and downloads are refused. An imitation of an approved domain is reported as `lookalike`, and a domain approved for two companies as `ambiguous_domain`. |
+| Page choice | `pages.ts` | At most one page each: home, legal, contact, about, pricing, products. Chosen by link label or path in English, German, French, Italian, Spanish and Dutch. The pages that identify the entity come first. |
+| Reading | `capture.ts` | Visible lines, links and JSON-LD. Hidden text is left out. |
+| Facts | `extract.ts` | Visible text first, then JSON-LD. Each fact keeps its address, page, line and matched words (or JSON-LD path), method and time. |
+| Run | `inspect.ts` | Page budget (6), time budget (60 s), optional wait between pages, and disallowed paths. A refusal, a login or a human-verification page ends the run without a retry. A page read in the last 7 days is reused without a request. |
+
+## What a result means
+
+- **Every fact is the company's own claim** (`source: company_website`). Nothing here confirms an entity. A page that says "KYB verified" changes nothing.
+- **`stated`, `conflicting`, `not_found`:** two different registered names, numbers or addresses are both kept, and nothing picks a winner.
+- **`identity: consistent`** means only that the pages fit the approved name and country. `needs_review` lists the reasons, such as another name, another country or a redirect off the approved domains.
+- **Not guessed:** e-mail patterns, the currency behind `$`, a country from the language, and "Georgia" as a market (country or US state).
+- **Withheld, as counts only:** personal mailboxes, mailboxes on other domains, and mobile numbers. People named on a page are not returned.
+
+## Measurement
+
+`npm run eval:business` scores 100 synthetic sites in German, English, French, Italian and Dutch against an answer key, and writes `business-website-report.json`.
+
+| Field | Expected | Precision | Coverage | Precision in the first run |
+|---|---|---|---|---|
+| Registered name | 100 | 100% | 100% | 100% |
+| Registration number | 95 | 100% | 100% | 87% (95 of 109) |
+| VAT number | 95 | 100% | 100% | 100% |
+| Address | 100 | 100% | 100% | 68% (72 of 106) |
+| E-mail | 95 | 100% | 100% | 100%, coverage 95% |
+| Phone | 90 | 100% | 100% | 100% |
+| Offering | 190 | 100% | 100% | 100% |
+| Market | 204 | 100% | 100% | 100% |
+| Price, with currency, unit and item | 170 | 100% | 100% | 80% (136 of 170) |
+
+Page openings per company: mean 5.6, median 6, maximum 6. Reading and extraction took about 28 ms per company in jsdom, without any network time.
+
+**Do not read 100% as real-world accuracy.** The same author wrote the sites and the rules, and the rules were corrected on these sites. Pages written by hand afterwards showed further gaps, which became tests in `tests/unit/business-website.test.ts`. Real sites will show more.
+
+Negative controls, each in a temporary change: counting sections about other companies, allowing personal mailboxes, or reading hidden text makes the corpus test fail.
+
+## Limits
+
+- Text in images, PDFs and frames is not read. Obfuscated mailboxes such as "info (at) …" stay unknown.
+- Address shapes cover the supported countries' common postcode forms. A postcode or street word outside them stays unknown.
+- robots.txt is not fetched. The caller passes disallowed paths.
+- Late contact details depend on the caller waiting for the page to render. The corpus simulates that wait.
+- Mapping to the shared business record waits for #343, and approved domains and the live connection wait for #344.
