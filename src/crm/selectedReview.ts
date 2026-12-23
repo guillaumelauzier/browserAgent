@@ -38,7 +38,9 @@ export interface ProfileInconclusive {
 export type ProfileRead = ProfileCard | ProfileInconclusive | { status: 'not_found'; url: string };
 export type ProfileReader = (url: string) => Promise<ProfileRead>;
 export interface Selection {
+  /** Project worksheets named after their segment (before #360). */
   projectTitles?: string[];
+  destinations?: import('./distribution').DestinationSpec[];
   rows: { id: string; row: number; url: string }[];
   sheetKey: string;
   confirmed: boolean;
@@ -217,7 +219,9 @@ export async function collectSelected(s: CrmState, t: CrmSheetsTransport, input:
       : f.label + ' — ' + (f.status === 'weak' ? 'no match' : f.status) +
         (f.status === 'match' ? ' (' + f.reasons.flatMap(r => r.rule ? [r.rule] : []).join(', ') + ')' : ''));
     candidates.push({ contactId: target.id, source: target.row, url: target.url,
-      email: values.email, phone: values.phone, matches: fit.tags });
+      email: values.email, phone: values.phone, matches: fit.tags,
+      evidence: Object.fromEntries(fit.fits.filter(f => f.status === 'match').map(f => [f.label, f.decidedBy === 'owner' ? 'Your recorded assessment: match'
+        : f.reasons.flatMap(r => r.code === 'CRITERION_MATCHED' && r.rule ? [`${r.attribute} ${r.rule}`] : []).join(', ')])) });
     reports.push({ row: target.row, missing, projects, ...(reused.has(target.id) && { reused: true }) });
     proposals.push({
       contactId: target.id, keys: target.keys, values: { ...values,

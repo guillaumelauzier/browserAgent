@@ -17,7 +17,7 @@ Use this only where you have permission to process the professional information 
 3. In **Selected LinkedIn rows**, enter row numbers or ranges such as `2-6, 9`. Inspect the targets, choose your processing basis and confirm the one-time read. **Read and preview** requests host access for the www origin. Chrome can retain that grant. Each batch still needs a new confirmation.
 4. Up to three tabs open together, at most 25 selected profiles total. The reader checks the profile link inside the Contact info dialog and waits for stable text and the connection footer. It uses loaded sections only. Any inconclusive read stops the batch before preview, and the message names the row and the reason, never a value. Review affected rows manually. No login automation or alternate lookup is attempted.
 5. Check the proposed blank-field fills and per-field colours. Missing email and missing phone are independent. The selected path preserves formulas, links, existing data and custom backgrounds. Conflicting values stop the preview. **Select all empty field fills** selects the displayed fills. Review colours default on for this path. **Approve & write** is a separate action. The normal job readback and reconciliation rules apply.
-6. Project results are shown by row. Optional mapped ICP tags and rationale columns receive positive matches on the source worksheet after approval. Optional [project distribution](CRM-SETUP.md#optional-project-distribution) populates up to two named assessment tabs in the same workbook. It never creates a tab. No raw profile narrative goes into jobs, logs or model prompts. Previewed contact values are private local CRM job data subject to the existing retention controls.
+6. Project results are shown by row. Optional mapped ICP tags and rationale columns receive positive matches on the source worksheet after approval. Optional [project distribution](CRM-SETUP.md#optional-project-distribution) populates up to 20 named assessment tabs in the same workbook. It never creates a tab. No raw profile narrative goes into jobs, logs or model prompts. Previewed contact values are private local CRM job data subject to the existing retention controls.
 
 ### What a read can conclude (#359)
 
@@ -48,9 +48,34 @@ A page that is ready at once is not read faster: the 150 ms stability check is k
 
 ### Project batch
 
-Each approved destination binds the sheet ID, title, table offset, URL, fit and row. Matching uses canonical profile URLs within the first 5,000 data rows. A new match adds source row, canonical URL, positive fit and available contact fields. The source sync commits first. The project stage rereads source identities and values, checks destination drift and records a pending intent before a single spreadsheets batchUpdate. Numeric worksheet IDs, literal stringValue cells and background-only masks keep edits scoped. Readback checks routed rows and colours. Reconciliation never resends an uncertain project request. An unresolved conflict requires a fresh preview. A project failure does not undo verified source edits.
+Each destination is resolved on its own: numeric worksheet ID, header map, qualifying ICP segment and rows (#360). The segment is the one with the tab's name unless the owner names another. The header map is the original layout (table starting in column A or B) or, failing that, the columns named **Source row**, **URL**, **ICP fit** and **Reviewed** anywhere in A to Z, with **Email Address** and **Phone** found by name or placed in the two free columns after **Reviewed**.
+
+The preview lists, per destination, every matched contact with its evidence, the cells to fill or grey, and the contacts that are *not* written: those held back by the owner's recorded assessment, and those whose worksheet row already holds another email or phone. A contact with no destination is listed as unassigned.
+
+Matching uses canonical profile URLs within the first 5,000 data rows. A new match adds source row, canonical URL, positive fit and available contact fields. The source sync commits first. The project stage then writes batches of at most 2,000 requests or 1.5 MB, and never splits one contact over two batches. Before every batch it checks the connected account and reads the source rows, worksheet IDs, headers, rows and formulas again. A renamed worksheet is followed by its ID. A replaced worksheet, a moved row or a changed header stops the write. The pending intent is stored before the first batch. Literal stringValue cells and background-only masks keep edits scoped.
+
+After the write each destination is read back and reported as confirmed, not written or holding other values. **Check the sheet** does the same for an uncertain write. It finds contacts by profile URL, so rows sorted in the meantime still count, and it never sends anything. When only part of the write landed, discard the job and preview again: contacts already added are found by URL and only the missing ones are proposed. A project failure does not undo verified source edits.
 
 Keep the assessment area dedicated to this table and avoid concurrent sorts and edits. Existing project contacts are never removed or overwritten when fit changes. Project colours are fill-only. If contact details become available later, review any previous grey background manually.
+
+## Marketing recommendations (#361)
+
+[`src/crm/marketing.ts`](../src/crm/marketing.ts) turns reviewed ICP results into a report per project and a ranked list of ideas to test. It uses no model, stores nothing, and has no side panel page yet. The caller supplies the records; it does not read contacts itself.
+
+**Privacy**
+
+- Contacts are counted once and never listed. Values that look like an address, link, handle or phone number count as missing.
+- A group with fewer than **10** contacts is hidden (`minCohort`, configurable, never below 5). When the hidden rest is itself that small, the next group is hidden too, so it cannot be found by subtraction. Small counts of exclusions, overlap and corrections are left out.
+- Shares are rounded to 5 percent. `modelInput` is the only text a model may receive, and it refuses anything that looks like contact details.
+- Limit: groups from different lists (role and industry) can still be compared with each other, and so can two reports with different settings. **Share a report only with people who may see the contacts.**
+
+**Findings** carry sample size, share of strong fits against everyone's, a cautious estimate (lower end of the 95 % interval), source months, rule version and confidence. Confidence falls with a small sample, old sources and many unknown fits. A finding also says when the group fits another project about as well, and when its share of contacts is changing.
+
+**Recommendations** need 30 contacts with a reviewed fit (`minSample`), otherwise the project is marked `insufficient_data`. Only groups that beat the average even in the cautious estimate are proposed, best first. Each has a message, channel, landing-page change, call to action, metric, comparison period and the result that would prove it wrong. Each statement names its findings or is marked as an assumption. Channel, page and call to action are always assumptions, because the data says nothing about them.
+
+**Review.** Corrections replace a value before counting. `compareRuleVersions` shows how a new rule version moves the same people.
+
+Nothing is sent, uploaded or advertised, and no result is presented as a cause.
 
 ## Connections export import
 
