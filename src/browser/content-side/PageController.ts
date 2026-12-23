@@ -1,5 +1,6 @@
 import type { ClickAtAction, ElementTarget, PageAction, WaitCondition } from '../../shared/types/actions';
 import { AgentError, toActionError, type PageChangeSummary } from '../../shared/types/results';
+import { measurePage } from '../../qa/visual/measure';
 import type { ContentRequest, ContentResponseMap, Envelope, PageInfo, PerformResult } from '../../shared/types/messages';
 import { LIMITS, TIMEOUTS } from '../../shared/constants';
 import { pollUntil, sleep, withTimeout } from '../../shared/util/timeout';
@@ -123,6 +124,8 @@ export class PageController {
         return this.waitFor(req.condition, req.timeoutMs);
       case 'challengeCheck':
         return detectChallenge(this.doc) ?? null;
+      case 'qaVisual':
+        return measurePage(this.doc, req.options);
       case 'chatInspect':
         return this.chat().inspect(req.platform, req.settleMs);
       case 'chatInsert':
