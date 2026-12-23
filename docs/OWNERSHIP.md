@@ -32,6 +32,7 @@ Boundaries follow the existing `src/` directories ([architecture](ARCHITECTURE.m
 | Tables and jobs | `src/integrations/`, `src/jobs/` | Sheets/Drive/CSV, table job runner | Routine |
 | Candidate profile | `src/candidate/` | Private CV facts, file references and drafts ([contract](CANDIDATE-PROFILE.md)) | Imported only by its routes and page; a boundary test enforces this |
 | Workflows | `src/workflows/` | Definitions, runs, checkpoints | Routine |
+| Item runs | `src/recovery/` | Per-item recovery adapter ([item runs](ITEM-RUNS.md)) | Routine |
 | Vision | `src/vision/` | Screenshot, marks, OCR contracts | Routine |
 | UI | `src/ui/` | React side panel | Routine |
 | Docs and templates | `docs/`, root `*.md`, `.github/` | Documentation, templates, CI | CI workflow changes: owner review |
