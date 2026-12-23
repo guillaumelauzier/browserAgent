@@ -747,7 +747,31 @@ export function isChatSettledMessage(m: unknown): boolean {
 /* Research loop chat pages (Milestone 7). */
 export type ChatPlatformId = 'chatgpt' | 'perplexity' | 'gemini';
 
+/**
+ * Fixed-shape, local-only DOM facts for an unreadable coordinator reply.
+ * Counts and a public bundle commit only: no text, selectors supplied by the
+ * page, attribute values, title, address, account data or screenshots.
+ */
+export interface ChatReadDiagnostic {
+  ready: 'loading' | 'interactive' | 'complete' | 'unknown';
+  visibility: 'visible' | 'hidden' | 'unknown';
+  buildCommit: string;
+  main: number;
+  roleMain: number;
+  articles: number;
+  conversationTurns: number;
+  legacyUser: number;
+  legacyAssistant: number;
+  alternateUser: number;
+  alternateAssistant: number;
+  markdown: number;
+  pre: number;
+  frames: number;
+}
+
 export interface ChatInspection {
+  /** Present only when the ChatGPT reply reader cannot see a finished reply. */
+  readDiagnostic?: ChatReadDiagnostic;
   url: string;
   title: string;
   composer: { found: boolean; length: number };

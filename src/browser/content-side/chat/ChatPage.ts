@@ -1,4 +1,5 @@
 import { AgentError } from '../../../shared/types/results';
+import { BUILD_INFO } from '../../../shared/buildInfo';
 import type { ChatConfirmResult, ChatInsertResult, ChatInspection, ChatSubmitResult } from '../../../shared/types/messages';
 import { sleep } from '../../../shared/util/timeout';
 import { accessibleName, collapse } from '../../dom/accessibility';
@@ -153,7 +154,7 @@ export class ChatPage {
     const alternate = p.turnMessages?.[role];
     if (!alternate) return primary;
     const turns = this.all(alternate).filter((turn) =>
-      !turn.closest('[hidden], [aria-hidden="true"], aside, nav') &&
+      !turn.closest('[hidden], [aria-hidden="true"], aside, nav, [role="complementary"], [role="navigation"], [role="dialog"]') &&
       !primary.some((message) => turn.contains(message) || message.contains(turn)));
     return [...primary, ...turns].sort((a, b) =>
       a === b ? 0 : a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
@@ -169,7 +170,7 @@ export class ChatPage {
         p.assistantMessages.some((selector) => el.matches(selector))) return el;
     const parts = (p.responseBody ?? []).flatMap((selector) => Array.from(el.querySelectorAll(selector)));
     const outer = [...new Set(parts)].filter((part) =>
-      !part.closest('[hidden], [aria-hidden="true"], aside, nav') &&
+      !part.closest('[hidden], [aria-hidden="true"], aside, nav, [role="complementary"], [role="navigation"], [role="dialog"]') &&
       !parts.some((other) => other !== part && other.contains(part)));
     return outer.length === 1 ? outer[0] : undefined;
   }
@@ -294,7 +295,35 @@ export class ChatPage {
       const blocks = codeBlocksOf(root);
       if (blocks.length) out.codeBlocks = blocks;
     }
+    // No extra DOM scan on the successful/streaming fast path. Capture only
+    // bounded counts, including unknown markers, so a rendering change can be
+    // distinguished from an unloaded document without exporting its content.
+    if (platform === 'chatgpt' && !out.generating && (!assistants.length || !lastText.trim())) {
+      out.readDiagnostic = this.readDiagnostic();
+    }
     return out;
+  }
+
+  private readDiagnostic(): NonNullable<ChatInspection['readDiagnostic']> {
+    const count = (selector: string) => Math.min(9_999, this.doc.querySelectorAll(selector).length);
+    const ready = this.doc.readyState;
+    const visibility = this.doc.visibilityState;
+    return {
+      ready: ready === 'loading' || ready === 'interactive' || ready === 'complete' ? ready : 'unknown',
+      visibility: visibility === 'visible' || visibility === 'hidden' ? visibility : 'unknown',
+      buildCommit: BUILD_INFO.commit,
+      main: count('main'),
+      roleMain: count('[role="main"]'),
+      articles: count('article, [role="article"]'),
+      conversationTurns: count('[data-testid^="conversation-turn-"]'),
+      legacyUser: count('[data-message-author-role="user"]'),
+      legacyAssistant: count('[data-message-author-role="assistant"]'),
+      alternateUser: count('[data-turn="user"]'),
+      alternateAssistant: count('[data-turn="assistant"]'),
+      markdown: count('.markdown'),
+      pre: count('pre'),
+      frames: count('iframe'),
+    };
   }
 
   /**

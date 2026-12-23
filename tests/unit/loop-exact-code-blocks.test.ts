@@ -73,6 +73,37 @@ describe('ChatGPT role-labelled turn layouts (#422)', () => {
       .toEqual(roster.map((entry, i) => ({ id: entry.id, text: prompts[i], problem: undefined })));
   });
 
+  it('reads role-main and standalone explicitly identified conversation articles, not a complementary panel', () => {
+    const page = mount();
+    const html = document.body.innerHTML;
+    // No native main tag; one conversation article has lost its test id.
+    document.body.innerHTML = html.replace('<main>', '<div role="main">').replace('</main>', '</div>').replace('data-testid="conversation-turn-4" ', '');
+    expect(page.inspect('chatgpt').codeBlocks?.map((b) => b.text)).toEqual(prompts);
+    // No main landmark at all, but the standalone articles carry a test id and role.
+    document.body.innerHTML = html.replace('<main>', '<div>').replace('</main>', '</div>').replace('</form>', '</form><div role="complementary"><article data-testid="conversation-turn-99" data-turn="assistant"><div class="markdown">Not the conversation</div></article></div>');
+    const ins = page.inspect('chatgpt');
+    expect(ins.assistantCount).toBe(2);
+    expect(ins.userCount).toBe(2);
+    expect(ins.codeBlocks?.map((b) => b.text)).toEqual(prompts);
+    expect(ins.readDiagnostic).toBeUndefined();
+  });
+
+  it('automatically reports fixed counts for an unreadable page without serializing its content', () => {
+    const fakePrivate = 'Synthetic private text must stay out of Read QA';
+    document.body.innerHTML = `<div role="main"><div data-testid="conversation-turn-unknown"><div class="markdown"><pre><code>${fakePrivate}</code></pre></div></div></div>
+      <aside><article data-turn="assistant"><div class="markdown">Not a turn</div></article></aside>`;
+    const ins = new ChatPage(document).inspect('chatgpt');
+    expect(ins.assistantCount).toBe(0);
+    expect(ins.codeBlocks).toBeUndefined();
+    expect(ins.readDiagnostic).toMatchObject({
+      main: 0, roleMain: 1, articles: 1, conversationTurns: 1, legacyUser: 0, legacyAssistant: 0,
+      alternateUser: 0, alternateAssistant: 1, markdown: 2, pre: 1, frames: 0,
+    });
+    expect(Object.keys(ins.readDiagnostic!).sort()).toEqual(['alternateAssistant','alternateUser','articles','buildCommit','conversationTurns','frames','legacyAssistant','legacyUser','main','markdown','pre','ready','roleMain','visibility'].sort());
+    expect(JSON.stringify(ins.readDiagnostic)).not.toContain(fakePrivate);
+    expect(JSON.stringify(ins.readDiagnostic)).not.toContain('conversation-turn-unknown');
+  });
+
   it('does not adopt earlier prompts while a newer explicit user turn waits', () => {
     const ins = mount('<article data-testid="conversation-turn-5" data-turn="user">Another question</article>').inspect('chatgpt');
     expect(ins.userCount).toBe(3);
