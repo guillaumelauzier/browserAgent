@@ -208,12 +208,12 @@ One run on a 4-CPU Linux container (Intel Xeon 2.80 GHz, Node 22.23.5), with an 
 
 | Scenario | Rows | Samples | Median | Rows/s | Peak heap growth | File chunks | Rejected | Duplicate |
 |---|---|---|---|---|---|---|---|---|
-| Parse + reconcile, empty worksheet | 1,000 | 5 | @a@ | 2 | 20 | 20 |
-| Parse + reconcile, empty worksheet | 10,000 | 5 | @b@ | 19 | 200 | 200 |
-| Same file again, filled worksheet | 1,000 | 5 | @c@ | 2 | 20 | 20 |
-| Same file again, filled worksheet | 10,000 | 5 | @d@ | 19 | 200 | 200 |
+| Parse + reconcile, empty worksheet | 1,000 | 5 | 55.6 ms | 17,987 | 12.5 MB | 2 | 20 | 20 |
+| Parse + reconcile, empty worksheet | 10,000 | 5 | 281 ms | 35,589 | 20.4 MB | 19 | 200 | 200 |
+| Same file again, filled worksheet | 1,000 | 5 | 123.1 ms | 8,120 | 17.7 MB | 2 | 20 | 20 |
+| Same file again, filled worksheet | 10,000 | 5 | 924.7 ms | 10,814 | 52.6 MB | 19 | 200 | 200 |
 
-Writing the approved rows (one sample each, no network time): 960 contacts took @e@; 9,600 took @f@. The reads come from the existing append path, which reads the whole worksheet again around each batch of at most 100 rows. The second import wrote nothing.
+Writing the approved rows (one sample each, no network time): 960 contacts took 1.0 s with 10 writes and 34 worksheet reads; 9,600 took 28.6 s with 96 writes and 752 reads. The reads come from the existing append path, which reads the whole worksheet again around each batch of at most 100 rows. The second import wrote nothing.
 
 ## Gaps (proposed work)
 
