@@ -1,6 +1,6 @@
 # Visual checks (#350)
 
-Status: implemented and tested on synthetic pages in Chromium. Not certified on real sites. No side-panel button yet (#370).
+Status: implemented and tested on synthetic pages in Chromium. Not certified on real sites. The full UX audit of the [run panel](RUN-PANEL.md) uses it at the current window size, without pictures.
 
 The visual checks look for layout defects by measuring the page. With the owner's permission they also compare a screenshot with an approved one. Everything stays on this computer. No model is asked.
 

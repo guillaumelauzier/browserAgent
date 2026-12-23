@@ -119,7 +119,11 @@ import { ProjectService } from '../../src/projects/ProjectService';
 import { IndexedDbProjectRepository } from '../../src/projects/ProjectRepository';
 import { CapabilityRuns } from '../../src/capabilities/CapabilityRuns';
 import { CapabilityStore } from '../../src/capabilities/store';
-import { quickSmoke } from '../../src/capabilities/quickSmoke';
+import { quickSmoke, type SmokeDeps } from '../../src/capabilities/quickSmoke';
+import { uxAudit } from '../../src/capabilities/uxAudit';
+import { chromeA11yPort } from '../../src/qa/a11y/chromePort';
+import { createRun } from '../../src/qa/report/run';
+import { extensionVisualPort } from '../../src/qa/visual/extensionPort';
 import { IndexedDbRecoveryRepository, openRecoveryDatabase } from '../../src/recovery';
 
 const log = createLogger('background');
@@ -214,17 +218,35 @@ const controller = new BrowserController({
 // Runs of registered features (#370). A new feature adds its capability to this list.
 const CAPABILITY_ALARM = 'bia-capability-runs';
 let itemRunsDb: Promise<IDBDatabase> | undefined;
+const pageChecks: SmokeDeps = {
+  execute: (action, projectRun) => controller.executeAction(action, { initiator: 'workflow', projectRun }),
+  authorize: (req) => projects.authorize(req),
+  tabUrl: async (tabId) => (await tabs.get(tabId)).url,
+  pageStatus: chromePageStatus,
+  check: (input) => runRuntimeCheck(input),
+};
 const capabilityRuns = new CapabilityRuns({
   projects,
   capabilities: [
-    quickSmoke({
-      execute: (action, projectRun) => controller.executeAction(action, { initiator: 'workflow', projectRun }),
-      authorize: (req) => projects.authorize(req),
-      tabUrl: async (tabId) => (await tabs.get(tabId)).url,
-      pageStatus: chromePageStatus,
-      check: (input) => runRuntimeCheck(input),
+    quickSmoke(pageChecks),
+    uxAudit({
+      ...pageChecks,
+      mayRead: async ({ run, tabId, url }) => {
+        const tab = await tabs.get(tabId);
+        return projects.check({ phase: 'commit', action: { type: 'snapshot', tabId }, tab, url: tab.url, ...(url !== tab.url && { frameUrl: url }), run });
+      },
+      domainAllowed: async (url) => checkDomain(url, (await settings.get()).domainPolicy).allowed,
+      visual: (tabId, projectRun) => extensionVisualPort({ executeAction: (action) => controller.executeAction(action, { initiator: 'workflow', projectRun }), content, tabId }),
+      a11y: chromeA11yPort(),
     }),
   ],
+  saveReport: async (facts, snapshot, leftOut) => {
+    // The redaction also masks the owner's own private addresses.
+    await researchSessions.list();
+    const made = createRun(facts, snapshot, leftOut);
+    if (!made.ok) throw new Error(made.reason);
+    await qaReportStore.saveRun(made.value);
+  },
   store: new CapabilityStore(chromeLocalArea()),
   repo: new IndexedDbRecoveryRepository(() => (itemRunsDb ??= openRecoveryDatabase().catch((e: unknown) => {
     itemRunsDb = undefined;

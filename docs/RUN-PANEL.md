@@ -22,10 +22,36 @@ the pages that have no result. It needs its own approval.
 | Kind | State |
 |---|---|
 | Quick smoke check | Available: does the page answer, and do its files, images, fonts and videos load. Uses the [runtime check](QA-RUNTIME-CHECKS.md) and stores [findings](QA-FINDINGS.md). Reads only |
-| Full UX audit, retest, CRM review, job shortlist, business research | Listed as unavailable. They need their own adapters |
+| Full UX audit | Available: the smoke check, plus [layout](QA-VISUAL.md) at the current window size and an [accessibility scan](QA-ACCESSIBILITY.md). Reads only. Saves a [QA report](QA-REPORTS.md) |
+| Retest, CRM review, job shortlist, business research | Listed as unavailable. They need their own adapters |
 
-Not done here: screen sizes, issue drafts, exports, external writes, opening
-links that were found on a page.
+Not done here: other window sizes, external writes, opening links that were
+found on a page.
+
+## The full UX audit
+
+It checks the pages you list, once each. It presses, scrolls and fills in
+nothing and takes no picture, so it does **not** cover: phone and tablet sizes,
+real key presses, content that appears only after an action, controls below the
+visible part being covered by something, user journeys ([#349](QA-JOURNEYS.md))
+and wording for an audience (#353). The audience you enter is a label on the
+findings; it changes no check.
+
+* There is one finding per rule and page. It names up to 5 of the elements.
+  A definite failure is a problem, a doubt is "to judge", and what a rule could
+  not look at is "not checked". None of the last two counts as passed.
+* A page that moves to another address during the check fails, and its results
+  are dropped. A site your domain policy blocks is not read. A frame is scanned
+  for accessibility only when it belongs to the site and the project allows its
+  address.
+* When the run ends, also when you stop it, its results become one report on the
+  **QA** page, with what was not covered. From there you can export it, draft
+  GitHub issues with their own approval, and [retest](QA-RETESTS.md): some
+  loading problems can be checked again by the extension, for layout and
+  accessibility you enter the result yourself. A run without any
+  result saves none. The QA page keeps the last 20 reports.
+* Deleting a project deletes its runs here, but not its reports. Delete those on
+  the QA page.
 
 ## Registering a feature
 
@@ -39,7 +65,9 @@ its settings fields. A capability:
   after an interruption;
 * opens pages through `BrowserController` with the project run, so policy,
   approval, scope, limits and audit apply;
-* returns redacted observations only.
+* returns redacted observations only;
+* may set `report`: a run that ends is then saved for the QA page, with what
+  this kind never covers.
 
 An external write needs its own approval contract. The approval of a run never
 covers one.
@@ -82,5 +110,6 @@ opened.
 Unit, integration and jsdom tests on synthetic projects, and
 `tests/e2e/capability-runs.spec.ts` in Chromium: keyboard only at 320 px, a
 page with status 404, a second run compared with the first, a double start, and
-a worker stopped in the middle. No live site was used and no screen reader was
+a worker stopped in the middle, and an audit of a page with three known
+problems up to its report. No live site was used and no screen reader was
 tried. Chrome delays work in background tabs, so keep the tab in front.

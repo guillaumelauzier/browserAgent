@@ -7,7 +7,8 @@ describe('parseGoal', () => {
     const g = parseGoal('Audit this site on mobile for first-time buyers and draft issues');
     expect(g).toMatchObject({ capability: 'ux_audit', audience: 'first-time buyers', urls: [] });
     expect(g.notes.join(' ')).toMatch(/sizes cannot be set/);
-    expect(g.notes.join(' ')).toMatch(/Issues are not drafted or posted/);
+    expect(g.notes.join(' ')).toMatch(/Draft them from its report/);
+    expect(parseGoal('Quick check and draft issues').notes.join(' ')).toMatch(/Issues are not drafted or posted/);
   });
   it.each([
     ['Quick check of this site', 'quick_smoke'],

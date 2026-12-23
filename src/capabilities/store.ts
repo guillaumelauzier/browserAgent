@@ -28,6 +28,7 @@ export interface RunMeta {
   endedAt?: number;
   /** Why it was stopped, when the run itself does not say. */
   stopReason?: string;
+  report?: { saved: true } | { saved: false; reason: string };
   activeMs: number;
   /** Working since. Still set when the worker was stopped in the middle. */
   activeSince?: number;

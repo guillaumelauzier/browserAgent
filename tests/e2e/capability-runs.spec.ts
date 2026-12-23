@@ -80,3 +80,30 @@ test('a worker that is stopped mid-run continues without repeating a finished pa
   expect(loads.filter((p) => p === '/index.html')).toHaveLength(1);
   expect(loads.at(-1)).toBe('/results.html');
 });
+
+test('the full audit reads a page without changing it, and its report is on the QA page', async ({ panel, openFixture }) => {
+  const { page } = await openFixture('/index.html');
+  await panel.getByRole('tab', { name: 'Workflows' }).click();
+  await panel.getByLabel('Goal').fill('Audit this site for first-time buyers and draft issues');
+  await panel.getByLabel('Goal').press('Enter');
+  await expect(panel.getByLabel('Kind of run')).toHaveValue('ux_audit');
+  await panel.getByLabel('Pages to check').fill(`${FIXTURE}/ux-audit.html`);
+  await panel.getByLabel('Seconds per page').fill('1');
+  await panel.getByRole('button', { name: 'Review the plan' }).click();
+  await expect(panel.getByTestId('capability-review')).toContainText('takes no picture');
+  await panel.getByRole('button', { name: 'Approve and start in the active tab' }).click();
+
+  const run = panel.getByTestId('capability-run').first();
+  await expect(run).toContainText('Finished', { timeout: 30_000 });
+  for (const title of ['Nothing covers a control', 'Controls have an accessible name', 'Text contrast is at least 4.5:1']) await expect(run).toContainText(`Not met: ${title}`);
+  await expect(run).toContainText('Not checked: Accessibility check covers: Real key presses');
+  expect(await page.evaluate(() => [scrollY, document.activeElement === document.body, document.querySelectorAll('[style]').length])).toEqual([0, true, 1]);
+  expect(await panel.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+
+  await run.getByRole('button', { name: 'Open the reports' }).click();
+  await panel.getByTestId('qa-run').getByRole('button', { pressed: false }).first().click();
+  await expect(panel.getByTestId('qa-incomplete')).toContainText('Incomplete');
+  const finding = panel.getByTestId('qa-finding').filter({ hasText: 'Not met: Controls have an accessible name' });
+  await finding.locator('summary').first().click();
+  await expect(finding).toContainText('#search');
+});

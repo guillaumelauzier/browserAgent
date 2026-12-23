@@ -19,7 +19,7 @@ export interface StoredRun {
 /** Refused by a rule or a missing permission, rather than broken. */
 const BLOCKED = new Set(['POLICY_BLOCKED', 'PERMISSION_REQUIRED', 'CONSENT_REQUIRED', 'AUTH_REQUIRED', 'APPROVAL_REJECTED', 'RESTRICTED_PAGE', 'BUDGET_EXCEEDED']);
 
-function itemView(r: ItemRecord): ItemView {
+export function itemView(r: ItemRecord): ItemView {
   const state = r.state === 'confirmed' ? 'completed'
     : r.state === 'failed' ? (BLOCKED.has(r.error?.code ?? '') ? 'blocked' : 'failed')
     : r.attempts.at(-1)?.outcome === 'running' ? 'running'
@@ -51,7 +51,7 @@ export function compareRuns(now: FindingSnapshot, before: FindingSnapshot, compa
   const titles = (list: readonly FindingData[]) => list.map((f) => f.title);
   const past = before.defects.filter((f) => !found.has(f.fingerprint));
   // Gone only when the same check ran now on each page where it failed then.
-  const passed = (f: FindingData) => f.routes.every((route) => now.observations.some((o) => o.route === route && o.attempts > 0 && identityText(o) === identityText(f)));
+  const passed = (f: FindingData) => f.routes.every((route) => now.observations.some((o) => o.route === route && o.attempts > 0 && o.failures === 0 && identityText(o) === identityText(f)));
   return {
     comparedWith,
     added: titles(now.defects.filter((f) => !known.has(f.fingerprint))),
@@ -95,7 +95,7 @@ export async function runView(meta: RunMeta, stored: StoredRun | undefined, item
     ...(!ended && { remainingMs: Math.round((items.length ? open.length : meta.startUrls.length) * each) }),
     ...(nextAttemptAt !== undefined && { nextAttemptAt }),
     defects: snapshot.defects.map(findingView), hypotheses: snapshot.hypotheses.map(findingView), untested: snapshot.untested.map(findingView),
-    leftOut, ...(changes && { changes }),
+    leftOut, ...(changes && { changes }), ...(meta.report && { report: meta.report }),
     startedAt: meta.startedAt!, ...(meta.endedAt !== undefined && { endedAt: meta.endedAt }),
   };
 }

@@ -1,8 +1,12 @@
 /** Capability runs over the synthetic projects (#370): real project service, item runs and findings; a fake page. */
 import { CapabilityRuns, type CapabilityRunsDeps } from '../src/capabilities/CapabilityRuns';
 import { quickSmoke, type SmokeDeps } from '../src/capabilities/quickSmoke';
+import { uxAudit, type AuditDeps } from '../src/capabilities/uxAudit';
 import { CapabilityStore } from '../src/capabilities/store';
 import type { CapabilityRunView } from '../src/capabilities/types';
+import type { A11yResult, FrameSeen } from '../src/qa/a11y/types';
+import type { PageMeasure } from '../src/qa/visual/types';
+import { createRun, type QaRun } from '../src/qa/report/run';
 import type { RuntimeCheckResult } from '../src/qa/runtime/runCheck';
 import type { RuntimeSample } from '../src/qa/runtime/contract';
 import { MemoryRecoveryRepository } from '../src/recovery';
@@ -35,7 +39,19 @@ export interface PageFake {
   errors?: AgentError[];
   /** Held until the test lets it go. */
   gate?: Promise<void>;
+  layout?: Partial<PageMeasure>;
+  access?: Partial<A11yResult>[];
+  frames?: FrameSeen[];
+  /** Runs while the layout is measured. */
+  during?: () => unknown;
 }
+
+const measured = (over: Partial<PageMeasure> = {}): PageMeasure => ({
+  url: '', documentId: 'd1', viewport: { width: 800, height: 600, dpr: 1, clientWidth: 800 }, scroll: { x: 0, y: 0, maxY: 0 }, contentWidth: 800,
+  clipsX: false, rtl: false, locale: 'en', browser: 'Chrome 140', colorScheme: 'light', reducedMotion: false, fontsReady: true, modalOpen: false,
+  elements: [{ selector: '#buy', kind: 'control', role: 'button', name: 'Buy', rect: { x: 20, y: 20, width: 80, height: 30 }, hit: { tested: 9, blocked: 0, centre: false } }],
+  wide: [], truncated: 0, textOverlaps: [], bars: [], dialogs: [], anchors: [], shift: { supported: true, score: 0, sources: [], windowMs: 0 }, masks: [], maskProblems: [], frames: 0, ...over,
+});
 
 export type World = Awaited<ReturnType<typeof world>>;
 
@@ -72,18 +88,57 @@ export async function world(options: Partial<CapabilityRunsDeps> = {}) {
       return { status: 'complete', sample: sample(p.failed ?? [], base.clock.now), agent: { totalMs: 4_000 } };
     },
   };
+  const url = (id: number) => base.tabs.tabs.get(id)!.url;
+  const scanned: { url: string; frames: string[] }[] = [];
+  const domains = { blocked: new Set<string>() };
+  const audit: AuditDeps = {
+    ...smoke,
+    mayRead: async ({ run, tabId, url: address }) => {
+      const tab = base.tabs.tabs.get(tabId)!;
+      return base.service.check({ phase: 'commit', action: { type: 'snapshot', tabId }, tab, url: tab.url, ...(address !== tab.url && { frameUrl: address }), run });
+    },
+    domainAllowed: async (u) => !domains.blocked.has(new URL(u).hostname),
+    visual: (tabId) => ({
+      url: async () => url(tabId),
+      measure: async () => {
+        await page(tabId).during?.();
+        return measured({ url: url(tabId).replace(/[?#].*$/, ''), ...page(tabId).layout });
+      },
+    }),
+    a11y: {
+      url: async (id) => url(id),
+      frames: async (id) => page(id).frames ?? [],
+      scan: async (id, { frames }) => {
+        scanned.push({ url: url(id), frames });
+        return {
+          url: url(id).replace(/[?#].*$/, ''), viewport: { width: 800, height: 600, dpr: 1 }, colorScheme: 'light', reducedMotion: false, locale: 'en', notApplicable: [],
+          present: { images: false, forms: false, dialogs: false, media: false, live: false }, focus: { stops: [], caveats: [] },
+          results: (page(id).access ?? [{}]).map((r) => ({ checkId: 'a11y.name.control', outcome: 'pass', method: 'programmatic', message: 'Every control has a name.', observedAt: base.clock.now, ...r })),
+        };
+      },
+    },
+    now: () => base.clock.now,
+  };
+  const reports: QaRun[] = [];
+  const w: { failReports?: string } = {};
   let worker = 0;
   /** A new instance over the same storage: a restarted worker. */
   const create = (over: Partial<CapabilityRunsDeps> = {}) =>
     new CapabilityRuns({
-      projects: base.service, capabilities: [quickSmoke(smoke)], store: new CapabilityStore(area), repo, holder: `sw_${++worker}`, browserSession: async () => 'bs_1',
+      projects: base.service, capabilities: [quickSmoke(smoke), uxAudit(audit)], store: new CapabilityStore(area), repo, holder: `sw_${++worker}`, browserSession: async () => 'bs_1',
+      saveReport: async (facts, snapshot, leftOut) => {
+        if (w.failReports) throw new Error(w.failReports);
+        const made = createRun(facts, snapshot, leftOut);
+        if (!made.ok) throw new Error(made.reason);
+        reports.push(made.value);
+      },
       emit: (v) => views.push(v), wakeAt: (at) => alarms.push(at), now: () => base.clock.now,
       runOptions: { random: () => 0, sleep: async (ms) => void (base.clock.now += ms) }, ...options, ...over,
     });
   const runs = create();
   const site = (n: ProjectName, path = '/') => `https://${n}.example.test${path}`;
-  const review = async (paths: string[] = ['/'], n: ProjectName = 'alpha', settings: unknown = { watchSeconds: 2 }, on = runs) => {
-    const r = await on.review({ capability: 'quick_smoke', projectId: base.ids[n], environmentId: 'production', startUrls: paths.map((p) => site(n, p)), settings });
+  const review = async (paths: string[] = ['/'], n: ProjectName = 'alpha', settings: unknown = { watchSeconds: 2 }, on = runs, capability = 'quick_smoke') => {
+    const r = await on.review({ capability, projectId: base.ids[n], environmentId: 'production', startUrls: paths.map((p) => site(n, p)), settings });
     base.clock.now += 1;
     return { ref: { planId: r.preview.plan.id, digest: r.preview.plan.digest }, ...r };
   };
@@ -96,6 +151,6 @@ export async function world(options: Partial<CapabilityRunsDeps> = {}) {
     }
     throw new Error(`The run did not get there: ${JSON.stringify(await get(planId, on))}`);
   };
-  return { ...base, pages, visits, views, alarms, area, recovery: repo, runs, create, smoke, site, review, get, until };
+  return Object.assign(w, { ...base, pages, visits, views, alarms, area, recovery: repo, runs, create, smoke, scanned, domains, reports, site, review, get, until });
 }
 export const over = (v: CapabilityRunView): boolean => v.status === 'finished' || v.status === 'stopped';

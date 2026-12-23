@@ -40,7 +40,7 @@ function Findings({ title, list, open }: { title: string; list: FindingView[]; o
 }
 
 /** One run: progress, results as they arrive, and the controls that apply now. */
-export function RunView({ run, onChange, onError, onAgain }: { run: CapabilityRunView; onChange: (r: CapabilityRunView) => void; onError: (m: string) => void; onAgain: (r: CapabilityRunView) => void }) {
+export function RunView({ run, onChange, onError, onAgain, onReport }: { run: CapabilityRunView; onChange: (r: CapabilityRunView) => void; onError: (m: string) => void; onAgain: (r: CapabilityRunView) => void; onReport: () => void }) {
   const [busy, setBusy] = useState(false);
   const [, tick] = useState(0);
   const waiting = run.status === 'waiting';
@@ -82,7 +82,9 @@ export function RunView({ run, onChange, onError, onAgain }: { run: CapabilityRu
         {(run.status === 'paused' || run.status === 'needs_you') && <Button size="sm" variant="primary" disabled={busy} onClick={() => send('capabilityResume')}>Resume</Button>}
         {!over && <Button size="sm" variant="ghost" disabled={busy} onClick={() => send('capabilityCancel')}>Stop run</Button>}
         {over && openPages(run).length > 0 && <Button size="sm" onClick={() => onAgain(run)}>Review unfinished pages again</Button>}
+        {run.report?.saved && <Button size="sm" onClick={onReport}>Open the reports</Button>}
       </div>
+      {run.report?.saved === false && <div className="small" role="alert">No report was saved. {run.report.reason}</div>}
       <Findings title="Problems" list={run.defects} open />
       <Findings title="Possible problems, not proven" list={run.hypotheses} />
       <Findings title="Could not be checked" list={run.untested} />

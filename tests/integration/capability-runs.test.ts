@@ -18,8 +18,8 @@ const gate = () => {
 describe('overview and review', () => {
   it('shows every kind of run and offers only what has an adapter', async () => {
     const { capabilities } = await w.runs.overview();
-    expect(capabilities.map((c) => [c.id, c.availability.ok])).toEqual([['quick_smoke', true], ['ux_audit', false], ['retest', false], ['crm_review', false], ['job_shortlist', false], ['business_research', false]]);
-    for (const capability of ['ux_audit', 'nonsense', undefined]) {
+    expect(capabilities.map((c) => [c.id, c.availability.ok])).toEqual([['quick_smoke', true], ['ux_audit', true], ['retest', false], ['crm_review', false], ['job_shortlist', false], ['business_research', false]]);
+    for (const capability of ['crm_review', 'nonsense', undefined]) {
       expect(await codeOf(w.runs.review({ capability, projectId: w.ids.alpha, environmentId: 'production', startUrls: [w.site('alpha')], settings: {} }))).toMatch(/INVALID/);
     }
   });
@@ -48,7 +48,8 @@ describe('goal', () => {
   it('resolves "this site" to the project of the active tab and names what is missing', async () => {
     const g = await w.runs.goal('Audit this site on mobile for first-time buyers and draft issues');
     expect(g).toMatchObject({ capability: 'ux_audit', projectId: w.ids.alpha, environmentId: 'production', audience: 'first-time buyers' });
-    expect(g.notes[0]).toMatch(/Full UX audit: Not available/);
+    expect(g.notes.join(' ')).not.toMatch(/Not available/);
+    expect((await w.runs.goal('Review my CRM contacts')).notes[0]).toMatch(/CRM review: Not available/);
   });
   it('does not take the active page when another project was chosen', async () => {
     const g = await w.runs.goal('Quick check of this site', w.ids.beta);
