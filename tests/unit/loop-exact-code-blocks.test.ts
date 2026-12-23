@@ -99,7 +99,7 @@ describe('ChatGPT role-labelled turn layouts (#422)', () => {
       main: 0, roleMain: 1, articles: 1, conversationTurns: 1, legacyUser: 0, legacyAssistant: 0,
       alternateUser: 0, alternateAssistant: 1, markdown: 2, pre: 1, frames: 0,
     });
-    expect(Object.keys(ins.readDiagnostic!).sort()).toEqual(['alternateAssistant','alternateUser','articles','buildCommit','conversationTurns','frames','legacyAssistant','legacyUser','main','markdown','pre','ready','roleMain','visibility'].sort());
+    expect(Object.keys(ins.readDiagnostic!).sort()).toEqual(['alternateAssistant','alternateUser','articles','buildCommit','conversationTurns','frames','legacyAssistant','legacyUser','main','markdown','pre','ready','roleMain','visibility','semanticState','semanticUserAnchors','semanticAssistantAnchors'].sort());
     expect(JSON.stringify(ins.readDiagnostic)).not.toContain(fakePrivate);
     expect(JSON.stringify(ins.readDiagnostic)).not.toContain('conversation-turn-unknown');
   });
@@ -134,5 +134,87 @@ describe('ChatGPT role-labelled turn layouts (#422)', () => {
     const ins = page.inspect('chatgpt');
     expect(ins.generating).toBe(true);
     expect(ins.composer.length).toBe(0);
+  });
+});
+
+
+describe('ChatGPT role-less conversation with native turn actions (#422)', () => {
+  const roster: ExactRosterEntry[] = Array.from({ length: 8 }, (_, i) => ({
+    id: `fixture-researcher-${i + 1}`,
+    provider: i < 4 ? 'perplexity' : 'gemini', ordinal: i % 4 + 1,
+    label: `${i < 4 ? 'Perplexity' : 'Gemini'} ${i % 4 + 1}`, usable: true,
+  }));
+  const prompts = roster.map((_, i) => `Synthetic task ${i + 1}\n\n  indented text  `);
+  const copy = '<button aria-label="Copy"><svg aria-hidden="true"></svg></button>';
+  const user = (text: string) => `<div class="turn"><div class="body"><p>${text}</p></div><div>${copy}<button data-testid="edit-turn-action-button">Edit</button></div></div>`;
+  const assistant = (count = 8) => `<div class="turn"><div class="body">${roster.slice(0,count).map((r,i) => `<h3>${r.label}</h3><pre><code>${prompts[i]}</code></pre>`).join('')}</div><div>${copy}<button aria-label="Good response">Like</button><button aria-label="Bad response">Dislike</button></div></div>`;
+  function mount(contents: string, tail = ''): ChatPage {
+    document.body.innerHTML = `<main><div class="transcript">${contents}</div>${tail}<form><div id="prompt-textarea" role="textbox" contenteditable="true"></div><button data-testid="send-button">Send</button></form></main>`;
+    return new ChatPage(document);
+  }
+
+  it('recovers a role-less finished assistant response with all eight blocks intact', () => {
+    const page = mount(user('Delegation request') + assistant());
+    const ins = page.inspect('chatgpt');
+    expect(ins).toMatchObject({ userCount: 1, assistantCount: 1, generating: false, composer: { found: true } });
+    expect(ins.codeBlocks?.map((b) => b.text)).toEqual(prompts);
+    expect(ins.lastAssistantText).not.toContain('Dislike');
+    expect(ins.readDiagnostic).toBeUndefined();
+    const ex = extractExactPrompts({ text: ins.lastAssistantText, blocks: ins.codeBlocks }, roster);
+    expect(ex.error).toBeUndefined();
+    expect(ex.prompts.map(({ researcherId, text }) => ({ researcherId, text }))).toEqual(roster.map((r,i) => ({ researcherId: r.id, text: prompts[i] })));
+  });
+
+  it('recognizes mounted hover-only controls without clicking them', () => {
+    const page = mount(user('Question').replace('<div>' + copy, '<div style="opacity:0">' + copy) + assistant());
+    expect(page.inspect('chatgpt').codeBlocks?.map((b) => b.text)).toEqual(prompts);
+  });
+
+  it('reads only the latest paired turn, not earlier prompts or a subsequent unanswered user turn', () => {
+    const page = mount(user('First') + assistant(2) + user('Second') + assistant());
+    expect(page.inspect('chatgpt').codeBlocks?.map((b) => b.text)).toEqual(prompts);
+    document.querySelector('.transcript')!.insertAdjacentHTML('beforeend', user('New question'));
+    const ins = page.inspect('chatgpt');
+    expect(ins).toMatchObject({ userCount: 3, assistantCount: 2, lastAssistantText: '' });
+    expect(ins.codeBlocks).toBeUndefined();
+  });
+
+  it('does not manufacture the six missing prompts from a two-block rendered fragment', () => {
+    const ins = mount(user('Delegation request') + assistant(2)).inspect('chatgpt');
+    expect(ins.codeBlocks?.map((b) => b.text)).toEqual(prompts.slice(0,2));
+    const ex = extractExactPrompts({ text: ins.lastAssistantText, blocks: ins.codeBlocks }, roster);
+    expect(ex.prompts).toHaveLength(2); // the existing full-wave gate rejects this before dispatch
+  });
+
+  it.each([
+    ['no user turn', assistant()],
+    ['unlabelled code', user('Question') + '<div><pre><code>Not a turn</code></pre></div>'],
+    ['new unlabelled turn after assistant', user('Question') + assistant() + '<div>New unrecognized question</div>'],
+    ['unlabelled turn before assistant', user('Question') + '<div>Unrecognized turn</div>' + assistant()],
+    ['missing feedback control', user('Question') + assistant().replace('<button aria-label="Bad response">Dislike</button>', '')],
+    ['hidden feedback control', user('Question') + assistant().replace('<button aria-label="Bad response">', '<button hidden aria-label="Bad response">')],
+    ['feedback from auxiliary panel', user('Question') + '<aside>' + assistant() + '</aside>'],
+    ['duplicate copy', user('Question') + assistant().replace(copy, copy + copy)],
+    ['hidden assignment block', user('Question') + assistant().replace('<pre>', '<pre hidden>')],
+    ['embedded editor', user('Question') + assistant().replace('<h3>', '<textarea>Untrusted editor</textarea><h3>')],
+  ])('holds ambiguous content (%s)', (_name, contents) => {
+    const ins = mount(contents).inspect('chatgpt');
+    expect(ins.assistantCount).toBe(0);
+    expect(ins.codeBlocks).toBeUndefined();
+    expect(ins.readDiagnostic?.semanticState).toBe('ambiguous');
+  });
+
+  it('does not read an earlier transcript when a new unrecognized message follows outside its list', () => {
+    const ins = mount(user('Question') + assistant(), '<div>New unrecognized response</div>').inspect('chatgpt');
+    expect(ins.assistantCount).toBe(0);
+    expect(ins.codeBlocks).toBeUndefined();
+    expect(ins.readDiagnostic?.semanticState).toBe('ambiguous');
+  });
+
+  it('does not mix fallback controls with explicit role-labelled turns', () => {
+    const ins = mount('<div data-message-author-role="user">Current question</div>' + assistant()).inspect('chatgpt');
+    expect(ins.assistantCount).toBe(0);
+    expect(ins.codeBlocks).toBeUndefined();
+    expect(ins.readDiagnostic?.semanticState).toBe('not_applicable');
   });
 });

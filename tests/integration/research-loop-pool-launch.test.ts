@@ -53,7 +53,7 @@ describe('reviewed eight-agent pool launch', () => {
     expect(h.world.userTexts(h.coord)).toEqual(['Owner master prompt (synthetic).']);
   });
 
-  for (const labels of [LABELS.slice(0, 7), [...LABELS.slice(0, 7), LABELS[0]!]]) {
+  for (const labels of [LABELS.slice(0, 2), LABELS.slice(0, 7), [...LABELS.slice(0, 7), LABELS[0]!]]) {
     it('holds the entire incomplete or ambiguous wave before any researcher receives a prompt', async () => {
       const h = await exactLoop({ reply: () => waveReply(1, labels) });
       await h.engine.launchPool(h.id, await input(h, 'adopt'));
