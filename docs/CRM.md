@@ -97,11 +97,11 @@ Every row read gets exactly one disposition, and the import is refused if the co
 | Update | The row exists and has blank cells the export can fill |
 | Unchanged | The row exists and there is nothing to write |
 | Duplicate | The same contact appeared earlier in the file |
-| Question | The keys point to different contacts, the worksheet has the contact twice, or only the name matches. Nothing is merged; for a name match the owner may add the row as another person or leave it out |
+| Question | The keys point to different contacts (also when one of them appeared earlier in the file), the worksheet has the contact twice, or only the name matches. Nothing is merged; for a name match the owner may add the row as another person or leave it out |
 | Excluded | The owner skipped or deleted the contact, or removed its row after an earlier import |
 | Rejected | Damaged row, or no usable profile link or CRM ID. An unclosed quote costs its own line, not the rest of the file |
 
-**The owner's cells win.** Only blank cells are filled. A cell with any value or formula is kept, and the preview says how many differ from the export. A cell an earlier import filled and the owner emptied stays empty. New rows get `connections export <date>` in the Source column. The import never sets a review status and never colours a cell: a missing email or phone is reported as "not in the export", not as confirmed absent.
+**The owner's cells win.** Only blank cells are filled. A cell with any value or formula is kept, and the preview says how many differ from the export. A cell an earlier import filled and the owner emptied stays empty. New rows get `connections export <date>` in the Source column. The import never sets a review status and never adds a colour: a missing email or phone is reported as "not in the export", not as confirmed absent. It removes one colour only: when it fills a cell that BrowserAgent itself had turned grey as missing, the grey is cleared after the value is verified and your earlier colour comes back. A cell you recoloured is left alone. If Google refuses that step the import stops with a reason, the value stays, and Resume tries only the colour again.
 
 **Pause, resume, cancel.** Pause takes effect between batches. After a service-worker restart the import is paused and waits for the owner. An unconfirmed write must be checked against the worksheet first and is never sent again; rows found not applied are listed, and choosing the same file again adds only those. Cancel keeps the rows already written and deletes everything still staged.
 

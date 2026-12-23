@@ -94,8 +94,7 @@ it('RUN-02 import: the approved rows give the expected worksheet, and the same e
   expect(touched).not.toHaveBeenCalled();
 });
 
-// Known gap, see docs/RUN-02-PILOT.md. Nothing wrong is written, but the row is counted as a duplicate. Change to `it` once fixed.
-it.fails('RUN-02 import: a repeated profile with the CRM ID of another contact is a question', async () => {
+it('RUN-02 import: a repeated profile with the CRM ID of another contact is a question', async () => {
   const { check } = await setup();
   const { counts } = (await check(Infinity, HIDDEN_CONFLICT)).summary;
   expect(counts).toMatchObject({ unchanged: 1, ambiguous: 1, duplicate: 0 });

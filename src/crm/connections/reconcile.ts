@@ -143,7 +143,8 @@ export function normalizeRow(v: Partial<Record<ImportField, string>>): Normalize
 
 export class Reconciler {
   readonly staged: StagedRow[] = [];
-  private readonly seen = new Map<string, { keys: Set<string> }>();
+  /** Identity keys of the contacts read so far, and the worksheet rows they pointed at. */
+  private readonly seen = new Map<string, { keys: Set<string>; rows: ReadonlySet<number> }>();
   private readonly byName = new Map<string, IndexedRow[]>();
   private readonly summary: ImportSummary = {
     rows: 0,
@@ -208,7 +209,17 @@ export class Reconciler {
 
     const earlier = [...new Set(n.keys.flatMap((k) => this.seen.get(k) ?? []))];
     if (earlier.length > 1 || (earlier[0] && keysDisagree(n.keys, [...earlier[0].keys]))) return ask('keys_conflict_in_file');
-    const entry = earlier[0] ?? { keys: new Set<string>() };
+    const { index } = this.d;
+    const rows = new Set(n.keys.flatMap((k) => index.byKey.get(k)?.row ?? []));
+    const hit = findRow(index, n.keys);
+    const mixed = hit === 'duplicate' ? rows.size > 1 && !n.keys.some((k) => index.duplicateKeys.has(k)) : !!hit && keysDisagree(n.keys, hit.keys);
+    if (!remembered.excluded) {
+      // The row mixes two contacts. It claims neither, so a correct row for either one still counts.
+      if (mixed) return ask('keys_conflict_in_worksheet', hit && hit !== 'duplicate' ? { rowHint: hit.row } : {});
+      // A repeated contact whose other key belongs to another worksheet row is not simply a duplicate.
+      if (earlier[0] && [...rows].some((r) => !earlier[0]!.rows.has(r))) return ask('keys_conflict_in_worksheet');
+    }
+    const entry = earlier[0] ?? { keys: new Set<string>(), rows };
     for (const k of n.keys) {
       entry.keys.add(k);
       this.seen.set(k, entry);
@@ -218,12 +229,7 @@ export class Reconciler {
 
     // Only a key the worksheet has a column for can match a row, or find a new one again.
     if (!n.keys.some((k) => indexes[kindOf(k) === 'crm' ? 'crmId' : 'profileUrl'])) return { disposition: 'rejected', reason: 'no_worksheet_column' };
-    const hit = findRow(this.d.index, n.keys);
-    if (hit === 'duplicate') {
-      const rows = new Set(n.keys.map((k) => this.d.index.byKey.get(k)?.row));
-      return ask(rows.size > 1 && !n.keys.some((k) => this.d.index.duplicateKeys.has(k)) ? 'keys_conflict_in_worksheet' : 'duplicate_in_worksheet');
-    }
-    if (hit && keysDisagree(n.keys, hit.keys)) return ask('keys_conflict_in_worksheet', { rowHint: hit.row });
+    if (hit === 'duplicate') return ask('duplicate_in_worksheet');
     if (!hit && remembered.written) return { disposition: 'excluded', reason: 'removed_from_worksheet' };
 
     this.summary.contacts++;
