@@ -14,6 +14,7 @@ import { exhaustionProposal, localRolloverHolds, rolloverHolds, type LoopIo } fr
 import { coordinatorReplyCutOff, noteReplyPage, readWaveReply } from './coordinatorReply';
 import { captureConversationUrl } from '../orchestration/adapters/chatgpt';
 import type { FolderCheck, PublicationVerifier } from './DriveVerifier';
+import { driveAccessDiagnostic } from './driveAccessDiagnostic';
 import { adaptLegacyRegister, assignmentLabel, deliveryGateProblem, freezeLegacyWave, fromEnvelope, lastFrozenWave, legacyEnvelopeContext, legacyReceipt, legacyRegistry, legacyRoster, legacyWaveInput, receiptOf, requiredLegacyAgents, waveBinding, type LegacyCoordinatorReply } from './legacyPool';
 import { claimedFiles, conversationConflict, redactConversationUrls, redactedConversationUrl } from './isolation';
 import { deriveOps } from './opsView';
@@ -27,7 +28,7 @@ import { checkLoopConversationUrl, driveFolderUrl, parseDriveFileId, parseDriveF
 import type { LoopRepository } from './LoopRepository';
 import { StepLeases, acquireOrTakeOver, acquiringOwned, claimRecordedLease, findOrphanedDispatch, instanceHolder, isEngineHolder, mutateSchedulerState, newDurabilityStats, refreshInPlace, transientStepError, withSchedulerLock, type DurabilityStats } from './durability';
 import { ASSIGNMENT_PROTOCOL, newWaveNonce, nextMessage } from '../orchestration/assignmentProtocol';
-import { baselineFolder, evaluateWaveDeliveries, recheckReceipt, verifyDelivery, waveGateMessage, type DeliveryReceipt as PoolReceipt, type DriveReadPort } from '../orchestration/deliveryReceipt';
+import { baselineFolder, evaluateWaveDeliveries, listFolderComplete, recheckReceipt, verifyDelivery, waveGateMessage, type DeliveryReceipt as PoolReceipt, type DriveReadPort } from '../orchestration/deliveryReceipt';
 import { receiptsMessage, runRegisterGate, type GateResult, type SheetsReadPort } from '../orchestration/registerGate';
 import { hubAccountCheck, hubRegisterProblems, hubVerifyDelivery, withScopeHolds, withdrawReceipt, type HubDeliveryResult, type LoopVerificationHook, type VerificationPass } from './hubGate';
 import type { ChangeCheckPlan } from '../verification/changeHints';
@@ -543,6 +544,9 @@ export class ResearchLoopEngine {
   private async resumeHeld(p: LoopProject, only?: ReadonlySet<string>): Promise<LoopProject> {
     if (p.status !== 'paused' && p.status !== 'awaiting_user' && !(p.status === 'running' && p.attentionHold)) throw new AgentError('INVALID_STATE', `The loop is ${p.status}.`);
     await this.assertIsolated(p.id, p.config);
+    if (!only && !p.currentRoundId && await rolloverHolds(p, this.d.orchestration?.rollover)) {
+      throw new AgentError('INVALID_STATE', 'Finish or cancel the coordinator rollover before resuming. Nothing was sent.');
+    }
     const before = p.attentionHold?.sessions ?? [];
     // A session that needed the owner (#66) is checked again before anything else happens.
     if (p.attentionHold) {
@@ -1367,7 +1371,24 @@ export class ResearchLoopEngine {
   private async checkDriveDestination(p: LoopProject): Promise<FolderCheck> {
     const folderId = p.orchestration ? (await this.pool(p).catch(() => undefined))?.drive.folderId : p.config.driveFolderId;
     if (!folderId) return { ok: false, reason: 'missing', message: p.orchestration ? 'The researcher pool has no Google Drive folder.' : 'No Google Drive folder is configured.' };
-    return this.d.verifier.checkFolder(folderId, !!p.orchestration || isExactMode(p.config) || p.config.verification.mode === 'content');
+    // Account binding applies before any Drive read, including a manual preflight.
+    if (p.orchestration) {
+      const held = await this.accountHold(p, p.orchestration.registryProjectId);
+      if (held) return { ok: false, reason: held === 'busy' ? 'error' : 'auth', message: held === 'busy' ? 'Google account verification is busy. Retry shortly.' : held };
+    }
+    const check = await this.d.verifier.checkFolder(folderId, !!p.orchestration || isExactMode(p.config) || p.config.verification.mode === 'content');
+    if (!check.ok || !p.orchestration || !isExactMode(p.config)) return check;
+    // The exact pool uses this separate read port when establishing its dispatch
+    // baseline. A successful metadata request does not establish listing access.
+    const port = this.d.orchestration?.drive ?? this.recheckPort();
+    if (!port) return { ok: false, reason: 'auth', message: 'Connect Google Drive so the research folder can be listed.' };
+    try {
+      await listFolderComplete(port, folderId);
+      return check;
+    } catch (e) {
+      const err = toActionError(e);
+      return { ok: false, ...driveAccessDiagnostic(err.code, err.details, 'The Google Drive folder listing') };
+    }
   }
 
   /** Opens each conversation, confirms it is the configured one and usable, and checks the Drive folder. */
@@ -3070,6 +3091,7 @@ export class ResearchLoopEngine {
     if (i.state === 'rolled_back') {
       await this.save(p);
       await this.event(p, 'warning', `Coordinator rollover rolled back: ${i.error ?? 'no reason given'}. The current coordinator stays active.`, { session: 'coordinator' });
+      await this.d.sessionTabs?.reconcile().catch(() => undefined);
       this.d.notify?.(p, 'The coordinator rollover was rolled back; the current coordinator stays active.');
       if (p.status === 'running') this.d.schedule?.(0);
       return;
@@ -3099,6 +3121,7 @@ export class ResearchLoopEngine {
     await this.save(p);
     const gen = i.oldGeneration + 1;
     await this.event(p, 'success', `Coordinator generation ${gen} is active: new messages go to the new conversation${moved ? `, including ${moved} message(s) that had not been sent yet` : ''}. Researcher conversations and wave IDs are unchanged.${p.status === 'running' ? '' : ' Resume the loop to continue.'}`, { session: 'coordinator' });
+    await this.d.sessionTabs?.reconcile().catch(() => undefined);
     this.d.notify?.(p, `Coordinator generation ${gen} is active.`);
     if (p.status === 'running') this.d.schedule?.(0);
   }
