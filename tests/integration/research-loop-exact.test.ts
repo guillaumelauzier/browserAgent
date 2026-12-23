@@ -57,6 +57,30 @@ describe('exact loop: full wave', () => {
     for (const [k, n] of counts) if (!k.endsWith('|Next')) expect(n).toBe(1);
   });
 
+  it('holds all sends on Drive denial, checks recovery without sending, then resumes all eight prompts once', async () => {
+    const h = await exactLoop({ waves: 1 });
+    const check = vi.spyOn(h.deps.verifier, 'checkFolder');
+    // Keep the synthetic denial until the owner has explicitly fixed access.
+    check.mockResolvedValue({ ok: false, reason: 'denied', message: 'Synthetic Drive denied.' });
+    expect((await h.engine.view(h.id)).drive.folderId).toBe(h.rp.drive.folderId);
+    await h.engine.start(h.id);
+    await h.until((p) => p.status === 'awaiting_user' && /Synthetic Drive denied/.test(p.blockedReason ?? ''));
+    expect(check).toHaveBeenCalledWith(h.rp.drive.folderId, true);
+    expect(h.typed()).toEqual([]);
+    await expect(h.engine.verifyNow(h.id)).rejects.toThrow(/Synthetic Drive denied/);
+    expect(h.typed()).toEqual([]);
+    check.mockRestore();
+    await h.engine.verifyNow(h.id);
+    expect((await h.engine.view(h.id)).project.status).toBe('awaiting_user');
+    expect(h.typed()).toEqual([]);
+    await h.engine.resume(h.id);
+    await h.until(async () => (await h.engine.view(h.id)).assignments.filter((a) => a.status === 'completed').length === 8, 300);
+    const wave = h.submitted().filter((x) => x.url !== h.coord);
+    expect(wave.map((x) => x.url)).toEqual(order(h));
+    expect(wave.map((x) => x.text)).toEqual(LABELS.map((_, i) => promptOf(1, i)));
+    expect((await h.engine.view(h.id)).assignments.filter((a) => a.artifact?.method === 'drive_api')).toHaveLength(8);
+  });
+
   it('recovers a transient pre-click refusal and delivers all eight verbatim without duplicate sends', async () => {
     const h = await exactLoop({ waves: 1 });
     const original = h.world.submit.bind(h.world);
