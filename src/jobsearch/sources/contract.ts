@@ -14,16 +14,10 @@ export interface JobSource {
   locale: string;
   /** Domains of the source, with an optional first path segment ("europa.eu/eures"). Subdomains belong to it. */
   hosts: readonly string[];
-  priority: boolean;
-  /**
-   * Searching the site automatically. `manual`: the owner searches and brings
-   * the listing. `permitted` needs a recorded permission review (#341).
-   */
-  discovery: 'manual' | 'permitted';
   /** Turning a listing the owner brings into a normalized one: tested with synthetic fixtures, or not. */
   import: 'tested' | 'untested';
-  /** Why discovery is manual, or what to know about the source. */
-  reason: string;
+  /** What to know about a closed or renamed source. */
+  note?: string;
   /** The name is now another source. */
   aliasOf?: string;
 }
@@ -34,8 +28,6 @@ export const EMPLOYER_SITE = {
   prepare: 'Fields are filled from approved answers after review.',
   submit: 'One approved application at a time.',
 } as const;
-
-export const NO_REVIEW = 'No permission for automated search is on record. Search yourself and bring the listing.';
 
 export function hostMatches(host: string, path: string, pattern: string): boolean {
   const [domain, first] = pattern.split('/');
@@ -99,8 +91,6 @@ export function verifyEmployerPage(page: { url: string; title: string; text: str
 }
 
 export interface CoverageCounts {
-  /** Searched automatically with a recorded permission. */
-  supported: number;
   /** Owner searches; import tested with synthetic fixtures. */
   manual: number;
   /** Closed or renamed. */
@@ -110,9 +100,9 @@ export interface CoverageCounts {
 }
 
 export function coverage(sources: readonly JobSource[], market?: Market): CoverageCounts {
-  const out: CoverageCounts = { supported: 0, manual: 0, blocked: 0, untested: 0 };
+  const out: CoverageCounts = { manual: 0, blocked: 0, untested: 0 };
   for (const s of sources.filter((x) => !market || x.markets.includes(market))) {
-    out[s.aliasOf ? 'blocked' : s.import === 'untested' ? 'untested' : s.discovery === 'permitted' ? 'supported' : 'manual']++;
+    out[s.aliasOf ? 'blocked' : s.import === 'untested' ? 'untested' : 'manual']++;
   }
   return out;
 }

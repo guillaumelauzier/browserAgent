@@ -32,9 +32,9 @@ function DraftBody({ draft, language, view }: { draft: DraftView; language: Draf
   );
 }
 
-export function DraftCard({ view, run }: { view: CandidateView; run: Run }) {
+export function DraftCard({ view, run, job }: { view: CandidateView; run: Run; job?: Pick<DraftInput, 'role' | 'employer' | 'listing'> }) {
   const profileId = view.profile.id;
-  const [input, setInput] = useState<DraftInput>(EMPTY);
+  const [input, setInput] = useState<DraftInput>({ ...EMPTY, ...job });
   const [preview, setPreview] = useState<DraftPreview | null>(null);
   const [error, setError] = useState('');
   const load = (next: DraftInput) =>

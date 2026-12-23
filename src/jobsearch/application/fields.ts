@@ -91,6 +91,9 @@ export function factFor<T extends QuestionFact>(f: Pick<FormField, 'label' | 'se
   return key ? facts.filter((x) => x.key === key) : [];
 }
 
+/** The fact a label asks for, when it is one of the usual ones. */
+export const keyForLabel = (label: string): FactKey | undefined => keyOf(strip(label));
+
 function keyOf(question: string): FactKey | undefined {
   // A long question that merely mentions a word ("Which city would you like to work in, and why?") is not that field.
   if (question.split(/\s+/).length > 7) return undefined;
