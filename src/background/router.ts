@@ -27,6 +27,8 @@ import { redactPanelError } from '../shared/privacy/panelError';
 import { isMemoryRequest, routeMemory, type MemoryDeps } from './memoryRoutes';
 import { isProjectRequest, routeProject } from './projectRoutes';
 import type { ProjectService } from '../projects/ProjectService';
+import { isCapabilityRequest, routeCapability } from './capabilityRoutes';
+import type { CapabilityRuns } from '../capabilities/CapabilityRuns';
 import { isCandidateRequest, routeCandidate, type CandidateDeps } from './candidateRoutes';
 import type { Diagnostics } from './diagnostics';
 import { BUILD_INFO, type BuildInfo } from '../shared/buildInfo';
@@ -60,6 +62,8 @@ export interface RouterDeps {
   memory?: MemoryDeps;
   /** Project profiles and run plans (#344). Absent: project requests are refused. */
   projects?: ProjectService;
+  /** Runs of registered features (#370). Absent: those requests are refused. */
+  capabilities?: CapabilityRuns;
   /** Candidate profile (#342). Absent: candidate requests are refused. */
   candidate?: CandidateDeps;
   /** Browser self-test and diagnostics export (#144). Absent: those requests are refused. */
@@ -106,6 +110,10 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
   if (isProjectRequest(req)) {
     if (!d.projects) throw new AgentError('INVALID_STATE', 'Projects are not available.', false);
     return routeProject(req, d.projects);
+  }
+  if (isCapabilityRequest(req)) {
+    if (!d.capabilities) throw new AgentError('INVALID_STATE', 'Runs are not available.', false);
+    return routeCapability(req, d.capabilities);
   }
   if (isCandidateRequest(req)) {
     if (!d.candidate) throw new AgentError('INVALID_STATE', 'The candidate profile is not available.', false);

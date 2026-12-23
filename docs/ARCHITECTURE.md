@@ -133,6 +133,7 @@ src/
   vision/      (M4)  marks (set-of-marks planning), annotate (OffscreenCanvas), PageVisualizer (masked capture), points + PointProbe (click_at preview and pixel verification), LookStore (M4.4: last screenshot shown to the model, memory only); OcrProvider interface
   workflows/   (M5)  schema (validation), WorkflowDefinitionRepository (versions), checkpoints + WorkflowRunRepository (intent/outcome ledger), inputs (input checks, templates), WorkflowRunner (engine)
   projects/          profiles, page-to-project scope, reviewed run plans, guard asked by BrowserController (PROJECTS.md)
+  capabilities/      registered features, goal reading and their runs over an approved project run (RUN-PANEL.md)
   integrations/google-sheets   GoogleAuth (token strategies), SheetsClient, GoogleSheetTable
   integrations/google-drive    DriveClient (drive.file: account, app-property search, folder, multipart upload)
   integrations/table           TableSource abstraction, CSV, A1 notation, header detection, local tables

@@ -52,6 +52,8 @@ import type { SyncJob } from '../../crm/sync';
 import type { CandidateRequest, CandidateResponseMap } from './candidateMessages';
 import type { MemoryRequest, MemoryResponseMap } from './memoryMessages';
 import type { ProjectRequest, ProjectResponseMap } from './projectMessages';
+import type { CapabilityRequest, CapabilityResponseMap } from './capabilityMessages';
+import type { CapabilityRunView } from '../../capabilities/types';
 import type { BuildInfo } from '../buildInfo';
 import type { DiagnosticsFile, SelfTestResult } from './diagnostics';
 
@@ -330,10 +332,12 @@ export type UiRequest =
   | MemoryRequest
   // Project profiles and run plans (#344).
   | ProjectRequest
+  // Runs of a registered feature (#370).
+  | CapabilityRequest
   // Candidate profile (#342).
   | CandidateRequest;
 
-export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap, CandidateResponseMap {
+export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap, CapabilityResponseMap, CandidateResponseMap {
   executeAction: ActionResult;
   getActiveTab: TabInfo | null;
   getSettings: Settings;
@@ -633,6 +637,7 @@ export type BackgroundEvent =
   | { type: 'research'; project: ResearchProject }
   | { type: 'frameAccess'; tabId: number; patterns: string[] }
   | { type: 'workflowRun'; run: WorkflowRun }
+  | { type: 'capabilityRun'; run: CapabilityRunView }
 
   | { type: 'loop'; project: LoopProject };
 

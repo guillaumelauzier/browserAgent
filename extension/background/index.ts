@@ -107,6 +107,11 @@ import { CandidateStore, openCandidateDatabase } from '../../src/candidate/store
 import { TaskMemory } from '../../src/agent/context/taskMemory';
 import { ProjectService } from '../../src/projects/ProjectService';
 import { IndexedDbProjectRepository } from '../../src/projects/ProjectRepository';
+import { CapabilityRuns } from '../../src/capabilities/CapabilityRuns';
+import { CapabilityStore } from '../../src/capabilities/store';
+import { quickSmoke } from '../../src/capabilities/quickSmoke';
+import { runRuntimeCheck } from '../../src/qa/runtime/runCheck';
+import { IndexedDbRecoveryRepository, openRecoveryDatabase } from '../../src/recovery';
 
 const log = createLogger('background');
 
@@ -160,6 +165,15 @@ const sourceVerifier = new SourceVerifier({ projects: researchProjects, approval
 
 const frameAccess = new FrameAccessTracker();
 // Project runs (#344): the controller asks this service about every action, whoever started it.
+// Session storage is emptied when the browser restarts, which is when tab ids start over.
+const browserSession = async (): Promise<string> => {
+  const key = 'projects.browserSession';
+  const known = (await chrome.storage.session.get(key))[key] as string | undefined;
+  if (known) return known;
+  const id = newId('bs_');
+  await chrome.storage.session.set({ [key]: id });
+  return id;
+};
 const projects = new ProjectService({
   repo: new IndexedDbProjectRepository(),
   tabs,
@@ -168,15 +182,7 @@ const projects = new ProjectService({
     const origin = originOf(v.baseUrl);
     return { configured: v.configured, ...(origin !== undefined && { origin }), model: v.model, textAllowed: privacy.allowExternalModelText, screenshotsAllowed: privacy.allowExternalModelScreenshots };
   },
-  // Session storage is emptied when the browser restarts, which is when tab ids start over.
-  browserSession: async () => {
-    const key = 'projects.browserSession';
-    const known = (await chrome.storage.session.get(key))[key] as string | undefined;
-    if (known) return known;
-    const id = newId('bs_');
-    await chrome.storage.session.set({ [key]: id });
-    return id;
-  },
+  browserSession,
 });
 
 const controller = new BrowserController({
@@ -195,6 +201,35 @@ const controller = new BrowserController({
     if (frameAccess.update(tabId, frames)) hub.emit({ type: 'frameAccess', tabId, patterns: frameAccess.get(tabId) });
   },
 });
+
+// Runs of registered features (#370). A new feature adds its capability to this list.
+const CAPABILITY_ALARM = 'bia-capability-runs';
+let itemRunsDb: Promise<IDBDatabase> | undefined;
+const capabilityRuns = new CapabilityRuns({
+  projects,
+  capabilities: [
+    quickSmoke({
+      execute: (action, projectRun) => controller.executeAction(action, { initiator: 'workflow', projectRun }),
+      authorize: (req) => projects.authorize(req),
+      tabUrl: async (tabId) => (await tabs.get(tabId)).url,
+      pageStatus: chromePageStatus,
+      check: (input) => runRuntimeCheck(input),
+    }),
+  ],
+  store: new CapabilityStore(chromeLocalArea()),
+  repo: new IndexedDbRecoveryRepository(() => (itemRunsDb ??= openRecoveryDatabase().catch((e: unknown) => {
+    itemRunsDb = undefined;
+    throw e;
+  }))),
+  holder: newId('sw_'),
+  browserSession,
+  emit: (run) => hub.emit({ type: 'capabilityRun', run }),
+  wakeAt: (at) => void (at === undefined ? chrome.alarms?.clear(CAPABILITY_ALARM) : chrome.alarms?.create(CAPABILITY_ALARM, { when: at })),
+});
+chrome.alarms?.onAlarm.addListener((a) => {
+  if (a.name === CAPABILITY_ALARM) void capabilityRuns.wake().catch((e: unknown) => log.warn('capability runs could not continue', { error: String(e) }));
+});
+void capabilityRuns.wake().catch((e: unknown) => log.warn('capability runs could not continue', { error: String(e) }));
 
 const providers = new ProviderStore(chromeLocalArea());
 /** This extension's origin, named in the OLLAMA_ORIGINS advice for local servers. */
@@ -897,7 +932,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (!isExtensionPageSender(sender, chrome.runtime.id, chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: `${E2E_ORIGIN}/mock-google/oauth2/tokeninfo` }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, profiles: verificationProfiles, recoveryAccount: async () => { await google.getToken([SCOPES.driveFile], false); return google.currentAccountId([SCOPES.driveFile]); }, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, connections: crmConnections, sheets: crmSheets, readProfile: url => readSelectedProfile(tabs, url, async u => checkDomain(u, (await settings.get()).domainPolicy).allowed) }, memory: { store: memoryStore }, projects, diagnostics, verification: humanVerification, build: BUILD_INFO, candidate: { service: candidate } }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: `${E2E_ORIGIN}/mock-google/oauth2/tokeninfo` }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, profiles: verificationProfiles, recoveryAccount: async () => { await google.getToken([SCOPES.driveFile], false); return google.currentAccountId([SCOPES.driveFile]); }, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, connections: crmConnections, sheets: crmSheets, readProfile: url => readSelectedProfile(tabs, url, async u => checkDomain(u, (await settings.get()).domainPolicy).allowed) }, memory: { store: memoryStore }, projects, capabilities: capabilityRuns, diagnostics, verification: humanVerification, build: BUILD_INFO, candidate: { service: candidate } }).then(sendResponse);
   return true;
 });
 
