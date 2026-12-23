@@ -116,8 +116,9 @@ async function projects() {
     }
     if (timeout) throw new Error('lost response');
   });
+  const google = { account: 'account-a' };
   const service = new CrmService({
-    store, transport: ref => sheets[ref.sheetId - 7]!, newId: () => 'j' + ++n,
+    store, transport: ref => sheets[ref.sheetId - 7]!, newId: () => 'j' + ++n, account: async () => google.account,
     workbook: () => ({
       listSheets: async () => sheets.map((s, i) => ({ sheetId: s.sheetId, title: i ? titles[i - 1]! : 'Source' })),
       commitProjects, addSheet: async () => { throw new Error('unexpected'); },
@@ -140,7 +141,7 @@ async function projects() {
     await service.approve(job.id, job.plans.flatMap(p => p.changes.map(c => ({ contactId: p.contactId, key: c.key, approved: true }))), true);
     return service.run(job.id);
   };
-  return { preview, approve, tabs, service, commitProjects, input, titles, loseReply: () => { timeout = true; } };
+  return { preview, approve, tabs, service, commitProjects, input, titles, store, google, loseReply: () => { timeout = true; } };
 }
 
 describe('Selected project distribution', () => {
@@ -198,5 +199,35 @@ describe('Selected project distribution', () => {
     input.projectTitles = ['Studio'];
     tabs[0]!.cell(12, 11).formula = true;
     await expect(preview()).rejects.toThrow();
+  });
+  it('stops before the project write when another Google account is connected', async () => {
+    const { preview, approve, commitProjects, google, tabs } = await projects();
+    const job = await preview();
+    const read = tabs[0]!.readRows.bind(tabs[0]!);
+    tabs[0]!.readRows = async (...args) => { google.account = 'account-b'; return read(...args); };
+    const done = await approve(job).catch((e: unknown) => e);
+    expect(String((done as { message?: string }).message ?? (done as { status: string }).status)).toMatch(/account|reconcil/);
+    expect(commitProjects).not.toHaveBeenCalled();
+  });
+  it('remembers project worksheets, refuses malformed ones and reads a job stored before #360', async () => {
+    const { preview, input, service, store, commitProjects, loseReply, approve } = await projects();
+    const destinations = [{ title: 'Studio' }, { title: 'Gallery', segment: 'Studio' }];
+    expect((await service.configure({ destinations })).config.destinations).toEqual(destinations);
+    await expect(service.configure({ destinations: [{ title: 'Studio' }, { title: 'Studio' }] })).rejects.toThrow();
+    expect((await service.configure({ destinations: [] })).config.destinations).toBeUndefined();
+
+    delete input.projectTitles;
+    input.destinations = destinations;
+    loseReply();
+    const job = await approve(await preview());
+    expect(job.status).toBe('needs_reconciliation');
+    // The older shape: a table offset, no columns, evidence or withheld contacts.
+    await store.update(s => {
+      const d = s.jobs.find(j => j.id === job.id)!.distribution!;
+      delete d.unassigned;
+      d.projects.forEach((p, offset) => { delete p.columns; delete p.withheld; p.offset = offset; });
+    });
+    expect((await service.reconcile(job.id)).distribution?.state).toBe('verified');
+    expect(commitProjects).toHaveBeenCalledTimes(1);
   });
 });

@@ -121,6 +121,7 @@ export async function routeCrm(req: CrmRequest, d: CrmDeps): Promise<UiResponseM
         ...(req.taxonomy && { taxonomy: req.taxonomy }),
         ...(req.retentionDays !== undefined && { retentionDays: req.retentionDays }),
         ...(req.batchRows !== undefined && { batchRows: req.batchRows }),
+        ...(req.destinations && { destinations: req.destinations }),
       });
     }
     case 'crmCreateWorksheet': {

@@ -6,6 +6,7 @@
  */
 import type { KeyValueArea } from '../storage/settings/SettingsStore';
 import { DEFAULT_RETENTION, type ContactCapture, type RetentionPolicy } from './capture';
+import { mapDistributionContacts, type DestinationSpec } from './distribution';
 import type { OwnedFormat } from './formatting';
 import type { IcpSubject, IcpTaxonomy } from './icp';
 import type { ReviewItem } from './reviewQueue';
@@ -21,6 +22,8 @@ export interface CrmConfig {
   retention: RetentionPolicy;
   taxonomy: IcpTaxonomy;
   batchRows: number;
+  /** Project worksheets offered for a selected review (#360). Absent before then. */
+  destinations?: DestinationSpec[];
   /**
    * The Google account this configuration belongs to (#5 item 9): the opaque
    * account ID (a hash), never the e-mail. Absent on configurations saved
@@ -146,9 +149,7 @@ export function scrubJobs(jobs: readonly SyncJob[], ids: ReadonlySet<string>): S
         ...(i.formats && { formats: i.formats.filter((f) => !ids.has(f.contactId)) }),
       })),
     };
-    if (job.distribution) next.distribution = { ...job.distribution, projects: job.distribution.projects.map(p => ({
-      ...p, routes: p.routes.filter(r => !ids.has(r.contactId)),
-    })) };
+    if (job.distribution) next.distribution = mapDistributionContacts(job.distribution, (id) => (ids.has(id) ? undefined : id));
     if (job.appends) {
       const appends = dropBefore(job.appends, job.appendCursor ?? 0, ids);
       next.appends = appends.list;

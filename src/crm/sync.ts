@@ -24,7 +24,7 @@
  *   (spreadsheet ID + sheet ID): a job previewed on one worksheet is never
  *   approved, run, resumed or reconciled against another.
  */
-import { projectRequests, type Distribution, type ProjectAccess } from './distribution';
+import { nextProjectBatch, reportProjects, type Distribution, type ProjectAccess } from './distribution';
 import { AgentError } from '../shared/types/results';
 import { MAX_TABLE_COLS } from '../integrations/table/types';
 import type { ColumnDrift } from '../jobs/columns';
@@ -466,14 +466,20 @@ export class CrmSyncEngine {
     try {
       if (!reconcile) {
         if (plan.state !== 'preview' || job.results.some(r => r.result !== 'verified')) throw new Error();
-        const requests = await projectRequests(access, this.d.transport, job, false);
-        if (requests.length) {
-          plan.state = 'pending';
-          await this.save(job);
+        const sent = new Set<string>();
+        for (;;) {
+          const requests = await nextProjectBatch(access, this.d.transport, job, sent);
+          if (!requests.length) break;
+          if (plan.state === 'preview') {
+            plan.state = 'pending';
+            await this.save(job);
+          }
           await access.commit(requests);
         }
       }
-      await projectRequests(access, this.d.transport, job, true);
+      plan.report = await reportProjects(access, this.d.transport.sheetId, job);
+      const open = plan.report.filter((r) => r.verified !== r.expected);
+      if (open.length) throw new AgentError('INVALID_STATE', open.map((r) => `${r.title}: ${r.verified} of ${r.expected} confirmed`).join('; '), false);
       plan.state = 'verified';
       job.status = 'completed';
       delete job.blockedReason;
@@ -484,7 +490,8 @@ export class CrmSyncEngine {
       } else {
         plan.state = 'conflict';
         job.status = 'blocked';
-        job.blockedReason = 'Project check failed. Inspect the source and project sheets, then discard and preview again.';
+        const why = e instanceof AgentError && e.code === 'INVALID_STATE' ? ` (${e.message.replace(/\.? Refresh the preview\.$/, '')})` : '';
+        job.blockedReason = `Project check failed${why}. Inspect the source and project sheets, then discard and preview again.`;
       }
     }
     return this.save(job);

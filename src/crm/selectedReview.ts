@@ -18,7 +18,9 @@ export interface ProfileEvidence {
 }
 export type ProfileReader = (url: string) => Promise<ProfileEvidence | null>;
 export interface Selection {
+  /** Project worksheets named after their segment (before #360). */
   projectTitles?: string[];
+  destinations?: import('./distribution').DestinationSpec[];
   rows: { id: string; row: number; url: string }[];
   sheetKey: string;
   confirmed: boolean;
@@ -86,7 +88,8 @@ export async function collectSelected(s: CrmState, t: CrmSheetsTransport, input:
       const projects = fit.results.map(r => r.label + ' — ' + r.status.replace('_', ' ') +
         (r.status === 'match' ? ' (' + r.evidence.flatMap(e => e.rule ? [e.rule] : []).join(', ') + ')' : ''));
       candidates.push({ contactId: target.id, source: target.row, url: target.url,
-        email: values.email, phone: values.phone, matches: fit.tags });
+        email: values.email, phone: values.phone, matches: fit.tags,
+        evidence: Object.fromEntries(fit.results.filter(r => r.status === 'match').map(r => [r.label, r.evidence.flatMap(e => e.rule ? [`${e.attribute} ${e.rule}`] : []).join(', ')])) });
       reports.push({ row: target.row, missing, projects });
       proposals.push({
         contactId: target.id, keys: target.keys, values: { ...values,

@@ -248,9 +248,9 @@ Enter the intended row numbers under **Selected LinkedIn rows**, inspect the tar
 
 ### Optional project distribution
 
-Enter one or two exact project tab titles separated by a comma in **Project worksheets** before confirming the selected rows. Each tab must be in the same workbook, with an assessment table starting in column A or B. Row 1 must contain **Source row**, **URL**, **ICP fit** and **Reviewed** in positions 1, 4, 7 and 10 of that table. Reserve the next two columns for **Email Address** and **Phone**. The first approved match adds the headers if those columns are empty.
+Enter up to 20 exact project tab titles separated by commas in **Project worksheets** before confirming the selected rows. Write `Tab = Segment` when the ICP segment has another name than the tab. **Remember these worksheets** keeps the list for this spreadsheet. Each tab must be in the same workbook. Row 1 must contain **Source row**, **URL**, **ICP fit** and **Reviewed**, once each, in columns A to Z. **Email Address** and **Phone** are found by name. If they are missing, the two columns after **Reviewed** must be free, and the first approved match adds the headers.
 
-The preview shows each source and destination row. A recorded **Strong candidate** qualifies. Other recorded assessments hold the contact back. If the assessment is empty or the profile is new, a matching ICP segment with exactly the tab's title qualifies. The same profile can qualify for both tabs. Review and approve the fills once. The extension checks the source before committing the project batch. If the response is lost, choose **Check the sheet** to verify the result without sending the batch again.
+The preview shows each source and destination row. A recorded **Strong candidate** qualifies. Other recorded assessments hold the contact back. If the assessment is empty or the profile is new, the ICP segment with the tab's title, or the one you named, qualifies. The same profile can qualify for several tabs. Contacts that are held back, conflict with the worksheet or match no tab are listed and not written. Review and approve the fills once. The extension checks the source before committing the project batch. If the response is lost, choose **Check the sheet** to verify the result without sending the batch again.
 
 ### Chromium test setup
 
