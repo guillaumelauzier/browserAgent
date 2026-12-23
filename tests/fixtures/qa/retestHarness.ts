@@ -51,6 +51,8 @@ export async function retestHarness(observations: Partial<RawObservation>[] = [{
   const gate: { held?: Promise<void>; release: () => void } = { release: () => undefined };
   const hold = () => (gate.held = new Promise((resolve) => (gate.release = () => ((gate.held = undefined), resolve()))));
   const runner: ReplayRunner = {
+    review: async (_p, items) => ({ refused: items.map(() => undefined) }),
+    busy: () => undefined,
     readBuild: async (t) => (looks.push(t.origin), site.build),
     replay: async (request) => {
       requests.push(request);

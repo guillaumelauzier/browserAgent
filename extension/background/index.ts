@@ -109,7 +109,8 @@ import { IssueStore, openQaIssuesDatabase } from '../../src/qa/issues/IssueStore
 import { LocalProjectRepositories } from '../../src/qa/issues/projectRepository';
 import { RetestService } from '../../src/qa/retest/RetestService';
 import { RetestStore, openQaRetestsDatabase } from '../../src/qa/retest/RetestStore';
-import { retestRunner } from '../../src/qa/retest/runner';
+import { RuntimeReplay, readPageFacts } from '../../src/qa/retest/runtimeReplay';
+import { runRuntimeCheck } from '../../src/qa/runtime/runCheck';
 import { QaReportStore, openQaDatabase } from '../../src/qa/store/QaReportStore';
 import { CandidateService } from '../../src/candidate/service';
 import { CandidateStore, openCandidateDatabase } from '../../src/candidate/store';
@@ -123,7 +124,6 @@ import { uxAudit } from '../../src/capabilities/uxAudit';
 import { chromeA11yPort } from '../../src/qa/a11y/chromePort';
 import { createRun } from '../../src/qa/report/run';
 import { extensionVisualPort } from '../../src/qa/visual/extensionPort';
-import { runRuntimeCheck } from '../../src/qa/runtime/runCheck';
 import { IndexedDbRecoveryRepository, openRecoveryDatabase } from '../../src/recovery';
 
 const log = createLogger('background');
@@ -291,7 +291,7 @@ const qaReportStore = new QaReportStore({
     throw e;
   })),
 });
-// Retests of QA findings (#357). There is no runner yet, so nothing here opens a page.
+// Retests of QA findings (#357). Pages open only in tabs of their own, inside the owner's project scope (#344).
 let qaRetestsDbPromise: Promise<IDBDatabase> | null = null;
 const qaRetests = new RetestService({
   runs: qaReportStore,
@@ -299,7 +299,20 @@ const qaRetests = new RetestService({
     qaRetestsDbPromise = null;
     throw e;
   }))),
-  ...(retestRunner && { runner: retestRunner }),
+  runner: new RuntimeReplay({
+    execute: (action) => controller.executeAction(action, { initiator: 'workflow' }),
+    openTab: async (active) => (await tabs.open('about:blank', active, { makeWorking: false })).id,
+    closeTab: (tabId) => tabs.close(tabId),
+    tabUrl: async (tabId) => (await tabs.get(tabId)).url,
+    pageStatus: chromePageStatus,
+    facts: async (tabId, origin, marker) => (await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: readPageFacts, args: [origin, marker] }))[0]?.result,
+    challenged: async (tabId) => (await content.request(tabId, { type: 'challengeCheck' }, 5_000))?.blocking === true,
+    check: (input) => runRuntimeCheck(input),
+    profiles: async () => (await projects.list()).projects,
+    hasAccess: (origin) => chrome.permissions.contains({ origins: [`${new URL(origin).protocol}//${new URL(origin).hostname}/*`] }),
+    otherWork: () => (orchestrator.busy() ? 'An agent task is running. Pause or stop it first.' : workflowRunner.activeLabel()),
+    cancelApprovals: () => approvals.cancelAll(),
+  }),
   loadPrivateAddresses: () => researchSessions.list(),
 });
 // A retest that a stopped worker left open is closed as not verified, never started again.
@@ -400,8 +413,8 @@ const orchestrator = new ExecutionOrchestrator({
   visionCapable: async () => (await providers.getConfig()).supportsVision,
   onLook: (taskId, look) => looks.record(taskId, look),
   locateText: (tabId, text, signal) => ocrLocator.locate(tabId, text, signal),
-  // The agent waits while a workflow run holds the browser (its own steps excepted).
-  browserBusy: () => workflowRunner.activeLabel(),
+  // The agent waits while a workflow run (its own steps excepted) or a QA retest holds the browser.
+  browserBusy: () => workflowRunner.activeLabel() ?? qaRetests.activeLabel(),
   memory: new TaskMemory({ store: memoryStore, getSettings: () => settings.get() }),
   // M10 gate 4: used only by tasks started with agent.delegation.enabled; its own database, opened on first use.
   delegation: new DelegationService({
@@ -432,6 +445,7 @@ const workflowRunner = new WorkflowRunner({
   getSettings: () => settings.get(),
   getTab: (tabId) => tabs.get(tabId).catch(() => undefined),
   emit: (run) => hub.emit({ type: 'workflowRun', run }),
+  otherWork: () => qaRetests.activeLabel(),
 });
 
 // Tasks that were running when the worker was last terminated become paused (never auto-restarted);

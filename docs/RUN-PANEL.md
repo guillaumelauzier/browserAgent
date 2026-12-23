@@ -46,7 +46,9 @@ findings; it changes no check.
   address.
 * When the run ends, also when you stop it, its results become one report on the
   **QA** page, with what was not covered. From there you can export it, draft
-  GitHub issues with their own approval, and record retests. A run without any
+  GitHub issues with their own approval, and [retest](QA-RETESTS.md): some
+  loading problems can be checked again by the extension, for layout and
+  accessibility you enter the result yourself. A run without any
   result saves none. The QA page keeps the last 20 reports.
 * Deleting a project deletes its runs here, but not its reports. Delete those on
   the QA page.
