@@ -301,7 +301,12 @@ const qaRetests = new RetestService({
   }))),
   runner: new RuntimeReplay({
     execute: (action) => controller.executeAction(action, { initiator: 'workflow' }),
-    openTab: async (active) => (await tabs.open('about:blank', active, { makeWorking: false })).id,
+    openTab: async (active) => {
+      const { id } = await tabs.open('about:blank', active, { makeWorking: false });
+      // Chrome can lose a tab that is sent to a page while it is still being made.
+      await navigation.waitForLoad(id, 5_000).catch(() => undefined);
+      return id;
+    },
     closeTab: (tabId) => tabs.close(tabId),
     tabUrl: async (tabId) => (await tabs.get(tabId)).url,
     pageStatus: chromePageStatus,
