@@ -3,6 +3,7 @@ import { FOLDER_MIME } from '../../integrations/google-drive/DriveClient';
 import { AgentError, toActionError } from '../../shared/types/results';
 import { fingerprint, listFolderComplete, normalizedTextFingerprint, revisionKey, type DriveReadPort } from '../orchestration/deliveryReceipt';
 import { parseDriveFileId } from './identity';
+import { driveAccessDiagnostic } from './driveAccessDiagnostic';
 import { SESSION_LABEL, type DriveVerificationSettings, type LoopAssignment, type PublicationReport, type VerifiedArtifact } from './types';
 
 export type FolderCheck = { ok: true; name: string } | { ok: false; reason: 'auth' | 'missing' | 'denied' | 'not_folder' | 'error'; message: string };
@@ -28,7 +29,7 @@ export interface VerifyInput {
 }
 
 export interface PublicationVerifier {
-  checkFolder(folderId: string): Promise<FolderCheck>;
+  checkFolder(folderId: string, requireContent?: boolean): Promise<FolderCheck>;
   verify(input: VerifyInput): Promise<VerifyResult>;
   /**
    * Optional: the read-only Drive access behind this verifier, so receipts are
@@ -77,12 +78,15 @@ export class DrivePublicationVerifier implements PublicationVerifier {
   constructor(
     /** `listFolderPaged` (DriveClient has it) lets a cut-off folder listing fail closed (#37). */
     private readonly meta: Pick<DriveClient, 'fileMeta' | 'listFolder'> & Partial<Pick<DriveClient, 'listFolderPaged'>>,
-    private readonly content?: Pick<DriveClient, 'readText'>,
+    private readonly content?: Partial<Pick<DriveClient, 'readText' | 'fileMeta'>>,
   ) {}
 
-  async checkFolder(folderId: string): Promise<FolderCheck> {
+  async checkFolder(folderId: string, requireContent = false): Promise<FolderCheck> {
     try {
-      const f = await this.meta.fileMeta(folderId);
+      // Test the same read-only grant that delivery verification needs, not a cached metadata-only grant.
+      const source = requireContent ? this.content : this.meta;
+      if (!source?.fileMeta) return { ok: false, reason: 'auth', message: 'Document read access is required. Connect Google Drive with the requested read permissions.' };
+      const f = await source.fileMeta(folderId);
       if (f.mimeType !== FOLDER_MIME) return { ok: false, reason: 'not_folder', message: `"${f.name}" is not a folder.` };
       if (f.trashed) return { ok: false, reason: 'missing', message: `The folder "${f.name}" is in the trash.` };
       return { ok: true, name: f.name };
@@ -131,7 +135,7 @@ export class DrivePublicationVerifier implements PublicationVerifier {
       let contentChars: number | undefined;
       let textFacts: Pick<VerifiedArtifact, 'contentFingerprint' | 'contentSha256' | 'markerFound'> = {};
       if (input.settings.mode === 'content') {
-        if (!this.content) return { status: 'error', message: 'Document content checks are turned on but Drive read access is not set up.', auth: true };
+        if (!this.content?.readText) return { status: 'error', message: 'Document content checks are turned on but Drive read access is not set up.', auth: true };
         const text = await this.content.readText(candidate);
         contentChars = text.trim().length;
         if (contentChars < input.settings.minChars) return { status: 'rejected', message: `"${candidate.name}" has only ${contentChars} characters of text (at least ${input.settings.minChars} expected).` };
@@ -172,7 +176,7 @@ export class DrivePublicationVerifier implements PublicationVerifier {
       listFolder: (id, after) => this.meta.listFolder(id, after),
       ...(this.meta.listFolderPaged && { listFolderPaged: (id: string, after?: Date) => this.meta.listFolderPaged!(id, after) }),
       readText: async (f) => {
-        if (!content) throw new AgentError('AUTH_REQUIRED', 'Document content checks are not set up.');
+        if (!content?.readText) throw new AgentError('AUTH_REQUIRED', 'Document content checks are not set up.');
         return content.readText(f);
       },
     };
@@ -195,8 +199,5 @@ export class DrivePublicationVerifier implements PublicationVerifier {
 
 function classify(e: unknown, what: string): { reason: 'auth' | 'missing' | 'denied' | 'error'; message: string } {
   const err = e instanceof AgentError ? e : toActionError(e);
-  if (err.code === 'AUTH_REQUIRED') return { reason: 'auth', message: 'Connect Google Drive (Research loop → Google Drive) so documents can be checked.' };
-  if (err.code === 'NOT_FOUND') return { reason: 'missing', message: `${what} was not found, or this Google account cannot see it.` };
-  if (err.code === 'DATA_SOURCE_ERROR' && (err as { details?: { status?: number } }).details?.status === 403) return { reason: 'denied', message: `${what} cannot be read with this Google account.` };
-  return { reason: 'error', message: `${what} could not be checked: ${err.message}` };
+  return driveAccessDiagnostic(err.code, err.details, what);
 }
