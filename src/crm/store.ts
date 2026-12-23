@@ -11,6 +11,7 @@ import type { IcpSubject, IcpTaxonomy } from './icp';
 import type { ReviewItem } from './reviewQueue';
 import { DEFAULT_SCHEMA, type CrmSchema } from './schema';
 import { CrmSyncEngine, type CrmJobRepo, type SyncJob } from './sync';
+import type { Suppression } from './connections/suppression';
 import type { CrmSheetRef } from './transport';
 import type { WorksheetIntent } from './worksheet';
 
@@ -40,6 +41,8 @@ export interface CrmState {
   jobs: SyncJob[];
   /** New-worksheet requests (#76), kept until verified so an uncertain one is checked, never repeated. */
   sheetIntents: WorksheetIntent[];
+  /** Contacts the owner excluded or deleted (#358), as keyed hashes only. Absent until the first one. */
+  suppressed?: Suppression;
 }
 
 export const DEFAULT_CRM_CONFIG: CrmConfig = { schema: DEFAULT_SCHEMA, retention: DEFAULT_RETENTION, taxonomy: { segments: [] }, batchRows: 25 };

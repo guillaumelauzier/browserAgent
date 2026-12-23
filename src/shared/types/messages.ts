@@ -44,6 +44,7 @@ import type { IcpTaxonomy } from '../../crm/icp';
 import type { FieldApproval } from '../../crm/plan';
 import type { QueueImportIssue } from '../../crm/reviewQueue';
 import type { CrmSchema } from '../../crm/schema';
+import type { ImportView } from '../../crm/connections/importer';
 import type { CrmView, ReviewAction } from '../../crm/service';
 import type { SyncJob } from '../../crm/sync';
 import type { MemoryRequest, MemoryResponseMap } from './memoryMessages';
@@ -241,6 +242,14 @@ export type UiRequest =
   | { type: 'crmJobStatus'; jobId: string }
   /** The owner confirms the connected Google account for the CRM configuration (#5 item 9). */
   | { type: 'crmBindAccount' }
+  // Connections export import (#358). The panel reads the file; nothing is stored before `crmImportApprove`.
+  | { type: 'crmImportBegin'; start: import('../../crm/connections/importer').ImportStart }
+  | { type: 'crmImportRows'; id: string; batch: number; rows: import('../../crm/connections/exportFile').ImportRow[] }
+  | { type: 'crmImportPreview'; id: string; rowsRead: number }
+  | { type: 'crmImportDrop'; id: string }
+  | { type: 'crmImportApprove'; id: string; newRows: boolean; fills: boolean }
+  | { type: 'crmImportAnswer'; line: number; add: boolean }
+  | { type: 'crmImportStatus' | 'crmImportPause' | 'crmImportResume' | 'crmImportReconcile' | 'crmImportCancel' }
   | { type: 'loopTabsPrefs' }
   | { type: 'loopTabsSetPrefs'; prefs: Partial<SessionTabPreferences> }
   | { type: 'loopTabsPreview'; scope: SessionTabScope; forceNewTab?: boolean; includeDisabled?: boolean }
@@ -497,6 +506,17 @@ export interface UiResponseMap extends MemoryResponseMap {
   crmInspectWorksheet: { headers: string[] };
   crmJobStatus: { job: SyncJob; active: boolean; error?: string };
   crmBindAccount: CrmView;
+  crmImportBegin: { id: string };
+  crmImportRows: { rows: number };
+  crmImportPreview: import('../../crm/connections/importer').ImportPreview;
+  crmImportDrop: true;
+  crmImportApprove: ImportView;
+  crmImportAnswer: ImportView | null;
+  crmImportStatus: ImportView | null;
+  crmImportPause: ImportView | null;
+  crmImportResume: ImportView | null;
+  crmImportReconcile: ImportView | null;
+  crmImportCancel: ImportView | null;
   loopTabsPrefs: SessionTabPreferences;
   loopTabsSetPrefs: SessionTabPreferences;
   loopTabsPreview: SessionTabPreview;

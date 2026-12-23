@@ -7,6 +7,7 @@ No version has been published, tagged or submitted to the Chrome Web Store. Entr
 ## [Unreleased]
 
 ### Added
+- CRM: import a connections CSV the owner downloaded (#358): preview with one disposition per row, approval, verified writes that only add rows or fill blank cells, pause, resume and cancel. Importing the same file again writes nothing. Contacts the owner skipped or deleted stay out, remembered only as keyed hashes. Tested on synthetic files and a mock Sheets API, not live.
 - Release gates run in CI after the build: privacy scan of tracked files and build output (#47), offline documentation link/anchor/Mermaid/schema checks (#63), lockfile-derived dependency inventory and license gate (#52), manifest permission justification and package-content audit (#60), and a release dry-run with version, changelog and checksum verification (#51).
 - Release, supply-chain and Chrome Web Store readiness documentation.
 - Settings → About this build shows the manifest version, build commit (short SHA, `-dirty` for uncommitted changes, full SHA copyable) and a reproducible build date (`SOURCE_DATE_EPOCH` or commit time); `check:manifest` checks the manifest version against package.json; owner guide [docs/UPDATING.md](docs/UPDATING.md) and `scripts/update-local.sh` for updating a local install without losing data (part of #46, #76).

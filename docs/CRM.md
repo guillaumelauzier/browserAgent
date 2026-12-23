@@ -25,6 +25,42 @@ Each approved destination binds the sheet ID, title, table offset, URL, fit and 
 
 Keep the assessment area dedicated to this table and avoid concurrent sorts and edits. Existing project contacts are never removed or overwritten when fit changes. Project colours are fill-only. If contact details become available later, review any previous grey background manually.
 
+## Connections export import
+
+Issue #358. Code: [`src/crm/connections/`](../src/crm/connections), card: [`ConnectionsImportCard.tsx`](../src/ui/components/ConnectionsImportCard.tsx). Tested with synthetic files and a fake/mock Google Sheets API only; not live-certified.
+
+The owner downloads the connections CSV from their own account and picks it on the CRM page. The extension fetches nothing: no profile is opened, no model is called, and LinkedIn stays manual. An import adds nothing to the review queue, so it cannot authorize or widen a selected profile review.
+
+1. **Choose the file.** The side panel reads it in chunks. Comma, semicolon and tab files work, with or without a BOM and with notes above the header. English, French and German column names are suggested; any other column is mapped by the owner. A `.zip`, a workbook, text that is not UTF-8, or a file without a profile link or CRM ID column is refused, with a pointer to adding contacts by hand.
+2. **Check the mapping, the export date and the processing basis.** The date defaults to the file's last-modified date and is labelled as such until the owner changes it.
+3. **Preview.** The rows are compared with the worksheet in memory. Nothing is stored or written.
+4. **Approve** new rows, blank-cell fills, or both. Neither is ticked beforehand.
+5. **Write.** Approved rows go through the same verified sync as every other CRM write, 500 contacts per job and at most 100 per batch.
+
+Every row read gets exactly one disposition, and the import is refused if the counts do not add up to the rows read:
+
+| Disposition | Meaning |
+|---|---|
+| New | No worksheet row has this CRM ID or profile link |
+| Update | The row exists and has blank cells the export can fill |
+| Unchanged | The row exists and there is nothing to write |
+| Duplicate | The same contact appeared earlier in the file |
+| Question | The keys point to different contacts, the worksheet has the contact twice, or only the name matches. Nothing is merged; for a name match the owner may add the row as another person or leave it out |
+| Excluded | The owner skipped or deleted the contact, or removed its row after an earlier import |
+| Rejected | Damaged row, or no usable profile link or CRM ID. An unclosed quote costs its own line, not the rest of the file |
+
+**The owner's cells win.** Only blank cells are filled. A cell with any value or formula is kept, and the preview says how many differ from the export. A cell an earlier import filled and the owner emptied stays empty. New rows get `connections export <date>` in the Source column. The import never sets a review status and never colours a cell: a missing email or phone is reported as "not in the export", not as confirmed absent.
+
+**Pause, resume, cancel.** Pause takes effect between batches. After a service-worker restart the import is paused and waits for the owner. An unconfirmed write must be checked against the worksheet first and is never sent again; rows found not applied are listed, and choosing the same file again adds only those. Cancel keeps the rows already written and deletes everything still staged.
+
+**Storage.** Approved rows are staged in a separate IndexedDB database (`browser-intelligence-agent-connections`), because the `crm` key of `chrome.storage.local` is rewritten on every change and shares a 10 MB quota. Each row is deleted once its outcome is known. What remains are totals, line numbers, and which columns were filled, stored under a keyed hash of the contact's identity. Deleting a contact, the retention period, switching the bound account and "delete all CRM data" reach this database too.
+
+**Excluded contacts.** Skipping or deleting a contact keeps a keyed hash (HMAC-SHA-256) of its CRM ID and profile link in the CRM state, so a later import does not bring it back. No name, link or contact detail is kept. The key is stored on the same device, so someone with access to this browser profile could test whether a link they already know is on the list. Reopening the contact or recording an outcome lifts it; deleting all CRM data clears it.
+
+**Limits.** A file and a worksheet of at most 20,000 rows each. The review queue and "Preview changes" still read only the first 5,000 rows. Adding rows re-reads the worksheet around each batch: in the fixture run, 9,600 new contacts took 752 worksheet reads and 96 writes. On the real API, a large first import can hit the read quota; it then stops with a reason and continues on Resume.
+
+Benchmark: `npm run bench:connections` ([results](BENCHMARKS.md#connections-import-benchconnections)).
+
 ## Manual review and shared restrictions
 
 The manual path offers a plain owner-opened link and a form. The agent, generic browser commands, table jobs and workflows retain their existing restrictions. Only the dedicated reader in [selectedProfile.ts](../src/browser/selectedProfile.ts) handles the one-time exception.
@@ -188,6 +224,7 @@ Each colour is one `repeatCell` on one cell (`startRowIndex`/`endRowIndex` of th
 - Integration with a fake worksheet: [`crm-sheets.test.ts`](../tests/integration/crm-sheets.test.ts) — duplicates, missing data, moved columns, denied permission (write and read), partial write + restart reconciliation, read-back mismatch, pause/resume, formatting rules and clearing.
 - New rows and new worksheets: [`crm-append.test.ts`](../tests/integration/crm-append.test.ts) — append preview and verification, approvals required, crash between write and acknowledgement (no duplicate), uncertain appends, a contact added concurrently, header drift, denied permission, bounded and partial batches, worksheet creation, name collision, uncertain creation and retry.
 - End-to-end with the real extension and the mock Google API: [`crm.spec.ts`](../tests/e2e/crm.spec.ts); the Google setup wizard, missing-scope state and diagnostics: [`google-setup.spec.ts`](../tests/e2e/google-setup.spec.ts).
+- Connections export import: [`crm-connections-parse`](../tests/unit/crm-connections-parse.test.ts), [`crm-connections`](../tests/integration/crm-connections.test.ts), [`connections-import-card`](../tests/unit/connections-import-card.test.tsx), and end to end [`crm-connections.spec.ts`](../tests/e2e/crm-connections.spec.ts).
 - Wizard state machine, error mapping, tokeninfo verification and the revoke outcome: [`google-setup-wizard.test.ts`](../tests/unit/google-setup-wizard.test.ts); diagnostics model and redacted report: [`diagnostics-model.test.ts`](../tests/unit/diagnostics-model.test.ts).
 
 ## Known limitations

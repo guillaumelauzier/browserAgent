@@ -200,6 +200,21 @@ The `checks` job also runs `npm run bench:inference` and `npm run bench:routing`
 
 `npm run bench:forms` ([`tests/perf/form-interactions.perf.test.ts`](../tests/perf/form-interactions.perf.test.ts), #239, #174) runs type (text, email, number, textarea), select, check, uncheck, radio, switch, an idempotent repeat and a multi-field form through the real orchestrator and BrowserController with plan approval, on the synthetic page `tests/fixtures/forms/form-interactions.html` in jsdom. It asserts, per run: completed, 0 model calls, no submit, under 2 000 ms after approval, and prints `BENCH forms …` lines with median and p95. The real-extension timing is in [`tests/e2e/form-interactions.spec.ts`](../tests/e2e/form-interactions.spec.ts). **Synthetic** (Linux container, jsdom or headless Chromium), not live; results and the owner's live table are in [form interactions](FORM-INTERACTIONS.md#measured-performance-synthetic).
 
+## Connections import (bench:connections)
+
+`npm run bench:connections` ([`tests/perf/connections-import.perf.test.ts`](../tests/perf/connections-import.perf.test.ts), #358) imports 1,000 and 10,000 synthetic rows. Of every 100 rows, 96 are distinct contacts, 2 repeat an earlier row and 2 are damaged or have no link. Counts are asserted; timings and heap are only reported. Not run in CI.
+
+One run on a 4-CPU Linux container (Intel Xeon 2.80 GHz, Node 22.23.5), with an in-memory worksheet and storage. **Synthetic; not a live measurement.** Heap growth is the highest value sampled after each batch.
+
+| Scenario | Rows | Samples | Median | Rows/s | Peak heap growth | File chunks | Rejected | Duplicate |
+|---|---|---|---|---|---|---|---|---|
+| Parse + reconcile, empty worksheet | 1,000 | 5 | @a@ | 2 | 20 | 20 |
+| Parse + reconcile, empty worksheet | 10,000 | 5 | @b@ | 19 | 200 | 200 |
+| Same file again, filled worksheet | 1,000 | 5 | @c@ | 2 | 20 | 20 |
+| Same file again, filled worksheet | 10,000 | 5 | @d@ | 19 | 200 | 200 |
+
+Writing the approved rows (one sample each, no network time): 960 contacts took @e@; 9,600 took @f@. The reads come from the existing append path, which reads the whole worksheet again around each batch of at most 100 rows. The second import wrote nothing.
+
 ## Gaps (proposed work)
 
 ROL-003 is executed on fakes and mock pages; live successor capture stays uncertified. The expanded roster (PRF-003) is executed through the engine; the 1 + 8 + 8 pool and the combined certification scenarios are in [M7 certification](M7-CERTIFICATION.md). The MV3 suspension and concurrent-write scenarios (REC-005/006) need new harnesses; PRF-004 and REC-007 simulate the restart in Node (REC-007 at every step boundary of a wave), which does not replace REC-005 in real Chromium. REC-008 (two live engine instances on one project) is executed since the per-project step lease and compare-and-set turn records (defect D1) landed; it runs on fakes in Node, not in two real extension contexts. Live provider and Drive scenarios (PRV-006, DRV-006) require owner authorization under [real-service certification](REAL-SERVICE-CERTIFICATION.md) and stay proposed until that evidence is recorded.
