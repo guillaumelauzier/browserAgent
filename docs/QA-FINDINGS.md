@@ -1,6 +1,6 @@
 # QA findings
 
-Status: implemented as pure modules in `src/qa/findings/` (#354). Tested on synthetic observations only; not live-certified. No checker, side-panel view or storage uses it yet.
+Status: implemented as pure modules in `src/qa/findings/` (#354). Tested on synthetic observations only; not live-certified. The QA reports ([#355](QA-REPORTS.md)) store and show its snapshots; no test runner feeds it yet.
 
 A checker reports what it saw. The model removes private data, groups repeats into findings, and gives each finding a state and a priority with the reason in words.
 
@@ -74,7 +74,7 @@ Limits:
 
 The shared run and evidence contracts (#337) and the fixture sites (#340) are not merged. `contract.ts` is the one file to change when #337 lands: map its records to `RawObservation` there. Until then the tests use synthetic observations from `tests/fixtures/qa/observations.ts`.
 
-Later work reads the snapshot: reports ([#355](QA-REPORTS.md)), issue drafts (#356), retests (#357). Checkers (#352, #353) produce observations.
+Later work reads the snapshot: reports (#355), issue drafts (#356), retests (#357). Checkers (#352, [#353](QA-CONTENT-REVIEW.md)) produce observations.
 
 ## Measured
 
