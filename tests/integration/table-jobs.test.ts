@@ -9,7 +9,7 @@ import { TableJobRunner } from '../../src/jobs/TableJobRunner';
 import type { JobConfig } from '../../src/jobs/types';
 import { MemoryAuditLog } from '../../src/security/audit/AuditLog';
 import type { BrowserAction } from '../../src/shared/types/actions';
-import type { PageSnapshot } from '../../src/shared/types/results';
+import { AgentError, type PageSnapshot } from '../../src/shared/types/results';
 import { DEFAULT_SETTINGS, mergeSettings, type Settings, type SettingsPatch } from '../../src/shared/types/settings';
 import { ok } from '../agent/helpers';
 
@@ -57,9 +57,17 @@ class FlakyTable implements TableSource {
   readAll(n: number) {
     return this.inner.readAll(n);
   }
+  /** Requests a source over the network would make. */
+  requests = 0;
   readRow(r: number, c: number) {
+    this.requests++;
     return this.inner.readRow(r, c);
   }
+  /** Set to undefined for a source that reads rows one by one. */
+  readRows: TableSource['readRows'] | undefined = async (rows) => {
+    this.requests++;
+    return this.inner.readRows(rows);
+  };
   async write(cells: CellWrite[]) {
     if (this.dropWrites && cells.some((c) => c.col === 2)) return;
     await this.inner.write(cells);
@@ -181,6 +189,32 @@ describe('TableJobRunner (agent mode)', () => {
 
     // A second run skips everything already handled.
     await expect(s.runner.create(cfg({ dedupeColumn: 1 }))).rejects.toMatchObject({ code: 'INVALID_ACTION' });
+  });
+
+  it('reads the header and the row in one request, with the results of reading them one by one', async () => {
+    const run = async (together: boolean) => {
+      const s = await setup([['Company', 'Email'], ['Acme', ''], ['Beta', 'keep@beta.test'], ['None Corp', '']], { settings: { executionMode: 'autonomous' } });
+      if (!together) s.table.readRows = undefined;
+      const { id } = await s.runner.create(cfg());
+      await s.settle();
+      const job = await s.runner.get(id);
+      const audit = s.audit.entries.map((e) => [e.actionType, e.outcome, e.targetSummary]);
+      return { status: job.status, stats: job.stats, log: job.log.map((l) => l.text), cells: await s.cells(), audit, requests: s.table.requests };
+    };
+    const { requests: after, ...batched } = await run(true);
+    const { requests: before, ...single } = await run(false);
+    expect(batched).toEqual(single);
+    // One read less when a row starts and one less when it is finished; 3 rows.
+    expect(before - after).toBe(6);
+  });
+
+  it('a row that cannot be read together with the header is read on its own', async () => {
+    const s = await setup([['Company', 'Email'], ['Acme', '']], { settings: { executionMode: 'autonomous' } });
+    s.table.readRows = async () => Promise.reject(new AgentError('DATA_SOURCE_ERROR', 'Range exceeds grid limits.', false, { status: 400 }));
+    const { id } = await s.runner.create(cfg());
+    await s.settle();
+    expect((await s.runner.get(id)).status).toBe('completed');
+    expect((await s.cells())[1]![1]).toBe('info@acme.test');
   });
 
   it('pauses after three consecutive failures; marks failed rows for retry on a later run', async () => {

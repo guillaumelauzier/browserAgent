@@ -104,6 +104,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `src/research/orchestration` | PARTIAL | 17 | 4623 | 23 | 417 | Expanded M7: registry, prompt library, rollover, scheduler, leases, adapters, delivery receipts, register gate (PR #97, #117, #123, #127). Fixture certification only (M7-CERTIFICATION.md); several leaf issues open, drafts #128 and #130 in flight. | #28-#38, #42, #44 |
 | `src/research/protocol` | COMPLETE | 1 | 585 | 2 | 75 | Research protocol parsing and validation against docs/schemas (#56); unit tests with synthetic fixtures under tests/fixtures/research-protocol. | no open issue |
 | `src/research/verification` | NEEDS VERIFICATION | 4 | 1298 | 2 | 56 | Production read ports for the delivery and register gates (items 21, 33): createDriveReadPort, createSheetsReadPort (+ getSheetMetadata), toInaccessibleReason; Drive 403 rate limits retried for reads only. Project-scoped verification around Session 02's checks (docs/RESEARCH-VERIFICATION.md): profiles, isolation check, per-project receipts, file index and queue. Drive changes-feed hint (changeHints.ts): per-project tokens, full listing every 5th check, never a verdict; fake feed only. Fakes only; not wired yet (Session 02 wires it), no live Drive/Sheets run. | #5, #37, #38, #42 |
+| `src/scheduling` | NEEDS VERIFICATION | 7 | 1014 | 5 | - | Bounded page reads, tab leases and batched table rows (#347), docs/READ-SCHEDULING.md. Synthetic tests and benchmark; not started by any feature yet, no live site used. | no open issue |
 | `src/security` | COMPLETE | 1 | 108 | 4 | 148 | Credential origin binding and secret scrubbing (#26, #44 follow-up); unit tests including privacy canaries. | no open issue |
 | `src/security/approval` | COMPLETE | 2 | 163 | 6 | 102 | Approval queue with expiry and stale-target revalidation (#24); unit and integration tests, E2E approvals. | no open issue |
 | `src/security/audit` | COMPLETE | 1 | 151 | 8 | 111 | Audit log in IndexedDB with redaction; audit-log integration test. | no open issue |
@@ -141,8 +142,10 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `tests/orchestrationFixtures.ts` | COMPLETE | 1 | 42 | 0 | - | Synthetic orchestration fixtures. | no open issue |
 | `tests/perf` | COMPLETE | 3 | 817 | 3 | - | Perf benches (npm run bench:*; #59), not part of npm test. | no open issue |
 | `tests/privacyCanaries.ts` | COMPLETE | 1 | 31 | 0 | - | Synthetic canary strings for privacy tests. | no open issue |
+| `tests/readSchedulerFixtures.ts` | COMPLETE | 1 | 72 | 0 | - | Synthetic tabs, session storage and authorization for the read scheduler tests (#347). | no open issue |
 | `tests/security` | COMPLETE | 1 | 214 | 0 | - | Adversarial fixture builders used by security tests. | no open issue |
 | `tests/setup.ts` | COMPLETE | 1 | 26 | 0 | - | Vitest setup (fake IndexedDB, chrome stubs). | no open issue |
+| `tests/siteAuditFixture.ts` | COMPLETE | 1 | 186 | 0 | - | Controlled 100-page loopback site and audit run for the read scheduler tests and bench:reads (#347). | no open issue |
 | `tests/unit` | COMPLETE | 106 | 16765 | 106 | 1746 | Vitest unit suites; includes Chromium preflight regression coverage (#317). Test-case count awaits refreshed Vitest JSON. | no open issue |
 | `tests/workflowFixtures.ts` | COMPLETE | 1 | 31 | 0 | - | Synthetic workflow fixtures. | no open issue |
 <!-- component-inventory:end -->

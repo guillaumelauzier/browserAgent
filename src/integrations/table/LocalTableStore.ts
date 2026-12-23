@@ -2,7 +2,7 @@ import { STORES, requestToPromise, transactionDone } from '../../storage/indexed
 import { AgentError } from '../../shared/types/results';
 import { newId } from '../../shared/util/id';
 import { parseCsv } from './csv';
-import { MAX_TABLE_COLS, MAX_TABLE_ROWS, pad, type CellWrite, type LocalTableRecord, type TableSource, type TableSourceRef } from './types';
+import { MAX_TABLE_COLS, MAX_TABLE_ROWS, pad, type CellWrite, type LocalTableRecord, type RowRead, type TableSource, type TableSourceRef } from './types';
 
 export interface LocalTableRepository {
   get(id: string): Promise<LocalTableRecord | undefined>;
@@ -94,6 +94,11 @@ export class LocalTable implements TableSource {
 
   async readRow(row: number, lastCol: number) {
     return pad((await this.load()).rows[row - 1], lastCol);
+  }
+
+  async readRows(rows: readonly RowRead[]) {
+    const t = await this.load();
+    return rows.map((r) => pad(t.rows[r.row - 1], r.lastCol));
   }
 
   async write(cells: CellWrite[]) {

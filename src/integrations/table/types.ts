@@ -13,12 +13,20 @@ export interface CellWrite {
   value: string;
 }
 
+/** One row to read, padded with '' to `lastCol` cells. */
+export interface RowRead {
+  row: number;
+  lastCol: number;
+}
+
 export interface TableSource {
   readonly ref: TableSourceRef;
   /** The used range from row 1, at most `maxRows` rows. Ragged rows are allowed. */
   readAll(maxRows: number): Promise<string[][]>;
   /** One row, padded with '' to `lastCol` cells. */
   readRow(row: number, lastCol: number): Promise<string[]>;
+  /** Several rows in as few requests as possible, in the order asked. Optional: `readRow` gives the same rows one by one. */
+  readRows?(rows: readonly RowRead[]): Promise<string[][]>;
   /** Writes literal values (never interpreted as formulas). */
   write(cells: CellWrite[]): Promise<void>;
 }

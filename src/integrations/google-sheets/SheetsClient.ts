@@ -3,8 +3,8 @@ import { isRedirect } from '../../security/credentials';
 import { createLogger } from '../../shared/logging/logger';
 import { SCOPES } from './GoogleAuth';
 import { diagnoseSheetsError, type SheetsDiagnosticKind } from './oauthVerification';
-import { columnLetter, quoteSheet, rowRange } from '../table/a1';
-import { MAX_TABLE_COLS, pad, type CellWrite, type TableSource, type TableSourceRef } from '../table/types';
+import { columnLetter, quoteSheet, rowRange, rowSpans } from '../table/a1';
+import { MAX_TABLE_COLS, pad, type CellWrite, type RowRead, type TableSource, type TableSourceRef } from '../table/types';
 import { InFlightReads } from './inFlightReads';
 import { integrationStatusClass, recordIntegrationCall, startIntegrationCall, statusFromError, type IntegrationCallSink, type IntegrationCallTracker } from '../integrationCallMetrics';
 import type { IntegrationApi, IntegrationCallRecord, IntegrationLane, IntegrationOp } from '../../agent/types';
@@ -73,6 +73,8 @@ export const GOOGLE_ENDPOINTS = { sheets: 'https://sheets.googleapis.com/v4', dr
 const RETRY = new Set([429, 500, 502, 503, 504]);
 /** A Retry-After longer than this is reported to the owner instead of waited out. */
 const MAX_RETRY_WAIT_MS = 30_000;
+/** Ranges in one `values:batchGet`. */
+const MAX_RANGES = 100;
 
 export interface SheetsClientOptions {
   timeoutMs?: number;
@@ -329,7 +331,7 @@ export class SheetsClient {
    */
   async batchGetValues(spreadsheetId: string, ranges: readonly string[]): Promise<string[][][]> {
     if (ranges.length === 0) return [];
-    if (ranges.length > 100) throw new AgentError('INVALID_ACTION', 'At most 100 ranges can be read at a time.');
+    if (ranges.length > MAX_RANGES) throw new AgentError('INVALID_ACTION', 'At most 100 ranges can be read at a time.');
     const p = new URLSearchParams({ majorDimension: 'ROWS', valueRenderOption: 'FORMATTED_VALUE', fields: 'valueRanges(values)' });
     for (const r of ranges) p.append('ranges', r);
     const r = await this.request<{ valueRanges?: { values?: unknown[][] }[] }>(`${this.endpoints.sheets}/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchGet?${p.toString()}`, {}, undefined, 'values');
@@ -533,6 +535,18 @@ export class GoogleSheetTable implements TableSource {
   async readRow(row: number, lastCol: number): Promise<string[]> {
     const v = await this.withTitle((t) => this.client.getValues(this.ref.spreadsheetId, rowRange(t, row, lastCol)));
     return pad(v[0], lastCol);
+  }
+
+  async readRows(rows: readonly RowRead[]): Promise<string[][]> {
+    const spans = rowSpans(rows);
+    const out: string[][] = [];
+    for (let i = 0; i < spans.length; i += MAX_RANGES) {
+      const part = spans.slice(i, i + MAX_RANGES);
+      const got = await this.withTitle((t) => this.client.batchGetValues(this.ref.spreadsheetId, part.map((s) => `${quoteSheet(t)}!A${s.from}:${columnLetter(s.lastCol)}${s.to}`)));
+      // Google leaves out empty rows at the end of a range: they are read as empty.
+      part.forEach((s, k) => out.push(...Array.from({ length: s.to - s.from + 1 }, (_, n) => pad(got[k]?.[n], s.lastCol))));
+    }
+    return out;
   }
 
   async write(cells: CellWrite[]): Promise<void> {

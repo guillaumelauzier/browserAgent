@@ -32,6 +32,7 @@ Boundaries follow the existing `src/` directories ([architecture](ARCHITECTURE.m
 | Tables and jobs | `src/integrations/`, `src/jobs/` | Sheets/Drive/CSV, table job runner | Routine |
 | Workflows | `src/workflows/` | Definitions, runs, checkpoints | Routine |
 | Item runs | `src/recovery/` | Per-item recovery adapter ([item runs](ITEM-RUNS.md)) | Routine |
+| Read scheduling | `src/scheduling/` | Bounded page reads, tab leases, batched table rows ([read scheduling](READ-SCHEDULING.md)) | Routine |
 | Vision | `src/vision/` | Screenshot, marks, OCR contracts | Routine |
 | UI | `src/ui/` | React side panel | Routine |
 | Docs and templates | `docs/`, root `*.md`, `.github/` | Documentation, templates, CI | CI workflow changes: owner review |

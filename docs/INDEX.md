@@ -63,6 +63,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Performance research (#174)](PERFORMANCE-RESEARCH.md) | Developers, owner | Research note: Ollama, llama.cpp, MLX, Drive changes feed and Sheets API facts from official docs (retrieved 2026-12-19), with implications and live open questions; nothing measured, not live-certified | Repository owner |
 | [M3 Pro live performance runbook (#174 PERF-21)](PERF-M3-RUNBOOK.md) | Owner | NOT EXECUTED: owner-run procedure for Ollama on the M3 Pro (server checks, `bench:inference` live mode, profiles, synthetic-page tasks) and the Google live checks of #5 on test data; result template; nothing live-certified until the owner fills it in | Repository owner |
 | [Performance before-and-after report (#174)](PERFORMANCE-REPORT.md) | Owner, developers, reviewers | Historical (2026-12-19): `bench:inference` on `24232be` vs `6f04c30`, per-item attribution, targets met and missed, security evidence; synthetic, Linux container, modelled latency; not live | Repository owner |
+| [Read scheduling (#347)](READ-SCHEDULING.md) | Developers | Library, synthetic tests; only the batched table read is in use | Repository owner |
 
 ## Research
 

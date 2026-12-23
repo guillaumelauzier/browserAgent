@@ -563,9 +563,8 @@ export class TableJobRunner {
       const row = job.queue[job.cursor]!;
       let values: string[];
       try {
-        // Inputs are read by column index, so the mapping is confirmed before reading as well as before writing.
-        await this.checkColumns(job, source);
-        values = await source.readRow(row, job.lastCol);
+        // Inputs are read by column index, so the mapping is confirmed with the row as well as before writing.
+        values = await this.checkedRow(job, source, row);
       } catch (e) {
         this.pauseWithError(job, e);
         return;
@@ -789,8 +788,7 @@ export class TableJobRunner {
   private async finishRow(job: JobRecord, row: number, values: Record<string, unknown>, manual: boolean): Promise<void> {
     try {
       const source = await this.d.openSource(job.config.source);
-      await this.checkColumns(job, source);
-      const before = await source.readRow(row, job.lastCol);
+      const before = await this.checkedRow(job, source, row);
       const plan = planOutputs(job.config.columns, values, before, job.config.overwrite);
       const writes = plan.writes.map((w) => ({ row, col: w.col, value: w.value }));
       if (writes.length) {
@@ -856,7 +854,26 @@ export class TableJobRunner {
    * moved, was renamed or disappeared. Returns the current header row.
    */
   private async checkColumns(job: JobRecord, source: TableSource, allowBlankStatus = false): Promise<string[]> {
-    const current = await source.readRow(job.config.headerRow, MAX_TABLE_COLS);
+    return this.checkHeader(job, await source.readRow(job.config.headerRow, MAX_TABLE_COLS), allowBlankStatus);
+  }
+
+  /** One row, after the columns are checked: in one request with the header row where the source can do that. */
+  private async checkedRow(job: JobRecord, source: TableSource, row: number): Promise<string[]> {
+    try {
+      const both = await source.readRows?.([{ row: job.config.headerRow, lastCol: MAX_TABLE_COLS }, { row, lastCol: job.lastCol }]);
+      if (both) {
+        this.checkHeader(job, both[0]!);
+        return both[1]!;
+      }
+    } catch (e) {
+      // A row outside the sheet makes the whole request fail (400): read them one by one, so the columns are still checked first.
+      if (!(e instanceof AgentError) || e.details?.status !== 400) throw e;
+    }
+    await this.checkColumns(job, source);
+    return source.readRow(row, job.lastCol);
+  }
+
+  private checkHeader(job: JobRecord, current: string[], allowBlankStatus = false): string[] {
     const drift = detectColumnDrift(job.headers, jobBindings(job), current, { lastCol: job.lastCol, allowBlankStatus, now: this.now() });
     if (!drift) {
       delete job.columnDrift;
