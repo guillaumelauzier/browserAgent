@@ -39,6 +39,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Architecture](ARCHITECTURE.md) | Developers | Implemented (source of truth for module boundaries) | Repository owner |
 | [Architecture decisions](ARCHITECTURE-DECISIONS.md) | Developers | Accepted ADRs and Proposed entries | Repository owner |
 | [AI architecture](AI-ARCHITECTURE.md) | Developers | Implemented; routing/learning Proposed | Repository owner |
+| [Business records](BUSINESS-RECORDS.md) | Developers, reviewers | Implemented as pure types and functions (#343, synthetic fixtures); not used by the extension yet | Repository owner |
 | [Data architecture](DATA-ARCHITECTURE.md) | Developers | Implemented (IndexedDB v1–v4) | Repository owner |
 | [Vision (M4)](VISION.md), [vision contracts](VISION-CONTRACTS.md), [OCR calibration](OCR-CALIBRATION.md) | Developers | Implemented (#3 closed): screenshots, point clicks, frames, visual checks, bundled local OCR; OCR calibrated on a synthetic corpus (#136); not live-certified | Repository owner |
 | [Workflows (M5)](WORKFLOWS.md) | Developers | Implemented (#4 closed): engine, budgets, profiles, Workflows page, authoring and form editor | Repository owner |
@@ -53,6 +54,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Development](DEVELOPMENT.md) | Developers | Implemented | Repository owner |
 | [Updating a local install](UPDATING.md) | Owner | Procedure; Chromium e2e and Linux transcript verified, macOS Chrome UI steps owner-run | Repository owner |
 | [Testing](TESTING.md) | Developers, reviewers | Policy; synthetic performance suite implemented | Repository owner |
+| [QA runtime checks (#352)](QA-RUNTIME-CHECKS.md) | Developers, reviewers | Implemented as modules: page observer, lab values, budgets, observations for the findings model (synthetic pages in Chromium, `npm run bench:qa-runtime`); no UI or journey uses it yet; not live-certified | Repository owner |
 | [QA findings (#354)](QA-FINDINGS.md) | Developers, reviewers | Implemented as pure modules: redaction, fingerprints, states, priority, export check (synthetic fixtures, `npm run bench:qa-findings`); no checker or UI uses it yet; not live-certified | Repository owner |
 | [Content review (#353)](QA-CONTENT-REVIEW.md) | Developers, reviewers | Implemented as pure modules and an unmounted panel: content map, rules for one audience, comparison, reviewer decisions, scoring rubric (synthetic pages; most unseen wording is missed; human scoring round open); not live-certified | Repository owner |
 | [QA reports (#355)](QA-REPORTS.md) | Owner, developers | Implemented: Markdown, HTML, CSV and JSON reports, filters, owner notes, local storage (synthetic fixtures, `npm run bench:qa-reports`); no test runner feeds it yet; no Drive publication; not live-certified | Repository owner |

@@ -23,12 +23,15 @@ Settings and provider configuration use Chrome local storage; Google tokens are 
 
 Preserve existing records and identifiers, test upgrade from every supported version, handle blocked connections, validate cascade deletion and interruption recovery. Project memory (#10) uses a separate database, `browser-intelligence-agent-memory` v1 (`records` store, `projectId` index), with record-level schema versions, provenance, retention and deletion; see [memory](MEMORY.md). Multi-agent delegation records (#11, not yet wired into the runtime) use another separate database, `browser-intelligence-agent-delegation` v1 (`entries` store, `logId` index, record `schemaVersion`), append-only with write-once outcomes; see [multi-agent orchestration](MULTI-AGENT-ORCHESTRATION.md#durable-delegation-records-and-restart-reconciliation-gate-2). QA runs and the owner's notes on findings (#355) use `browser-intelligence-agent-qa` v1 (`runs` with a `fingerprints` index, `records`, `annotations`); see [QA reports](QA-REPORTS.md#storage). Links between findings and GitHub issues, and posts whose outcome is open (#356), use `browser-intelligence-agent-qa-issues` v1 (`issues`, by fingerprint); see [GitHub issues](QA-GITHUB-ISSUES.md#storage). Memory export is a user-initiated local JSON download (Settings → Memory). See [security](SECURITY.md) and [testing](TESTING.md).
 
+The connections import (#358) also uses its own database, `browser-intelligence-agent-connections` v1 (`imports`, `rows`, `jobs`, `written`; [store](../src/crm/connections/importStore.ts)): approved rows until their outcome is known, the sync job being worked on, and which columns were filled under a keyed hash. CRM deletion, retention and wipe reach it; see [CRM](CRM.md#connections-export-import).
+
 ## Additive record fields (no migration)
 
 Optional fields added to stored records without a schema version change. Older records simply lack them; code treats a missing field as its default.
 
 | Record | Field | Meaning | Issue |
 |---|---|---|---|
+| `CrmState` (`crm` key) | `suppressed?` | Keyed hashes of contacts the owner skipped or deleted, so an import does not bring them back. | #358 |
 | `JobRecord` | `columnDrift?` | Header-row mismatch detected before a write; the job stays paused until a remap or matching headers clear it. | #14 |
 | `JobRecord` | `setupPending?` | Start-of-run writes (status header, duplicate marks) were blocked; Resume performs them first. | #14 |
 | `JobRecord.current` | `manualValues?` | Typed manual values held back by column drift; written on Resume under the confirmed mapping. | #14 |
