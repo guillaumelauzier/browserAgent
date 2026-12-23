@@ -95,6 +95,8 @@ import { IndexedDbWorkflowDefinitionRepository } from '../../src/workflows/Workf
 import { IndexedDbWorkflowRunRepository } from '../../src/workflows/WorkflowRunRepository';
 import { WorkflowRunner } from '../../src/workflows/WorkflowRunner';
 import { CrmService } from '../../src/crm/service';
+import { ConnectionsImport } from '../../src/crm/connections/importer';
+import { ConnectionsStore } from '../../src/crm/connections/importStore';
 import { CrmStore } from '../../src/crm/store';
 import { sheetsClientTransport, sheetsClientWorkbook } from '../../src/crm/transport';
 import { newId } from '../../src/shared/util/id';
@@ -231,6 +233,8 @@ const orchestrator = new ExecutionOrchestrator({
   // PERF-13 (#174): one rule-parsed action with an unambiguous named target (or a quoted-text search) runs with no model call,
   // through the same dispatch checks and approvals; anything ambiguous falls back to the model.
   nativeRoutes: true,
+  // #346: the engine's page reads share one checked observation, and its waits end when the page changes.
+  pageObservation: true,
   // Scoped tab inventory: a project's tabs come from the local session-tab associations (#66); nothing leaves the device.
   projectTabs: async (name) => projectTabsFrom(await sessionTabs.projects(), await sessionTabs.status(), name),
   tabGroupTitles: async (ids) => {
@@ -283,6 +287,7 @@ const workflowRunner = new WorkflowRunner({
   runs: new IndexedDbWorkflowRunRepository(getDb),
   // Same controller, policy, approvals, verification and audit as every other action.
   executeAction: (action, opts) => controller.executeAction(action, { initiator: 'workflow', ...opts }),
+  pageObservation: true,
   tasks: orchestrator,
   getSettings: () => settings.get(),
   getTab: (tabId) => tabs.get(tabId).catch(() => undefined),
@@ -358,7 +363,9 @@ const crmStore = new CrmStore(chromeLocalArea());
 // Account isolation (#5 item 9): once the CRM is bound, every CRM request (retries included) is sent only with a token of the bound account.
 // CRM work yields to verification in the shared Google request scheduler (#174 Google perf PR-2).
 const crmSheets = new SheetsClient(accountBoundTokens(google, async () => (await crmStore.load()).config.accountId), undefined, crmEndpoints, { retries: 2, writeRetries: 0, lane: 'crm' });
-const crm = new CrmService({ store: crmStore, transport: (ref) => sheetsClientTransport(crmSheets, ref), workbook: (id) => sheetsClientWorkbook(crmSheets, id), newId: () => newId('crm-'), audit: (e) => audit.append(e), sheetsEndpoint: crmEndpoints.sheets, ...(E2E && { extraApiHosts: ['127.0.0.1'] }), account: async (signIn) => (signIn ? google.currentAccountId() : (await google.account())?.accountId) });
+const crmImports = new ConnectionsStore();
+const crm = new CrmService({ store: crmStore, imports: crmImports, transport: (ref) => sheetsClientTransport(crmSheets, ref), workbook: (id) => sheetsClientWorkbook(crmSheets, id), newId: () => newId('crm-'), audit: (e) => audit.append(e), sheetsEndpoint: crmEndpoints.sheets, ...(E2E && { extraApiHosts: ['127.0.0.1'] }), account: async (signIn) => (signIn ? google.currentAccountId() : (await google.account())?.accountId) });
+const crmConnections = new ConnectionsImport({ service: crm, store: crmImports, newId: () => newId('crm-import-') });
 
 // Research reports to Google Drive (6.8): drive.file scope, confirmed and audited.
 const reportPublisher = new ReportPublisher({
@@ -855,7 +862,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (!isExtensionPageSender(sender, chrome.runtime.id, chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: `${E2E_ORIGIN}/mock-google/oauth2/tokeninfo` }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, profiles: verificationProfiles, recoveryAccount: async () => { await google.getToken([SCOPES.driveFile], false); return google.currentAccountId([SCOPES.driveFile]); }, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets: crmSheets, readProfile: url => readSelectedProfile(tabs, url, async u => checkDomain(u, (await settings.get()).domainPolicy).allowed) }, memory: { store: memoryStore }, diagnostics, verification: humanVerification, build: BUILD_INFO }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: `${E2E_ORIGIN}/mock-google/oauth2/tokeninfo` }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, profiles: verificationProfiles, recoveryAccount: async () => { await google.getToken([SCOPES.driveFile], false); return google.currentAccountId([SCOPES.driveFile]); }, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, connections: crmConnections, sheets: crmSheets, readProfile: url => readSelectedProfile(tabs, url, async u => checkDomain(u, (await settings.get()).domainPolicy).allowed) }, memory: { store: memoryStore }, diagnostics, verification: humanVerification, build: BUILD_INFO }).then(sendResponse);
   return true;
 });
 

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Synthetic gallery (#352)</title>
+<!-- One page for every case. Without ?fault= it has no defect; each fault changes one thing. Fictional content. -->
+<style>
+  @font-face { font-family: 'QA Box'; src: url('/assets/box.ttf'); }
+  body { font: 16px sans-serif; margin: 16px; }
+  h1 { font-family: 'QA Box', sans-serif; }
+  canvas, video, img { width: 160px; height: 90px; }
+  @keyframes turn { to { transform: rotate(1turn); } }
+  #badge { width: 24px; height: 24px; background: teal; animation: turn 1s linear infinite; }
+  @media (prefers-reduced-motion: reduce) { #badge:not(.stubborn) { animation: none; } }
+</style>
+<h1>Sample gallery</h1>
+<div id="badge"></div>
+<canvas id="chart" width="160" height="90"></canvas>
+<canvas id="scene" width="160" height="90"></canvas>
+<img id="photo" alt="A box">
+<img alt="A drawing without a size of its own" src="/assets/plain.svg">
+<video id="clip" muted loop></video>
+<button id="more">Show more</button>
+<p id="log"></p>
+<div style="height: 6000px"></div>
+<img alt="Far below" loading="lazy" src="/assets/photo.svg?far">
+<script>
+  const $ = (id) => document.getElementById(id);
+  const fault = new URLSearchParams(location.search).get('fault') ?? '';
+
+  // 2D canvas. `canvas-blank`: it mounts and draws nothing. `canvas-failed`: the site also says so.
+  const ctx = $('chart').getContext('2d');
+  if (fault === 'canvas-failed') $('chart').dataset.state = 'failed';
+  else if (fault === 'canvas-tainted') {
+    const other = new Image();
+    other.onload = () => ctx.drawImage(other, 0, 0, 160, 90);
+    other.src = `http://localhost:${location.port}/assets/photo.svg`;
+  } else if (fault !== 'canvas-blank') {
+    ctx.fillStyle = 'navy';
+    [20, 60, 40, 80].forEach((h, i) => ctx.fillRect(10 + i * 36, 90 - h, 24, h));
+  }
+
+  // WebGL canvas, drawn on every frame.
+  const gl = $('scene').getContext('webgl');
+  let alive = true;
+  $('scene').addEventListener('webglcontextlost', (e) => { alive = false; if (fault === 'context-recovers') e.preventDefault(); });
+  $('scene').addEventListener('webglcontextrestored', () => { alive = true; });
+  const draw = () => {
+    if (alive) {
+      gl.disable(gl.SCISSOR_TEST);
+      gl.clearColor(0.9, 0.9, 0.9, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(20, 20, 60, 40);
+      gl.clearColor(0.8, 0.2, 0.1, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    }
+    requestAnimationFrame(draw);
+  };
+  draw();
+  if (fault.startsWith('context-')) {
+    const ext = gl.getExtension('WEBGL_lose_context');
+    setTimeout(() => {
+      ext.loseContext();
+      if (fault === 'context-recovers') setTimeout(() => ext.restoreContext(), 300);
+    }, 700);
+  }
+
+  $('photo').src = fault === 'image' ? '/assets/missing/private-name.png?token=synthetic-secret' : '/assets/photo.svg';
+  if (fault === 'font') document.styleSheets[0].cssRules[0].style.setProperty('src', "url('/assets/missing.ttf')");
+
+  const clip = $('clip');
+  if (fault !== 'captions') clip.innerHTML = `<track kind="captions" srclang="en" src="/assets/${fault === 'captions-file' ? 'missing' : 'clip'}.vtt" default>`;
+  clip.src = fault === 'stall' ? '/assets/stall.webm' : fault === 'video-error' ? '/assets/missing.webm' : '/assets/clip.webm';
+  clip.play().catch(() => {});
+
+  if (fault === 'motion') $('badge').classList.add('stubborn');
+  if (fault === 'script-file') document.head.append(Object.assign(document.createElement('script'), { src: '/assets/missing.js' }));
+  if (fault === 'errors') {
+    setTimeout(() => { throw new TypeError('Cannot read the order of avery@example.com'); }, 900);
+    setTimeout(() => { Promise.reject(new RangeError('Page 12 is out of range')); }, 900);
+  }
+
+  const busy = (ms) => { const end = performance.now() + ms; while (performance.now() < end); };
+  if (fault === 'busy') setTimeout(() => busy(250), 600);
+  if (fault === 'shift') setTimeout(() => $('chart').before(Object.assign(document.createElement('div'), { style: 'height: 300px' })), 600);
+  $('more').onclick = () => { if (fault === 'slow-click') busy(200); $('log').textContent = 'More'; };
+</script>
+</html>
