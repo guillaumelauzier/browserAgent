@@ -32,3 +32,4 @@ qa-report-*.html
 # folder outside the repository (see docs/REAL-SERVICE-CERTIFICATION.md).
 live-evidence/
 ocr-calibration-report.json
+business-website-report.json

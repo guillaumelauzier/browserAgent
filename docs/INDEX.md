@@ -12,6 +12,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Research loop security and privacy](RESEARCH-LOOP-SECURITY.md) | Developers, reviewers | Implemented (fixtures); known gaps listed | Repository owner |
 | [CRM enrichment and ICP segmentation](CRM.md) | Owner, developers, reviewers | Implemented (fake/mock Sheets fixtures); LinkedIn manual-only; not live-certified | Repository owner |
 | [CRM setup guide](CRM-SETUP.md) | Owner | Procedure: Google OAuth client, wizard, worksheet and mapping, ICP segments, manual review, preview/approve/sync, statuses and fixes; labels checked against code, not live-run | Repository owner |
+| [Business facts from company websites](BUSINESS-WEBSITE-FACTS.md) | Developers, reviewers | Implemented (synthetic fixtures); not connected to the browser yet; not live-certified | Repository owner |
 
 ## Governance and contribution
 
@@ -55,7 +56,9 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [QA findings (#354)](QA-FINDINGS.md) | Developers, reviewers | Implemented as pure modules: redaction, fingerprints, states, priority, export check (synthetic fixtures, `npm run bench:qa-findings`); no checker or UI uses it yet; not live-certified | Repository owner |
 | [QA reports (#355)](QA-REPORTS.md) | Owner, developers | Implemented: Markdown, HTML, CSV and JSON reports, filters, owner notes, local storage (synthetic fixtures, `npm run bench:qa-reports`); no test runner feeds it yet; no Drive publication; not live-certified | Repository owner |
 | [GitHub issues for QA findings (#356)](QA-GITHUB-ISSUES.md) | Owner, developers | Implemented: search for duplicates, preview, approval, post, reconciliation (mock GitHub API only, `npm run bench:qa-issues`); no real post made; not live-certified | Repository owner |
+| [Content review (#353)](QA-CONTENT-REVIEW.md) | Developers, reviewers | Implemented as pure modules and an unmounted panel: content map, rules for one audience, comparison, reviewer decisions, scoring rubric (synthetic pages; most unseen wording is missed; human scoring round open); not live-certified | Repository owner |
 | [Benchmark scenario catalog](BENCHMARKS.md) | Developers, reviewers | Implemented catalog (executed vs proposed scenarios); no live scenarios executed | Repository owner |
+| [Frontend benchmark sites and answer key (#340)](QA-BENCHMARK-SITES.md) | Developers, reviewers | Implemented: five synthetic sites with controls, nine planted problem types, checked in Chromium; no checker scored yet | Repository owner |
 | [Questions and checks about the page without the model (#238)](DOM-QUERIES.md) | Owner, developers | Implemented: supported phrasings, fallbacks, safety, synthetic benchmark (`npm run bench:domquery`); not live-certified | Repository owner |
 | [Listing open tabs with a filter, without the model](TAB-INVENTORY.md) | Owner, developers | Implemented: origin, port, project and window filters over the task's own tabs, Chrome tab/window/group IDs; not live-certified | Repository owner |
 | [Routine page actions without the model (#174, #238, #239)](ROUTINE-ACTIONS.md) | Owner, developers | Implemented: replace, clear, append, positions, dropdowns, combined routines; before/after benchmark against the owner's baseline (`npm run bench:routine`); not live-certified | Repository owner |
@@ -109,6 +112,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Gemini live certification checklist](GEMINI-LIVE-CERTIFICATION.md) | Owner, reviewers | NOT CERTIFIED: FIXTURE-CERTIFIED; live NOT EXECUTED (owner-supervised checklist) | Repository owner |
 | [Live evidence template (Google OAuth, CRM Sheets test)](templates/live-evidence-template.md) | Owner | Fill-in template; no evidence recorded | Repository owner |
 | [Live Google Sheets test runbook (CRM, #76)](LIVE-SHEETS-TEST.md), [synthetic test sheet](templates/crm-live-test-sheet.tsv) | Owner | NOT EXECUTED: owner-authorized, owner-run on a dedicated synthetic spreadsheet; rehearsed against the fake worksheet only | Repository owner |
+| [RUN-02 workflow verification and owner pilot](RUN-02-PILOT.md) | Owner, developers | CRM restart checks implemented (fake sheet); marketing, application and business checks blocked on their tickets; live NOT EXECUTED | Repository owner |
 | [Release certification](RELEASE-CERTIFICATION.md) | Owner, reviewers | NOT CERTIFIED | Repository owner |
 | [Independent QA release-blocker register](QA-RELEASE-BLOCKERS.md) | Owner, reviewers | NOT CERTIFIED: fixture and E2E verification at main `e665826`; open blockers QA-RB-01 to 03 | Repository owner |
 | [Production certification report](PRODUCTION-CERTIFICATION.md) | Owner, reviewers | Historical (2026-12-19, main `f58c35d`): gate results, capability matrix, open live gates, owner-only settings; NOT CERTIFIED FOR PRODUCTION RELEASE | Repository owner |

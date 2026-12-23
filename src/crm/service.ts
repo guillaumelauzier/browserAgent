@@ -4,7 +4,7 @@
  * routes; the side panel only renders what this returns.
  */
 import { planProjects, type ProjectAccess } from './distribution';
-import { collectSelected, type ProfileReader, type Selection } from './selectedReview';
+import { collectSelected, ReadProgress, type ProfileReader, type Selection } from './selectedReview';
 import { accountBindingStatus, type AccountBindingStatus } from '../integrations/google-sheets/googleAccount';
 import { toCsv } from '../integrations/table/csv';
 import type { AuditEntry } from '../shared/types/messages';
@@ -137,6 +137,8 @@ export function migrateContactIds(s: CrmState, remap: ReadonlyMap<string, string
 
 export class CrmService {
   private readonly now: () => number;
+  /** Cards read before a selected review stopped (memory only). */
+  private readonly progress = new ReadProgress();
   /** Set when the configured endpoint fails the CRM network guard: every network call is refused. */
   private readonly endpointBlocked?: AgentError;
 
@@ -222,6 +224,7 @@ export class CrmService {
    */
   async bindAccount(): Promise<CrmView> {
     this.assertNoActiveRun('change the Google account');
+    this.progress.clear();
     const s = await this.d.store.load();
     const { status, current } = await this.binding(s.config, true);
     if (!current) throw new AgentError('INVALID_STATE', 'The connected Google account is not known. Connect Google and allow the e-mail address on the consent screen, then try again.', false, { kind: 'account_unknown' });
@@ -295,6 +298,7 @@ export class CrmService {
       if (problems.length) throw new AgentError('INVALID_ACTION', problems.map((p) => `${p.segmentId}: ${p.message}`).join(' '), false);
     }
     if (patch.sheet || patch.schema || patch.taxonomy) this.assertNoActiveRun('switch worksheets');
+    if (patch.sheet || patch.schema) this.progress.clear();
     let bindTo: string | undefined;
     if (patch.sheet) {
       const { status, current } = await this.binding((await this.d.store.load()).config, true);
@@ -393,6 +397,7 @@ export class CrmService {
   async deleteContact(contactId: string): Promise<CrmView> {
     // A running engine saves its own copy of the job and would restore the values.
     this.assertNoActiveRun('delete the contact');
+    this.progress.clear();
     await this.d.store.update((s) => {
       s.queue = s.queue.filter((q) => q.id !== contactId);
       s.captures = s.captures.filter((c) => c.contactId !== contactId);
@@ -405,6 +410,7 @@ export class CrmService {
 
   async purgeExpired(): Promise<{ purged: number; view: CrmView }> {
     this.assertNoActiveRun('purge');
+    this.progress.clear();
     const s = await this.d.store.load();
     const purged = applyRetention(s, this.now());
     await this.d.store.save(s);
@@ -415,6 +421,7 @@ export class CrmService {
   async wipe(): Promise<CrmView> {
     // A running engine would save its job (with cell values) back into the wiped state and keep writing.
     this.assertNoActiveRun('delete all CRM data');
+    this.progress.clear();
     await this.d.store.wipe();
     return this.view();
   }
@@ -475,11 +482,12 @@ export class CrmService {
     activeRuns.add(id);
     try {
       const { s, t } = await this.transport();
-      const { proposals, reports, candidates } = await collectSelected(s, t, selection, read, start);
+      const { proposals, reports, candidates } = await collectSelected(s, t, selection, read, start, this.progress);
       await this.assertAccountAllowed();
       const distribution = selection.projectTitles === undefined ? undefined
         : await planProjects(this.projectAccess(s), t.sheetId, selection.projectTitles, candidates);
       const job = await this.engine(s, t).preview(s.config.schema, proposals, distribution);
+      this.progress.clear();
       return { job, reports, elapsedMs: this.now() - start };
     } finally {
       activeRuns.delete(id);
@@ -510,6 +518,7 @@ export class CrmService {
     if (!this.d.workbook) throw new AgentError('INVALID_STATE', 'Creating worksheets is not available.', false);
     this.guardNetwork();
     this.assertNoActiveRun('create a worksheet');
+    this.progress.clear();
     const s = await this.state();
     const acct = await this.binding(s.config, true);
     if (HELD.has(acct.status)) throw accountHoldError(acct.status);
