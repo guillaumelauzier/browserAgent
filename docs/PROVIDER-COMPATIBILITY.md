@@ -144,6 +144,50 @@ Status: **fixture-certified, live NOT executed.** Selectors are synthetic, appro
   - the model pill's inner structure;
   - how the selected tool is marked.
 
+## Job sources
+
+Status: **registry only (#341). No adapter exists, no job site is contacted, and no automated job action is enabled.** The data is in [`src/integrations/jobs/registry.ts`](../src/integrations/jobs/registry.ts); [`decide.ts`](../src/integrations/jobs/decide.ts) answers whether an action may run.
+
+**Evidence.** On 2026-12-23 a search located the addresses below, but the pages could not be opened from the development environment. **None has been read.** For all 20 pairs these are therefore *unresolved*: permitted discovery, import, form-draft and submission modes, authentication, limits and handoff to an employer's own application system. The review date is empty and the reviewer is *pending owner review*. Site addresses and locales come from the same search or general knowledge; the owner confirms them in the review.
+
+| Market | Source | Registered sites (locales) | Official pages located, not read | Discover, import, draft, submit |
+|---|---|---|---|---|
+| Europe | Indeed | `de.indeed.com` (de-DE)<br>`fr.indeed.com` (fr-FR)<br>`ie.indeed.com` (en-IE) | [terms](https://www.indeed.com/legal) · [developer](https://docs.indeed.com/legal-terms/developer-agreement) · [developer](https://docs.indeed.com/legal-terms/indeed-apply) | manual-only |
+| Europe | LinkedIn Jobs | `www.linkedin.com` (en, de-DE, fr-FR) | [terms](https://www.linkedin.com/legal/user-agreement) | blocked |
+| Europe | StepStone | `www.stepstone.de` (de-DE) | [terms](https://www.stepstone.de/Ueber-StepStone/legal-notes/general-terms-use/) | manual-only |
+| Europe | EURES | `europa.eu/eures/` (en) | [terms](https://eures.ec.europa.eu/data-protection-statements/data-protection-statement-and-specific-terms-and-conditions-use-eures-portal-services_en) | manual-only |
+| Europe | Welcome to the Jungle | `www.welcometothejungle.com` (en, fr-FR) | [terms](https://www.welcometothejungle.com/en/pages/terms) · [developer](https://developers.welcomekit.co/) | manual-only |
+| Canada | Indeed | `ca.indeed.com` (en-CA)<br>`emplois.ca.indeed.com` (fr-CA) | [terms](https://www.indeed.com/legal) · [developer](https://docs.indeed.com/legal-terms/developer-agreement) · [developer](https://docs.indeed.com/legal-terms/indeed-apply) | manual-only |
+| Canada | LinkedIn Jobs | `www.linkedin.com` (en-CA, fr-CA) | [terms](https://www.linkedin.com/legal/user-agreement) | blocked |
+| Canada | Job Bank | `www.jobbank.gc.ca` (en-CA)<br>`www.guichetemplois.gc.ca` (fr-CA) | [terms](https://www.jobbank.gc.ca/reg/indregistertermsofuse) · [terms](https://www.guichetemplois.gc.ca/conditionsutilisationchercheur) | manual-only |
+| Canada | Jobillico | `www.jobillico.com` (en-CA, fr-CA) | [terms](https://www.jobillico.com/terms-condition) | manual-only |
+| Canada | Eluta | `www.eluta.ca` (en-CA) | none found | manual-only |
+| Switzerland | jobs.ch | `www.jobs.ch` (de-CH, fr-CH, en-CH) | [terms](https://www.jobs.ch/en/terms/) | manual-only |
+| Switzerland | jobup.ch | `www.jobup.ch` (fr-CH, en-CH) | [terms](https://jobup.ch/en/terms/) | manual-only |
+| Switzerland | JobScout24 | `www.jobscout24.ch` (de-CH, fr-CH, en-CH) | [terms](https://www.jobscout24.ch/en/legal-notes/) | manual-only |
+| Switzerland | Job-Room | `www.job-room.ch` (de-CH, fr-CH, it-CH, en-CH) | [terms](https://www.arbeit.swiss/en/legal-information) | manual-only |
+| Switzerland | Indeed | `ch.indeed.com` (de-CH, en-CH) | [terms](https://www.indeed.com/legal) · [developer](https://docs.indeed.com/legal-terms/developer-agreement) · [developer](https://docs.indeed.com/legal-terms/indeed-apply) | manual-only |
+| UAE | Bayt | `www.bayt.com` (en-AE, ar-AE) | [terms](https://www.bayt.com/en/pages/terms/) | manual-only |
+| UAE | Naukrigulf | `www.naukrigulf.com` (en-AE) | [terms](https://www.naukrigulf.com/ni/nilinks/nkr_links.php?open=tos) | manual-only |
+| UAE | GulfTalent | `www.gulftalent.com` (en-AE) | [terms](https://www.gulftalent.com/terms) | manual-only |
+| UAE | LinkedIn Jobs | `www.linkedin.com` (en-AE) | [terms](https://www.linkedin.com/legal/user-agreement) | blocked |
+| UAE | Indeed | `ae.indeed.com` (en-AE) | [terms](https://www.indeed.com/legal) · [developer](https://docs.indeed.com/legal-terms/developer-agreement) · [developer](https://docs.indeed.com/legal-terms/indeed-apply) | manual-only |
+
+**What always works.** For every pair the owner can paste a vacancy or choose a CSV file. Both are pure parsing ([`vacancy.ts`](../src/integrations/jobs/vacancy.ts)): no network, no storage. The text is marked untrusted, invisible characters are removed, and links are never opened. Limits: 50,000 characters per vacancy; 1,000,000 characters, 500 vacancies and 52 columns per file. Oversized or invalid input is refused, not cut. The Data tab's *Job sources* card shows the state of each action, the step to do by hand, and a check of a pasted text or file. It saves nothing.
+
+**What an automated action needs.** An entry in `JOB_SOURCE_GRANTS` (empty today) for that exact market, source, locale, origin and action. A grant for a listing feed never covers a form or a submission. `decideJobAction` refuses with a reason and the manual step when:
+
+- the pair is not registered, or the address is not exactly a registered origin (lookalikes, subdomains, other ports, `http:` and embedded credentials included);
+- the page left the source. An employer's own application site is another site, which a grant for the source does not cover;
+- the employer reached differs from the one in the vacancy or, for a form or submission, either name is missing;
+- the owner or legal review is missing, more than 180 days old, or revoked. A page read by an agent is not a review.
+
+An allowed answer is necessary, not sufficient: the domain policy, manual-only sites and approvals still apply.
+
+**LinkedIn** is refused before any grant is read. The [selected CRM exception](CRM.md#selected-profile-review-76-draft) reads one contact profile and does not extend to jobs.
+
+**To enable an action**, the owner reads the source's current terms, records the page with its reading date, completes the pair's review fields and adds a grant for that one action, in a reviewed PR.
+
 ## Certification record
 For each capability record provider, interface/version/date, commit, fixture or authorized live test, expected/observed result, limitations and evidence. Use synthetic data and dedicated test folders; no paid live research without approval. A changed interface invalidates affected certification until retested. See #5, #32–#34, #41–#42.
 
