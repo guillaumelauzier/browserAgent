@@ -5,6 +5,10 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { AgentError } from '../../src/shared/types/results';
+import type { ChatInspection } from '../../src/shared/types/messages';
+import { ExactLoop, EXACT_PAGE_SETTLE, type ExactHost } from '../../src/research/loop/exactLoop';
+import type { ChatTurn, LoopRound, LoopProject } from '../../src/research/loop/types';
+import { chatgptUrl } from '../orchestrationFixtures';
 import { LABELS, exactLoop, promptOf, waveReply } from './exactHarness';
 
 const order = (h: Awaited<ReturnType<typeof exactLoop>>) => h.rp.researchers.map((r) => r.conversationUrl!);
@@ -321,5 +325,105 @@ describe('exact loop: full wave', () => {
     await expect(h.engine.requestPublication(a.id)).rejects.toThrow(/Exact mode/);
     await h.engine.pause(h.id);
     await expect(h.engine.rolloverBegin(h.id)).rejects.toThrow(/Exact mode/);
+  });
+});
+
+describe('Exact coordinator adoption: read QA and identity', () => {
+  async function fixture() {
+    const h = await exactLoop({ waves: 1 });
+    const p = (await h.repo.getProject(h.id))!;
+    const tab = await h.world.open(h.coord);
+    const base = await h.world.inspect(tab);
+    const round: LoopRound = {
+      id: 'fixture-qa-round', projectId: p.id, seq: 1, state: 'requesting', turnIds: [],
+      warnings: [], startedAt: h.clock.t, exact: { source: 'latest' },
+    };
+    const block = vi.fn(async (_project: LoopProject, _reason: string) => undefined);
+    const wait = vi.fn(async (_ms: number) => undefined);
+    const inspect = vi.fn(async () => base);
+    const newTurn = vi.fn(async (project: LoopProject): Promise<ChatTurn> => ({
+      id: 'fixture-qa-turn', projectId: project.id, roundId: round.id, session: 'coordinator',
+      kind: 'adopt', text: '', url: h.coord, state: 'pending', attempts: 0, createdAt: h.clock.t, updatedAt: h.clock.t,
+    }));
+    // Only the public re-read operation's limited capabilities are provided;
+    // there is no insert/submit capability in this harness.
+    const host = {
+      repo: h.repo, chat: { open: async () => tab, inspect }, wait, block, newTurn, now: h.clock.now,
+    } as unknown as ExactHost;
+    return { h, p, base, round, block, wait, inspect, newTurn, loop: new ExactLoop(host) };
+  }
+
+  const counts: NonNullable<ChatInspection['readDiagnostic']> = {
+    ready: 'complete', visibility: 'visible', buildCommit: 'a'.repeat(40),
+    main: 0, roleMain: 1, articles: 3, conversationTurns: 0,
+    legacyUser: 0, legacyAssistant: 0, alternateUser: 0, alternateAssistant: 0, markdown: 1, pre: 8, frames: 0,
+  };
+
+  it('waits briefly for an unreadable turn and reports only validated local facts, without creating a turn or sending', async () => {
+    const f = await fixture();
+    f.inspect.mockResolvedValue({
+      ...f.base, assistantCount: 0, lastAssistantText: '', lastUserText: 'Synthetic private reply',
+      title: 'Synthetic private title', readDiagnostic: counts,
+    });
+    await f.loop.rereadLatest(f.p, f.round);
+    expect(f.inspect).toHaveBeenCalledTimes(EXACT_PAGE_SETTLE.attempts + 1);
+    expect(f.wait).toHaveBeenCalledTimes(EXACT_PAGE_SETTLE.attempts);
+    expect(f.newTurn).not.toHaveBeenCalled();
+    expect(f.h.typed()).toEqual([]);
+    const reason = f.block.mock.calls[0]![1];
+    expect(reason).toContain('Nothing was typed. Read QA: identity=match');
+    expect(reason).toContain('content=aaaaaaa');
+    expect(reason).toContain('pre=8; extracted-blocks=0');
+    expect(reason).not.toContain(f.h.coord);
+    expect(reason).not.toContain('Synthetic private');
+  });
+
+  it('holds immediately when the inspected conversation has drifted, even if it contains a finished eight-prompt reply', async () => {
+    const f = await fixture();
+    const wrong = chatgptUrl('fixture-qa-other');
+    f.inspect.mockResolvedValue({ ...f.base, url: wrong });
+    await f.loop.rereadLatest(f.p, f.round);
+    expect(f.inspect).toHaveBeenCalledTimes(1);
+    expect(f.wait).not.toHaveBeenCalled();
+    expect(f.newTurn).not.toHaveBeenCalled();
+    const reason = f.block.mock.calls[0]![1];
+    expect(reason).toContain('identity=mismatch');
+    expect(reason).not.toContain(wrong);
+    expect(reason).not.toContain(f.h.coord);
+    expect(f.h.typed()).toEqual([]);
+  });
+
+  it('holds immediately for a provider blocker and never copies its untrusted text into Read QA', async () => {
+    const f = await fixture();
+    f.inspect.mockResolvedValue({ ...f.base, blocker: { kind: 'login', message: 'Synthetic private account detail' } });
+    await f.loop.rereadLatest(f.p, f.round);
+    expect(f.wait).not.toHaveBeenCalled();
+    expect(f.newTurn).not.toHaveBeenCalled();
+    const reason = f.block.mock.calls[0]![1];
+    expect(reason).toContain('blocker=login');
+    expect(reason).not.toContain('Synthetic private account detail');
+  });
+
+  it('retries a known turn whose body has not hydrated, then adopts the existing reply without typing', async () => {
+    const f = await fixture();
+    f.inspect.mockResolvedValueOnce({ ...f.base, lastAssistantText: '', readDiagnostic: counts });
+    await f.loop.rereadLatest(f.p, f.round);
+    expect(f.wait).toHaveBeenCalledTimes(1);
+    expect(f.inspect).toHaveBeenCalledTimes(2);
+    expect(f.newTurn).toHaveBeenCalledTimes(1);
+    expect(f.block).not.toHaveBeenCalled();
+    const saved = await f.h.repo.getTurn(f.round.turnIds[0]!);
+    expect(saved).toMatchObject({ state: 'submitted', kind: 'adopt', text: '', baseline: { userCount: 1, assistantCount: 0 } });
+    expect(f.h.typed()).toEqual([]);
+  });
+
+  it('blocks an ambiguous recognized response body after the bounded read-only retry', async () => {
+    const f = await fixture();
+    f.inspect.mockResolvedValue({ ...f.base, lastAssistantText: '', readDiagnostic: counts });
+    await f.loop.rereadLatest(f.p, f.round);
+    expect(f.wait).toHaveBeenCalledTimes(EXACT_PAGE_SETTLE.attempts);
+    expect(f.newTurn).not.toHaveBeenCalled();
+    expect(f.block.mock.calls[0]![1]).toContain('turn was detected but its body is not readable');
+    expect(f.h.typed()).toEqual([]);
   });
 });

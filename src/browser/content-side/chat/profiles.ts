@@ -68,8 +68,11 @@ export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
     // Alternate ChatGPT layout: role on the turn rather than the inner message.
     // Restrict it to main conversation turns; never infer authorship from code blocks or headings.
     turnMessages: {
-      user: ['main article[data-turn="user"], main [data-testid^="conversation-turn-"][data-turn="user"]'],
-      assistant: ['main article[data-turn="assistant"], main [data-testid^="conversation-turn-"][data-turn="assistant"]'],
+      // Some conversation landmarks use role=main rather than the main tag.
+      // A standalone article is eligible only with BOTH the explicit turn
+      // role and conversation-turn test id; arbitrary code blocks never qualify.
+      user: [':is(main, [role="main"]) article[data-turn="user"], :is(main, [role="main"]) [data-testid^="conversation-turn-"][data-turn="user"], article[data-testid^="conversation-turn-"][data-turn="user"]'],
+      assistant: [':is(main, [role="main"]) article[data-turn="assistant"], :is(main, [role="main"]) [data-testid^="conversation-turn-"][data-turn="assistant"], article[data-testid^="conversation-turn-"][data-turn="assistant"]'],
     },
     login: ['[data-testid="login-button"]', 'a[href*="/auth/login"]'],
     errors: ['[data-testid="conversation-error"]', '.text-token-text-error'],

@@ -69,6 +69,8 @@ import { INTEGRATED_STATUSES, REGISTER_MAX_ROWS, type SheetsReadPort } from '../
 import type { RegistryProject } from '../orchestration/registry';
 import { ownerPickSettlesIntent, recoverExactDelivery, type RecoveryPorts } from './recoveryPublisher';
 import { AgentError } from '../../shared/types/results';
+import type { ChatInspection } from '../../shared/types/messages';
+import { BUILD_INFO } from '../../shared/buildInfo';
 import {
   SESSION_LABEL,
   SESSION_PLATFORM,
@@ -167,6 +169,22 @@ export function submittedMatches(lastUserText: string, prompt: string): boolean 
 /** How long the first read of the coordinator waits for a freshly loaded page to render its messages. */
 export const EXACT_PAGE_SETTLE = { attempts: 10, intervalMs: 500 } as const;
 const defaultWait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** Only fixed, validated values may cross the diagnostic display boundary. */
+function coordinatorReadQA(ins: ChatInspection | undefined, reads: number, identity: 'match' | 'mismatch' | 'unknown'): string {
+  const d = ins?.readDiagnostic;
+  const n = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? String(Math.min(value, 9_999)) : '?';
+  const commit = (value: unknown) => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value) ? value.slice(0, 7) : 'unknown';
+  const ready = d?.ready === 'loading' || d?.ready === 'interactive' || d?.ready === 'complete' ? d.ready : 'unknown';
+  const visibility = d?.visibility === 'visible' || d?.visibility === 'hidden' ? d.visibility : 'unknown';
+  const blocker = ins?.blocker?.kind;
+  const blocked = blocker === 'login' || blocker === 'captcha' || blocker === 'error' || blocker === 'rate_limit' ? blocker : 'none';
+  // Never serialize ins, its URL, title, block text, provider errors or unknown fields.
+  return `Read QA: identity=${identity}; reads=${n(reads)}; page=${ready}/${visibility}; worker=${commit(BUILD_INFO.commit)}; content=${commit(d?.buildCommit)}; composer=${ins?.composer?.found === true ? 'yes' : ins?.composer?.found === false ? 'no' : '?'}; blocker=${blocked}; messages(user/assistant)=${n(ins?.userCount)}/${n(ins?.assistantCount)}; legacy=${n(d?.legacyUser)}/${n(d?.legacyAssistant)}; alternate=${n(d?.alternateUser)}/${n(d?.alternateAssistant)}; main/role-main=${n(d?.main)}/${n(d?.roleMain)}; articles=${n(d?.articles)}; turn-wrappers=${n(d?.conversationTurns)}; markdown=${n(d?.markdown)}; pre=${n(d?.pre)}; extracted-blocks=${n(ins?.codeBlocks?.length ?? (ins ? 0 : undefined))}; frames=${n(d?.frames)}.`;
+}
+
+const replyReadable = (ins: ChatInspection): boolean => !!ins.lastAssistantText.trim() || !!ins.codeBlocks?.some((b) => b.text.trim());
+const replyNeedsHydration = (ins: ChatInspection): boolean => !ins.assistantCount || (!replyReadable(ins) && ins.userCount <= ins.assistantCount);
 
 export class ExactLoop {
   constructor(private readonly h: ExactHost) {}
@@ -292,22 +310,44 @@ export class ExactLoop {
    * finished reply (or waits for the one being written).
    */
   private async adoptTurn(p: LoopProject, roundId: string): Promise<ChatTurn | undefined> {
-    let ins;
+    let ins: ChatInspection | undefined;
+    let reads = 0;
+    const expected = p.config.coordinatorUrl;
     try {
-      const tabId = await this.h.chat.open(p.config.coordinatorUrl, p.tabs.coordinator);
+      const tabId = await this.h.chat.open(expected, p.tabs.coordinator);
       p.tabs.coordinator = tabId;
-      ins = await this.h.chat.inspect(tabId, 'chatgpt');
-      // A conversation page that just loaded may not have rendered its messages yet: look again briefly before concluding it has no reply.
-      for (let i = 0; i < EXACT_PAGE_SETTLE.attempts && !ins.assistantCount && !ins.generating; i++) {
+      const read = async () => {
+        reads += 1;
+        return this.h.chat.inspect(tabId, 'chatgpt');
+      };
+      ins = await read();
+      // A reused SPA tab may not have hydrated the reply body yet even if
+      // the turn wrapper exists. Re-read the same tab, never navigate or type.
+      // A blocker or identity drift stops this retry at once.
+      for (let i = 0; i < EXACT_PAGE_SETTLE.attempts && sameConversation(ins.url, expected) && !ins.blocker && !ins.generating && replyNeedsHydration(ins); i++) {
         await (this.h.wait ?? defaultWait)(EXACT_PAGE_SETTLE.intervalMs);
-        ins = await this.h.chat.inspect(tabId, 'chatgpt');
+        ins = await read();
       }
     } catch (e) {
-      await this.h.block(p, `The coordinator conversation could not be read: ${e instanceof Error ? e.message : String(e)} Nothing was typed.`);
+      // Provider/Chrome error text may include an account, URL or page data.
+      const code = e instanceof AgentError && ['PERMISSION_REQUIRED', 'CONTENT_SCRIPT_UNAVAILABLE', 'POLICY_BLOCKED', 'INVALID_STATE', 'TIMEOUT', 'STALE_REF'].includes(e.code) ? e.code : 'browser_error';
+      await this.h.block(p, `The coordinator conversation could not be read (${code}). Nothing was typed. ${coordinatorReadQA(ins, reads, ins ? (sameConversation(ins.url, expected) ? 'match' : 'mismatch') : 'unknown')}`);
       return undefined;
     }
-    if (!ins.assistantCount && !ins.generating) {
-      await this.h.block(p, 'The coordinator conversation has no reply yet that BrowserAgent can read. If a finished reply is visible, do not resend it: the page layout could not be recognized. Otherwise ask ChatGPT for the research prompts, then start again. Nothing was typed.');
+    const identity = sameConversation(ins.url, expected);
+    if (!identity) {
+      await this.h.block(p, `The coordinator page does not match the saved conversation. Open the saved coordinator conversation and start again. Nothing was typed. ${coordinatorReadQA(ins, reads, 'mismatch')}`);
+      return undefined;
+    }
+    if (ins.blocker) {
+      await this.h.block(p, `The coordinator page has a sign-in, verification, or provider error. Resolve it in the saved conversation, then resume. Nothing was typed. ${coordinatorReadQA(ins, reads, 'match')}`);
+      return undefined;
+    }
+    if (!ins.generating && replyNeedsHydration(ins)) {
+      const why = !ins.assistantCount
+        ? 'The coordinator conversation has no reply yet that BrowserAgent can read.'
+        : 'A coordinator reply turn was detected but its body is not readable.';
+      await this.h.block(p, `${why} If a finished reply is visible, do not resend it. Otherwise ask ChatGPT for the research prompts, then start again. Nothing was typed. ${coordinatorReadQA(ins, reads, 'match')}`);
       return undefined;
     }
     const pendingReply = ins.generating || ins.userCount > ins.assistantCount;
