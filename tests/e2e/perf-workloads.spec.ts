@@ -267,7 +267,7 @@ for (let profile = 1; profile <= PROFILES; profile++) {
     const { fields, instructions } = applicationFixture();
     const browser = await observe(panel, context);
     const { page, tabId } = await openFixture('/bench-application.html');
-    for (const [n, phase] of (BENCH ? ['cold', ...Array<Phase>(7).fill('warm')] : PHASES as Phase[]).entries()) {
+    for (const [n, phase] of (BENCH ? ['cold', ...Array<Phase>(7).fill('warm')] as const : PHASES).entries()) {
       if (n) await page.reload();
       await browser.reset();
       const before = await modelRequests();

@@ -5,7 +5,7 @@ import { employerPages, importCrm, importTable } from '../perf/workloadNode';
 import { resultRow, type Sample } from '../perf/workloadStats';
 
 const reason = 'not needed for the limits';
-const row = (workload: string, sample: Sample, unmeasured: Record<string, string> = {}) => resultRow({ workload, phase: 'cold', runtime: 'node', unit: 'rows', samples: [sample], unmeasured });
+const row = (workload: string, sample: Sample, unmeasured: Record<string, string> = {}) => resultRow({ workload, phase: 'cold', runtime: 'node', unit: 'rows', samples: [sample], unmeasured: { memoryMb: reason, ...unmeasured } });
 
 it('1,000 rows to a table and to the CRM queue: every row right, no model call', async () => {
   expect(overBudget({ rows: [row('import-1000-table', await importTable()), row('import-1000-crm', await importCrm())] })).toEqual([]);

@@ -6,6 +6,7 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { writeFileSync } from 'node:fs';
+import type { BrowserContext, Page } from '@playwright/test';
 import { overBudget } from '../../scripts/workload-budgets.mjs';
 import type { CapabilityOverview, CapabilityRunView } from '../../src/capabilities/types';
 import type { JobRecord } from '../../src/jobs/types';
@@ -21,10 +22,15 @@ const rows: ResultRow[] = [];
 let userAgent = '';
 
 const noMemory = 'taken by the five workloads of the same browser';
-function finish(workload: string, unit: string, samples: Sample[], unmeasured: Record<string, string> = {}) {
-  rows.push(resultRow({ workload, phase: 'cold', runtime: 'chromium', unit, samples, unmeasured: { memoryMb: noMemory, ...unmeasured } }));
-  console.log(`BENCH ${JSON.stringify(rows.at(-1))}`);
-  expect(overBudget({ rows: rows.slice(-1) })).toEqual([]);
+function finish(workload: string, unit: string, samples: Sample[]) {
+  // The first pass is in a new browser profile; the others follow in the same one.
+  for (const [phase, some] of [['cold', samples.slice(0, 1)], ['warm', samples.slice(1)]] as const) {
+    if (!some.length) continue;
+    rows.push(resultRow({ workload, phase, runtime: 'chromium', unit, samples: some, unmeasured: { memoryMb: noMemory } }));
+    console.log(`BENCH ${JSON.stringify(rows.at(-1))}`);
+  }
+  // The benchmark writes its file first; bench-workloads.mjs then applies the same limits.
+  if (!process.env.BENCH_E2E) expect(overBudget({ rows: rows.filter((r) => r.workload === workload) })).toEqual([]);
 }
 test.beforeEach(async ({ panel }) => {
   userAgent = await panel.evaluate(() => navigator.userAgent);
@@ -50,13 +56,15 @@ async function until<T>(read: () => Promise<T>, done: (v: T) => boolean, limitMs
 
 /* ---- Project runs ---- */
 
-const page = (title: string, extra = '') => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title>${extra}</head><body><h1>${title}</h1><p>${PRIVATE}</p></body></html>`;
+const html = (title: string, extra = '') => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title>${extra}</head><body><h1>${title}</h1><p>${PRIVATE}</p></body></html>`;
 /** Truth: the first page has a missing script, the second answers 404, the rest are fine. */
 const DEFECTS = ['Page files are missing', 'Page answers with an error'];
 const sitePages = (site: string, n: number) => Array.from({ length: n }, (_, i) => `/bench-run/${site}-${i + 1}.html`);
 
+interface Site { name: string; origin: string; paths: string[]; delayMs?: number }
+
 test.describe('project runs', () => {
-  const setUp = async (send: Send, context: import('@playwright/test').BrowserContext, projects: { name: string; origin: string; paths: string[]; delayMs?: number }[]) => {
+  const setUp = async (send: Send, context: BrowserContext, projects: Site[]) => {
     const call = caller(send);
     const loads = new Map<string, number>();
     const waits = new Waits();
@@ -68,10 +76,10 @@ test.describe('project runs', () => {
       const from = Date.now();
       await pause(p.delayMs ?? 0);
       const i = p.paths.indexOf(pathname);
-      await r.fulfill({ status: i === 1 ? 404 : 200, contentType: 'text/html; charset=utf-8', body: page(`${p.name} ${i + 1}`, i === 0 ? `<script src="/bench-run/${p.name}-missing.js"></script>` : '') });
+      await r.fulfill({ status: i === 1 ? 404 : 200, contentType: 'text/html; charset=utf-8', body: html(`${p.name} ${i + 1}`, i === 0 ? `<script src="/bench-run/${p.name}-missing.js"></script>` : '') });
       waits.add('network', from, Date.now());
     });
-    const started = [];
+    const started: (Site & { id: string; tab: Page })[] = [];
     for (const p of projects) {
       const saved = await call<ProjectProfile>({
         type: 'projectSave', active: true,
@@ -81,7 +89,7 @@ test.describe('project runs', () => {
       await tab.goto(`${p.origin}/index.html`);
       started.push({ ...p, id: saved.id, tab });
     }
-    const start = async (p: (typeof started)[number], panel: import('@playwright/test').Page) => {
+    const start = async (p: Site & { id: string }, panel: Page) => {
       const tabId = await panel.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url?.startsWith(u))!.id!, `${p.origin}/`);
       const r = await call<{ preview: { plan: { id: string; digest: string } } }>({ type: 'capabilityReview', capability: 'quick_smoke', projectId: p.id, environmentId: 'test', startUrls: p.paths.map((x) => p.origin + x), settings: { watchSeconds: 1 } });
       const { id, digest } = r.preview.plan;
@@ -107,7 +115,7 @@ test.describe('project runs', () => {
     actual.set(`${p.name} other findings`, String(v.defects.length - DEFECTS.filter((t) => v.defects.some((d) => d.title === t)).length));
   };
   const done = (v: CapabilityRunView) => v.endedAt !== undefined;
-  const stored = (panel: import('@playwright/test').Page) => panel.evaluate(async () => {
+  const stored = (panel: Page) => panel.evaluate(async () => {
     const all = [JSON.stringify(await chrome.storage.local.get())];
     for (const { name } of await indexedDB.databases()) {
       const db = await new Promise<IDBDatabase>((ok, no) => { const r = indexedDB.open(name!); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });

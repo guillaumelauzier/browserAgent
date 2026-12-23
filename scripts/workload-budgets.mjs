@@ -55,6 +55,7 @@ export function calibrate(docs) {
   if (!docs.every((d) => same(machineOf(d), machine))) throw new Error('the runs come from different machines, browsers or fixtures');
   const bad = docs.flatMap((d) => overBudget(d));
   if (bad.length) throw new Error(`a run is wrong, so its times say nothing: ${bad[0]}`);
+  /** @type {Record<string, Record<string, { limitMs: number, slowestMs: number, fastestMs: number }>>} */
   const limits = {};
   for (const name of new Set(docs.flatMap((d) => d.rows.map((r) => r.scenario)))) {
     const rows = docs.flatMap((d) => d.rows.filter((r) => r.scenario === name));
