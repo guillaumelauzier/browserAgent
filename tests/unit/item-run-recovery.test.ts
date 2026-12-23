@@ -184,6 +184,54 @@ describe('uncertain writes', () => {
   });
 });
 
+describe('attempt history (#337)', () => {
+  it('keeps times, outcomes, receipts and what settled an uncertain attempt', async () => {
+    const h = new Harness();
+    let n = 0;
+    const write = writeWith(h, 'row-1', async (key, i) => {
+      h.clock.t += 10;
+      if (++n === 1) throw new WriteRejected('busy', true);
+      if (n === 2) throw offline();
+      return h.world.apply(i, key);
+    });
+    const run = await h.open(plan([sheetRow('row-1')]), { ports: ports(h.world, { write }) });
+    await run.drive();
+    const { attempts } = run.item('row-1')!;
+    expect(attempts).toMatchObject([
+      { attempt: 1, startedAt: 1_000_000, endedAt: 1_000_010, outcome: 'not_performed', errorCode: 'WriteRejected' },
+      { attempt: 2, outcome: 'not_performed', errorCode: 'TypeError', settled: { by: 'reconciliation', note: 'listed sheet:example/row-1: no entry' } },
+      { attempt: 3, outcome: 'done', receipt: { id: 'sheet-receipt-1' } },
+    ]);
+    expect(attempts[1]!.settled!.at).toBeGreaterThan(attempts[1]!.endedAt!);
+  });
+
+  it('skipping an unclear write does not claim that it did not happen', async () => {
+    const h = new Harness();
+    h.world.searchable = false;
+    const run = await h.open(plan([sheetRow('row-1'), sheetRow('row-2')]), { ports: ports(h.world, { write: async (_i, ctx) => void (await ctx.submit(async () => { throw offline(); })) }) });
+    await run.drive();
+    await run.resolve('row-1', 1, 'skip');
+    await run.resolve('row-2', 1, 'done');
+    expect(run.item('row-1')).toMatchObject({ state: 'skipped', attempts: [{ outcome: 'uncertain' }] });
+    expect(run.item('row-2')).toMatchObject({ state: 'confirmed', attempts: [{ outcome: 'done', settled: { by: 'person' } }] });
+  });
+
+  it('ends attempts cut off by a restart: a read failed, an unsubmitted write was not performed, a submitted one is uncertain', async () => {
+    for (const [item, over, outcome] of [
+      [page(1), { read: () => never() }, 'failed'],
+      [sheetRow('row-1'), { write: () => never<void>() }, 'not_performed'],
+      [sheetRow('row-1'), { write: async (_i: Item, ctx: WriteContext) => void (await ctx.submit(() => never())) }, 'uncertain'],
+    ] as const) {
+      const h = new Harness();
+      h.world.searchable = false;
+      void (await h.open(plan([item]), { ports: ports(h.world, over) })).drive();
+      await tick();
+      const run = await h.open(plan([item]));
+      expect(run.item(item.id)!.attempts).toMatchObject([{ attempt: 1, outcome, endedAt: h.clock.t }]);
+    }
+  });
+});
+
 describe('pause, cancel, handoff', () => {
   it('pauses a read in flight without counting it, and resumes', async () => {
     const h = new Harness();

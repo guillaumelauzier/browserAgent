@@ -104,6 +104,30 @@ done, with other content is held.
 each item (held, uncertain, failed, blocked) and `restart` with its count and
 duration.
 
+## Mapping to the run evidence contract (#337)
+
+The adapter keeps its own records and stores no `RunRecord`. Every item keeps
+its attempts with start, end, outcome, error code, receipt and what settled an
+uncertain outcome. With the run's project and the item's kind and destination,
+a `RunRecord` can be built from them. The caller adds what the adapter does not
+know: run kind, objective, step titles, environment and approval waiting time.
+
+| Here | #337 |
+|---|---|
+| `kind: 'read'` / `'write'` | effect `read` / `external`; only the read is idempotent |
+| `attempts[].outcome` | the same names. A refused write (`WriteRejected`) and one proven not to have landed are `not_performed`. |
+| `pending` | `queued` before the first attempt or after a `not_performed` one, `running` during one, `blocked` when the report lists it as blocked |
+| `submitting`, `uncertain` | `uncertain` |
+| `held` | `uncertain` if the last attempt is uncertain, otherwise `blocked` |
+| `confirmed` | `executed`. It becomes `verified` only through a check: the receipt, a reconciliation or a person's answer can be its evidence. |
+| `failed` | `failed` |
+| `skipped` | `cancelled`, but `uncertain` if the last attempt is still uncertain |
+| run `paused`, `handoff` | `blocked` |
+| run `completed` | what its items allow. It means that nothing is left to do, not that everything succeeded. |
+
+An uncertain attempt changes only on something observed after it: a
+reconciliation or a person's answer, stored with its time in `settled`.
+
 ## Scheduling (#347)
 
 `ready()` lists the items that may start; `kind` (`isRead`) tells reads from

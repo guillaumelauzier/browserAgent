@@ -18,7 +18,7 @@ import {
   retryAfterOf, RunLeaseLost, sameWork, SETTLED, unresolvedItems, WriteRejected, type RetryLimits,
 } from './rules';
 import type {
-  HoldReason, ItemRecord, ItemState, OwnedResource, PauseReason, ReconcileAnswer, RecoveryItem, RecoveryPlan, RecoveryReport, RunRecord, WriteIntent, WriteReceipt,
+  HoldReason, ItemAttempt, ItemRecord, ItemState, OwnedResource, PauseReason, ReconcileAnswer, RecoveryItem, RecoveryPlan, RecoveryReport, RunRecord, WriteIntent, WriteReceipt,
 } from './types';
 
 export const RUN_SCHEMA_VERSION = 1;
@@ -86,6 +86,9 @@ export type ItemDecision = 'done' | 'send' | 'skip';
 
 class Aborted extends Error {}
 class AccountChanged extends Error {}
+class Interrupted extends Error {
+  override readonly name = 'INTERRUPTED';
+}
 class ContentChanged extends Error {
   constructor(readonly observed: string | undefined) {
     super('The target changed since the plan was made. Nothing was sent.');
@@ -375,6 +378,8 @@ export class ItemRun<P = unknown> {
         if (cur.hold?.reason === 'content_changed' && cur.hold.observedVersion === undefined) throw new AgentError('INVALID_STATE', 'The target no longer exists. Skip the item or change the plan.', false);
       }
       const r = t.item(itemId);
+      // Skipping does not say whether it happened, so the attempt stays uncertain.
+      if (decision !== 'skip') this.settleAttempt(r, decision === 'done' ? 'done' : 'not_performed', 'person', decision === 'done' ? 'A person confirmed it happened.' : 'A person confirmed it did not happen.');
       if (decision === 'done') this.settle(r, 'confirmed', 'person');
       else if (decision === 'skip') this.settle(r, 'skipped', 'person');
       else {
@@ -405,6 +410,7 @@ export class ItemRun<P = unknown> {
     await this.commit((t) => {
       const r = t.item(item.id);
       r.attempt++;
+      r.attempts.push({ attempt: r.attempt, startedAt: this.d.now(), outcome: 'running' });
       delete r.notBefore;
       delete r.error;
     });
@@ -422,6 +428,7 @@ export class ItemRun<P = unknown> {
       await this.commit((t) => {
         const r = t.item(item.id);
         this.settle(r, 'confirmed', 'run');
+        this.endAttempt(r, 'done');
         if (value !== undefined) r.result = value;
       });
       this.completedNow++;
@@ -484,7 +491,9 @@ export class ItemRun<P = unknown> {
       }
       const handoff = handoffOf(e);
       await this.commit((t) => {
-        Object.assign(t.item(id), { state: 'uncertain', error: errorOf(e) });
+        const r = t.item(id);
+        Object.assign(r, { state: 'uncertain', error: errorOf(e) });
+        this.endAttempt(r, 'uncertain', e);
         if (handoff) this.handOver(t, handoff, id);
       });
       settled();
@@ -493,6 +502,8 @@ export class ItemRun<P = unknown> {
     const problem = receiptProblem(intent, receipt);
     await this.commit((t) => {
       const r = t.item(id);
+      this.endAttempt(r, problem ? 'uncertain' : 'done');
+      if (receipt?.id) r.attempts.at(-1)!.receipt = { ...receipt };
       if (problem) this.hold(r, 'receipt_mismatch', `${problem} Check where it went before sending it again.`);
       else {
         this.settle(r, 'confirmed', 'run');
@@ -509,7 +520,9 @@ export class ItemRun<P = unknown> {
     await this.commit((t) => {
       const r = t.item(id);
       const handoff = handoffOf(e);
-      if (halt.aborted || e instanceof Aborted) r.uncounted++;
+      const interrupted = halt.aborted || e instanceof Aborted;
+      this.endAttempt(r, r.kind === 'write' || interrupted || handoff || e instanceof AccountChanged ? 'not_performed' : 'failed', interrupted ? undefined : e);
+      if (interrupted) r.uncounted++;
       else if (e instanceof AccountChanged) {
         r.uncounted++;
         this.haltIfRunning(t, 'account_changed', e.message);
@@ -563,13 +576,19 @@ export class ItemRun<P = unknown> {
         const problem = receiptProblem(intent, answer.receipt);
         if (problem) return this.hold(r, 'receipt_mismatch', `${problem} It is not proof that this item was done.`);
         r.receipt = { ...answer.receipt };
+        this.settleAttempt(r, 'done', 'reconciliation', 'Found at the destination.');
+        r.attempts.at(-1)!.receipt = { ...answer.receipt };
         // The plan may have changed since: what landed is the old content.
         if (r.contentDigest !== intent.contentDigest || r.destination !== intent.destination) return this.hold(r, 'plan_changed', 'This was already done with other content or at another destination.');
         this.settle(r, 'confirmed', 'reconciliation');
       } else if (provesNotLanded(intent, answer)) {
         const settledAt = intent.at + this.d.settleMs;
-        if (this.d.now() < settledAt) r.notBefore = settledAt;
-        else if (r.attempt - r.uncounted >= this.d.retry.maxAttempts) this.fail(r, new Error('It was not done after several attempts.'));
+        if (this.d.now() < settledAt) {
+          r.notBefore = settledAt;
+          return;
+        }
+        this.settleAttempt(r, 'not_performed', 'reconciliation', answer.landed === 'no' ? answer.proof : '');
+        if (r.attempt - r.uncounted >= this.d.retry.maxAttempts) this.fail(r, new Error('It was not done after several attempts.'));
         else if (!planned && !this.planChanged) this.settle(r, 'skipped', 'plan');
         else {
           r.state = 'pending';
@@ -584,10 +603,15 @@ export class ItemRun<P = unknown> {
     this.skippedAlreadyDone = [...this.records.values()].filter((r) => SETTLED.has(r.state)).length;
     const cut = [...this.records.values()].filter((r) => r.state === 'submitting' || r.state === 'uncertain').map((r) => r.itemId);
     await this.commit((t) => {
+      // Stopped before anything was submitted.
+      for (const old of this.records.values()) {
+        if (old.state === 'pending' && old.attempts.at(-1)?.outcome === 'running') this.endAttempt(t.item(old.itemId), old.kind === 'write' ? 'not_performed' : 'failed', new Interrupted('The worker stopped.'));
+      }
       for (const id of cut) {
         const r = t.item(id);
         r.error ??= { code: 'INTERRUPTED', message: 'The worker stopped while this was being sent; it may or may not have happened.' };
         r.state = 'uncertain';
+        this.endAttempt(r, 'uncertain');
       }
       if (this.planChanged && this.run.status !== 'cancelled') this.halt(t, 'paused', 'plan_changed', 'The plan changed since the run started.');
       else if (this.run.status === 'running') this.halt(t, 'paused', 'restart', 'The worker restarted. Resume to continue.');
@@ -639,7 +663,7 @@ export class ItemRun<P = unknown> {
   private newRecord(t: Draft, i: RecoveryItem<P>, index: number): void {
     Object.assign(t.item(i.id), {
       index, kind: i.kind, destination: i.destination, contentDigest: i.contentDigest, ...(i.targetVersion !== undefined && { targetVersion: i.targetVersion }),
-      state: 'pending', attempt: 0, uncounted: 0, reconcileFailures: 0,
+      state: 'pending', attempt: 0, attempts: [], uncounted: 0, reconcileFailures: 0,
     });
   }
 
@@ -649,6 +673,20 @@ export class ItemRun<P = unknown> {
     delete r.notBefore;
     delete r.hold;
     if (state === 'confirmed') delete r.error;
+  }
+
+  /** Ends the running attempt. One that already ended is left as it is. */
+  private endAttempt(r: ItemRecord, outcome: ItemAttempt['outcome'], e?: unknown): void {
+    const a = r.attempts.at(-1);
+    if (a?.outcome !== 'running') return;
+    Object.assign(a, { outcome, endedAt: this.d.now(), ...(e !== undefined && { errorCode: errorOf(e).code }) });
+  }
+
+  /** An uncertain attempt changes only on something observed after it. */
+  private settleAttempt(r: ItemRecord, outcome: 'done' | 'not_performed', by: 'reconciliation' | 'person', note: string): void {
+    const a = r.attempts.at(-1);
+    if (a?.outcome !== 'uncertain') return;
+    Object.assign(a, { outcome, settled: { at: this.d.now(), by, note: note.slice(0, 500) } });
   }
 
   private fail(r: ItemRecord, e: unknown): void {

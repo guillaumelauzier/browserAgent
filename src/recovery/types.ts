@@ -83,6 +83,20 @@ export type HoldReason =
   /** An earlier version of this item was sent, and the plan now says something else. */
   | 'plan_changed';
 
+/** One attempt. Outcome names and meaning follow the run evidence contract (#337). */
+export interface ItemAttempt {
+  /** 1, 2, … in order. */
+  attempt: number;
+  startedAt: number;
+  endedAt?: number;
+  /** `not_performed`: known not to have had an effect. For a write, only that allows another attempt. */
+  outcome: 'running' | 'done' | 'not_performed' | 'failed' | 'uncertain';
+  errorCode?: string;
+  receipt?: WriteReceipt;
+  /** What settled an uncertain outcome, observed after the attempt. */
+  settled?: { at: number; by: 'reconciliation' | 'person'; note: string };
+}
+
 export interface ItemRecord {
   key: string;
   runId: string;
@@ -95,6 +109,7 @@ export interface ItemRecord {
   state: ItemState;
   /** Attempts started, ever. Never goes down. */
   attempt: number;
+  attempts: ItemAttempt[];
   /** Attempts that do not count towards the limit (interrupted, or before a person's decision). */
   uncounted: number;
   reconcileFailures: number;
