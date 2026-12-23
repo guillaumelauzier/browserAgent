@@ -28,6 +28,7 @@ import { isMemoryRequest, routeMemory, type MemoryDeps } from './memoryRoutes';
 import { isQaIssueRequest, routeQaIssue, type QaIssueDeps } from './qaIssueRoutes';
 import { isQaRetestRequest, routeQaRetest } from './qaRetestRoutes';
 import { isQaRequest, routeQa, type QaDeps } from './qaRoutes';
+import { isCandidateRequest, routeCandidate, type CandidateDeps } from './candidateRoutes';
 import type { Diagnostics } from './diagnostics';
 import { BUILD_INFO, type BuildInfo } from '../shared/buildInfo';
 
@@ -64,6 +65,8 @@ export interface RouterDeps {
   qaIssues?: QaIssueDeps;
   /** Retests of QA findings (#357). Absent: their requests are refused. */
   qaRetests?: import('../qa/retest/RetestService').RetestService;
+  /** Candidate profile (#342). Absent: candidate requests are refused. */
+  candidate?: CandidateDeps;
   /** Browser self-test and diagnostics export (#144). Absent: those requests are refused. */
   diagnostics?: Pick<Diagnostics, 'selfTest' | 'export'>;
   /** Human verification (#157): shows a waiting task's tab. Absent: refused. */
@@ -117,6 +120,10 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
   if (isQaRequest(req)) {
     if (!d.qa) throw new AgentError('INVALID_STATE', 'QA reports are not available.', false);
     return routeQa(req, d.qa);
+  }
+  if (isCandidateRequest(req)) {
+    if (!d.candidate) throw new AgentError('INVALID_STATE', 'The candidate profile is not available.', false);
+    return routeCandidate(req, d.candidate);
   }
   if (isWorkflowRequest(req)) {
     if (!d.workflows) throw new AgentError('INVALID_STATE', 'Workflows are not available.', false);
