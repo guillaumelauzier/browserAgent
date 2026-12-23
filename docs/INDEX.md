@@ -51,6 +51,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Operations](OPERATIONS.md) | Operators | Implemented controls; no full backup/restore; rollover manual | Repository owner |
 | [Development](DEVELOPMENT.md) | Developers | Implemented | Repository owner |
 | [Updating a local install](UPDATING.md) | Owner | Procedure; Chromium e2e and Linux transcript verified, macOS Chrome UI steps owner-run | Repository owner |
+| [Visual checks](QA-VISUAL.md) | Developers, testers | Implemented (#350); tested on synthetic pages only, not certified on real sites; panel button Proposed (#370) | Repository owner |
 | [Testing](TESTING.md) | Developers, reviewers | Policy; synthetic performance suite implemented | Repository owner |
 | [Benchmark scenario catalog](BENCHMARKS.md) | Developers, reviewers | Implemented catalog (executed vs proposed scenarios); no live scenarios executed | Repository owner |
 | [Questions and checks about the page without the model (#238)](DOM-QUERIES.md) | Owner, developers | Implemented: supported phrasings, fallbacks, safety, synthetic benchmark (`npm run bench:domquery`); not live-certified | Repository owner |

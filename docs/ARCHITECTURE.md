@@ -131,6 +131,7 @@ src/
     settings/SettingsStore.ts         (chrome.storage.local)
   agent/             interpreter, planner, selector, context, tools, verifier, recovery, orchestrator, providers
   vision/      (M4)  marks (set-of-marks planning), annotate (OffscreenCanvas), PageVisualizer (masked capture), points + PointProbe (click_at preview and pixel verification), LookStore (M4.4: last screenshot shown to the model, memory only); OcrProvider interface
+  qa/visual/         layout measurements, browser settings, masked screenshots and approved pictures (docs/QA-VISUAL.md)
   workflows/   (M5)  schema (validation), WorkflowDefinitionRepository (versions), checkpoints + WorkflowRunRepository (intent/outcome ledger), inputs (input checks, templates), WorkflowRunner (engine)
   integrations/google-sheets   GoogleAuth (token strategies), SheetsClient, GoogleSheetTable
   integrations/google-drive    DriveClient (drive.file: account, app-property search, folder, multipart upload)

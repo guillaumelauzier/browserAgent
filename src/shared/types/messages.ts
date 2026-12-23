@@ -46,6 +46,7 @@ import type { QueueImportIssue } from '../../crm/reviewQueue';
 import type { CrmSchema } from '../../crm/schema';
 import type { CrmView, ReviewAction } from '../../crm/service';
 import type { SyncJob } from '../../crm/sync';
+import type { MeasureOptions, PageMeasure } from '../../qa/visual/types';
 import type { MemoryRequest, MemoryResponseMap } from './memoryMessages';
 import type { BuildInfo } from '../buildInfo';
 import type { DiagnosticsFile, SelfTestResult } from './diagnostics';
@@ -659,6 +660,8 @@ export type ContentRequest =
   | { channel: 'bia'; type: 'waitFor'; condition: WaitCondition; timeoutMs: number }
   /** Human-verification challenge check (#157): read-only; null when the page shows none. */
   | { channel: 'bia'; type: 'challengeCheck' }
+  /** Layout measurements for the visual checks (#350): read-only. */
+  | { channel: 'bia'; type: 'qaVisual'; options: MeasureOptions }
   /** `settleMs` (#174): also report once (`CHAT_SETTLED_MESSAGE`) when no reply is being written and the page has been quiet that long. */
   | { channel: 'bia'; type: 'chatInspect'; platform: ChatPlatformId; settleMs?: number }
   | { channel: 'bia'; type: 'chatInsert'; platform: ChatPlatformId; text: string }
@@ -817,6 +820,7 @@ export interface ContentResponseMap {
   inspect: PageInspection;
   waitFor: { satisfied: true; elapsedMs: number };
   challengeCheck: ChallengeSignal | null;
+  qaVisual: PageMeasure;
   chatInspect: ChatInspection;
   chatInsert: ChatInsertResult;
   chatSubmit: ChatSubmitResult;
