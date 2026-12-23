@@ -39,6 +39,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Architecture decisions](ARCHITECTURE-DECISIONS.md) | Developers | Accepted ADRs and Proposed entries | Repository owner |
 | [AI architecture](AI-ARCHITECTURE.md) | Developers | Implemented; routing/learning Proposed | Repository owner |
 | [Business records](BUSINESS-RECORDS.md) | Developers, reviewers | Implemented as pure types and functions (#343, synthetic fixtures); not used by the extension yet | Repository owner |
+| [Partner and competitor worksheets](BUSINESS-SHEETS.md) | Developers, reviewers | Implemented as functions (#369, synthetic fixtures); not used by the extension yet | Repository owner |
 | [Data architecture](DATA-ARCHITECTURE.md) | Developers | Implemented (IndexedDB v1–v4) | Repository owner |
 | [Vision (M4)](VISION.md), [vision contracts](VISION-CONTRACTS.md), [OCR calibration](OCR-CALIBRATION.md) | Developers | Implemented (#3 closed): screenshots, point clicks, frames, visual checks, bundled local OCR; OCR calibrated on a synthetic corpus (#136); not live-certified | Repository owner |
 | [Workflows (M5)](WORKFLOWS.md) | Developers | Implemented (#4 closed): engine, budgets, profiles, Workflows page, authoring and form editor | Repository owner |
