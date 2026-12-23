@@ -1,6 +1,6 @@
 # Accessibility checks (#351)
 
-Checks a page against parts of WCAG 2.2 A/AA and lists what a person still has to check. Code: `src/qa/a11y/`. Status: implemented on synthetic pages; not run on real sites; not yet wired to the side panel (#370).
+Checks a page against parts of WCAG 2.2 A/AA and lists what a person still has to check. Code: `src/qa/a11y/`. Status: implemented on synthetic pages; not run on real sites; used by the full UX audit of the [run panel](RUN-PANEL.md), without key presses.
 
 **A result without failures does not mean that a page conforms.** No function returns such a verdict. Every summary lists what was not covered.
 

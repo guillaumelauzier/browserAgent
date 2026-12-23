@@ -7,13 +7,14 @@ import type { RawObservation } from '../qa/findings/contract';
 import { redactObservation, type RedactedObservation } from '../qa/findings/redact';
 import { routeTemplate } from '../qa/findings/text';
 import { sampleObservations, type RunContext } from '../qa/runtime/observations';
+import type { RuntimeSample } from '../qa/runtime/contract';
 import type { RuntimeCheckInput, RuntimeCheckResult } from '../qa/runtime/runCheck';
 import type { GuardDecision, GuardRequest } from '../projects/ProjectService';
 import type { ProjectRunRef } from '../projects/types';
 import type { PageStatusProbe } from '../research/SourceVerifier';
 import type { BrowserAction } from '../shared/types/actions';
 import { AgentError, type ActionResult } from '../shared/types/results';
-import type { Capability } from './types';
+import type { Capability, CapabilityItem, ItemContext } from './types';
 
 export interface SmokeSettings {
   /** How long each page is watched. */
@@ -75,22 +76,54 @@ function opens(ctx: RunContext, sample: { build: string; viewport: RawObservatio
   };
 }
 
+export function parseSmokeSettings(input: unknown): { ok: true; settings: SmokeSettings } | { ok: false; errors: string[] } {
+  const errors: string[] = [];
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return { ok: false, errors: ['The settings are not valid.'] };
+  const { watchSeconds = DEFAULT_SECONDS, audience, ...rest } = input as Record<string, unknown>;
+  for (const k of Object.keys(rest)) errors.push(`Unknown setting: ${k.slice(0, 40)}.`);
+  if (typeof watchSeconds !== 'number' || !(watchSeconds >= SECONDS.min && watchSeconds <= SECONDS.max)) errors.push(`Watch each page for ${SECONDS.min} to ${SECONDS.max} seconds.`);
+  if (audience !== undefined && (typeof audience !== 'string' || !audience.trim() || audience.length > 80)) errors.push('Describe the audience in at most 80 characters.');
+  if (errors.length) return { ok: false, errors };
+  return { ok: true, settings: { watchSeconds: watchSeconds as number, ...(audience !== undefined && { audience: (audience as string).trim() }) } };
+}
+
+/** Redacts what a check saw. What cannot be redacted is counted, not kept. */
+export function keep(raw: readonly RawObservation[]): { observations: RedactedObservation[]; leftOut: number } {
+  const observations = raw.flatMap((o) => {
+    const r = redactObservation(o);
+    return r.ok ? [r.value] : [];
+  });
+  return { observations, leftOut: raw.length - observations.length };
+}
+
+/** Opens one page of the run and watches it load. Every kind of check starts here. */
+export async function openAndWatch(d: SmokeDeps, item: CapabilityItem, settings: SmokeSettings, { run, evidence, tabId, signal }: ItemContext): Promise<{ raw: RawObservation[]; sample: RuntimeSample; ctx: RunContext }> {
+  const failed = errorOfResult(await d.execute({ type: 'navigate', tabId, url: item.url }, run));
+  if (failed) throw failed;
+  // The guard allowed the page that loaded, a redirect included. The check below does not pass the controller, so it is asked here.
+  const url = await d.tabUrl(tabId);
+  const may = await d.authorize({ run, tabId, action: 'observe' });
+  if (!may.ok) throw new AgentError('POLICY_BLOCKED', may.reason, false, { scopeCode: may.code });
+  const answer = await d.pageStatus(tabId);
+  if (answer.kind === 'error_page') throw new AgentError('NAVIGATION_FAILED', 'The browser could not load the page.', true);
+  if (answer.kind === 'no_access') throw new AgentError('PERMISSION_REQUIRED', 'Allow the extension to read this site, then resume.');
+
+  const result = await d.check({ tabId, clearedUrl: url, build: 'not stated', profile: { name: 'warm', how: 'opened in the owner’s tab, with whatever the browser had stored' }, durationMs: settings.watchSeconds * 1000, targets: [], signal });
+  if (result.status !== 'complete') throw new AgentError('CONTENT_SCRIPT_UNAVAILABLE', result.reason, true);
+  const ctx: RunContext = {
+    ...evidence, checkId: item.id, area: areaOf(item.url), url: item.url, userState: 'sign-in state not checked',
+    audience: { label: settings.audience ?? 'visitors', reach: 'unknown' },
+  };
+  return { raw: [opens(ctx, result.sample, answer.status), ...sampleObservations(result.sample, [], ctx)], sample: result.sample, ctx };
+}
+
 export function quickSmoke(d: SmokeDeps): Capability<SmokeSettings> {
   return {
     id: 'quick_smoke',
     description: 'Opens each page once and checks that it answers and that its files, images, fonts and videos load.',
     actions: ['observe', 'navigate'],
     availability: async () => ({ ok: true }),
-    parseSettings(input) {
-      const errors: string[] = [];
-      if (typeof input !== 'object' || input === null || Array.isArray(input)) return { ok: false, errors: ['The settings are not valid.'] };
-      const { watchSeconds = DEFAULT_SECONDS, audience, ...rest } = input as Record<string, unknown>;
-      for (const k of Object.keys(rest)) errors.push(`Unknown setting: ${k.slice(0, 40)}.`);
-      if (typeof watchSeconds !== 'number' || !(watchSeconds >= SECONDS.min && watchSeconds <= SECONDS.max)) errors.push(`Watch each page for ${SECONDS.min} to ${SECONDS.max} seconds.`);
-      if (audience !== undefined && (typeof audience !== 'string' || !audience.trim() || audience.length > 80)) errors.push('Describe the audience in at most 80 characters.');
-      if (errors.length) return { ok: false, errors };
-      return { ok: true, settings: { watchSeconds: watchSeconds as number, ...(audience !== undefined && { audience: (audience as string).trim() }) } };
-    },
+    parseSettings: parseSmokeSettings,
     itemMs: (s) => s.watchSeconds * 1000 + LOAD_MS,
     plan: (s) => ({
       steps: [
@@ -101,29 +134,6 @@ export function quickSmoke(d: SmokeDeps): Capability<SmokeSettings> {
       localDrafts: ['Findings, with private data removed'],
       externalWrites: [],
     }),
-    async runItem(item, settings, { run, evidence, tabId, signal }) {
-      const failed = errorOfResult(await d.execute({ type: 'navigate', tabId, url: item.url }, run));
-      if (failed) throw failed;
-      // The guard allowed the page that loaded, a redirect included. The check below does not pass the controller, so it is asked here.
-      const url = await d.tabUrl(tabId);
-      const may = await d.authorize({ run, tabId, action: 'observe' });
-      if (!may.ok) throw new AgentError('POLICY_BLOCKED', may.reason, false, { scopeCode: may.code });
-      const answer = await d.pageStatus(tabId);
-      if (answer.kind === 'error_page') throw new AgentError('NAVIGATION_FAILED', 'The browser could not load the page.', true);
-      if (answer.kind === 'no_access') throw new AgentError('PERMISSION_REQUIRED', 'Allow the extension to read this site, then resume.');
-
-      const result = await d.check({ tabId, clearedUrl: url, build: 'not stated', profile: { name: 'warm', how: 'opened in the owner’s tab, with whatever the browser had stored' }, durationMs: settings.watchSeconds * 1000, targets: [], signal });
-      if (result.status !== 'complete') throw new AgentError('CONTENT_SCRIPT_UNAVAILABLE', result.reason, true);
-      const ctx: RunContext = {
-        ...evidence, checkId: item.id, area: areaOf(item.url), url: item.url, userState: 'sign-in state not checked',
-        audience: { label: settings.audience ?? 'visitors', reach: 'unknown' },
-      };
-      const raw = [opens(ctx, result.sample, answer.status), ...sampleObservations(result.sample, [], ctx)];
-      const kept: RedactedObservation[] = raw.flatMap((o) => {
-        const r = redactObservation(o);
-        return r.ok ? [r.value] : [];
-      });
-      return { observations: kept, leftOut: raw.length - kept.length };
-    },
+    runItem: async (item, settings, context) => keep((await openAndWatch(d, item, settings, context)).raw),
   };
 }

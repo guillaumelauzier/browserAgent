@@ -12,8 +12,9 @@ import { world, type World } from '../capabilityFixtures';
 let w: World;
 let send: (e: BackgroundEvent) => void = () => undefined;
 const sent: string[] = [];
+const opened: string[] = [];
 const activeTab = { tab: { id: 1, title: 'Alpha home' } };
-vi.mock('../../src/ui/hooks/useBackground', () => ({ useBackground: () => ({ activeTab, setPage: () => undefined }) }));
+vi.mock('../../src/ui/hooks/useBackground', () => ({ useBackground: () => ({ activeTab, setPage: (p: string) => void opened.push(p) }) }));
 vi.mock('../../src/ui/api/client', () => ({
   request: (req: CapabilityRequest | ProjectRequest) => {
     sent.push(req.type);
@@ -82,9 +83,29 @@ describe('RunPanel', () => {
     expect(run).toContain('Page files are missing');
   });
 
+  it('audits from a goal and leads to the report; a report that was not saved says why', async () => {
+    w.pages['/'] = { access: [{ outcome: 'fail', message: '"Search" has no name.' }] };
+    await fill('Goal', 'Audit this site for first-time buyers and draft issues');
+    await press('Fill in the form');
+    expect(host.querySelector('[data-testid=goal-notes]')!.textContent).toContain('Draft them from its report on the QA page');
+    await press('Review the plan');
+    expect(review()!.textContent).toContain('Not covered: other window sizes');
+    await press('Approve and start in the active tab', 150);
+    expect(host.querySelector('[data-testid=capability-run]')!.textContent).toContain('Not met: Controls have an accessible name');
+    await press('Open the reports');
+    expect(opened).toEqual(['qa']);
+
+    w.failReports = 'The storage is full.';
+    await press('Review the plan');
+    await press('Approve and start in the active tab', 150);
+    const run = host.querySelector('[data-testid=capability-run]')!;
+    expect(run.querySelector('[role=alert]')!.textContent).toBe('No report was saved. The storage is full.');
+    expect(run.textContent).not.toContain('Open the reports');
+  });
+
   it('offers no start for a kind of run that is not available', async () => {
-    await fill('Kind of run', 'ux_audit');
-    expect(host.textContent).toContain('Full UX audit: Not available in this version.');
+    await fill('Kind of run', 'crm_review');
+    expect(host.textContent).toContain('CRM review: Not available in this version.');
     expect(button('Review the plan')!.disabled).toBe(true);
     expect(host.textContent).not.toContain('Pages to check');
   });

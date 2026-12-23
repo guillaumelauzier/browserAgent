@@ -31,9 +31,9 @@ export function parseGoal(text: string): ParsedGoal {
   const audience = /\bfor\s+(?:my\s+|our\s+|the\s+)?([a-z][\w' -]{2,60}?)(?=\s+(?:and|on|with|then|in|at)\b|\s*[.,;!?]|\s*$)/i.exec(words)?.[1]?.trim();
   const notes: string[] = [];
   if (!capability) notes.push('The goal does not say which kind of run you want. Choose one below.');
-  if (/\b(?:mobile|phones?|tablets?|small screens?)\b/i.test(words)) notes.push('Phone and tablet sizes cannot be set yet. Pages are checked at the size of the tab.');
+  if (/\b(?:mobile|phones?|tablets?|small screens?)\b/i.test(words)) notes.push('Phone and tablet sizes cannot be set yet. Pages are checked at the current size of the window.');
   if (/\b(?:except|excluding|exclude|ignore|skip)\b/i.test(words)) notes.push('Excluded pages come from the project. Check them in the plan.');
-  if (/\bissues?\b|\btickets?\b/i.test(words)) notes.push('Issues are not drafted or posted by a run yet. Findings stay on this device.');
+  if (/\bissues?\b|\btickets?\b/i.test(words)) notes.push(capability === 'ux_audit' ? 'The run does not draft or post issues. Draft them from its report on the QA page.' : 'Issues are not drafted or posted by this kind of run. Findings stay on this device.');
   else if (/\b(?:publish|post|send|submit|email)\b/i.test(words)) notes.push('A run does not send or publish anything.');
   return { ...(capability && { capability }), urls, ...(audience && { audience }), notes };
 }

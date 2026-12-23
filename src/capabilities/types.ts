@@ -6,6 +6,7 @@
  */
 import type { FindingState } from '../qa/findings/group';
 import type { RedactedObservation } from '../qa/findings/redact';
+import type { CoverageItem } from '../qa/report/contract';
 import type { ProjectRunRef, RunPreview, ScopeAction } from '../projects/types';
 
 export const CAPABILITY_IDS = ['quick_smoke', 'ux_audit', 'retest', 'crm_review', 'job_shortlist', 'business_research'] as const;
@@ -61,6 +62,8 @@ export interface Capability<S = unknown> {
   plan(settings: S): CapabilityPlan;
   /** The work of one item. It only reads: it may be repeated after an interruption. */
   runItem(item: CapabilityItem, settings: S, ctx: ItemContext): Promise<{ observations: RedactedObservation[]; leftOut: number }>;
+  /** Set: a run that ends with at least one result is saved as a QA report (#355), with what this kind of run never covers. */
+  report?: { notCovered: readonly (Pick<CoverageItem, 'area' | 'name'> & { reason: string })[] };
 }
 
 /* ---------------- What the panel sees ---------------- */
@@ -141,6 +144,8 @@ export interface CapabilityRunView {
   /** Observations that could not be redacted and were not kept. */
   leftOut: number;
   changes?: RunChanges;
+  /** Saved as a QA report, or why it could not be. */
+  report?: { saved: true } | { saved: false; reason: string };
   startedAt: number;
   endedAt?: number;
 }

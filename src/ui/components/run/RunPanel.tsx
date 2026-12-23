@@ -121,7 +121,7 @@ export function RunPanel() {
           <Button size="sm" onClick={() => setPage('settings')}>Create a project in Settings</Button>
         </div>
       )}
-      {current.map((r) => <RunView key={r.planId} run={r} onChange={showRun} onError={setError} onAgain={again} />)}
+      {current.map((r) => <RunView key={r.planId} run={r} onChange={showRun} onError={setError} onAgain={again} onReport={() => setPage('qa')} />)}
       {projects.length > 0 && view && (
         <>
           <form className="run-form" onSubmit={(e) => { e.preventDefault(); void readGoal(); }}>
@@ -180,11 +180,11 @@ export function RunPanel() {
           </div>
         </div>
       )}
-      {past[0] && <RunView key={past[0].planId} run={past[0]} onChange={showRun} onError={setError} onAgain={again} />}
+      {past[0] && <RunView key={past[0].planId} run={past[0]} onChange={showRun} onError={setError} onAgain={again} onReport={() => setPage('qa')} />}
       {past.length > 1 && (
         <details>
           <summary>Earlier runs ({past.length - 1})</summary>
-          {past.slice(1).map((r) => <RunView key={r.planId} run={r} onChange={showRun} onError={setError} onAgain={again} />)}
+          {past.slice(1).map((r) => <RunView key={r.planId} run={r} onChange={showRun} onError={setError} onAgain={again} onReport={() => setPage('qa')} />)}
         </details>
       )}
     </Card>

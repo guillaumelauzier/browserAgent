@@ -9,12 +9,15 @@
 import type { ActiveProject, ProjectService } from '../projects/ProjectService';
 import type { ProjectRunRef } from '../projects/types';
 import { ItemRun, type ItemContext as RecoveryContext, type ItemRecord, type RecoveryItem, type RecoveryPlan, type RecoveryRepository } from '../recovery';
+import { buildSnapshot, type FindingSnapshot } from '../qa/findings/group';
+import type { RawRunFacts } from '../qa/report/contract';
 import { promptFingerprint } from '../research/loop/dispatch';
 import { AgentError } from '../shared/types/results';
 import { MAX_GOAL, parseGoal } from './goal';
 import type { CapabilityStore, RunMeta } from './store';
 import { CAPABILITY_IDS, CAPABILITY_LABELS, isCapabilityId, type Availability, type Capability, type CapabilityId, type CapabilityItem, type CapabilityOverview, type CapabilityReview, type CapabilityRunView, type GoalReading } from './types';
-import { runView, type ItemResult } from './view';
+import { reportFacts } from './report';
+import { observationsOf, runView, type ItemResult } from './view';
 
 export interface CapabilityRunsDeps {
   projects: Pick<ProjectService, 'list' | 'resolveActive' | 'preview' | 'approve' | 'start' | 'end' | 'plans'>;
@@ -26,6 +29,8 @@ export interface CapabilityRunsDeps {
   holder: string;
   browserSession: () => Promise<string>;
   emit: (run: CapabilityRunView) => void;
+  /** Saves a finished run for the QA page. Saving the same run twice does nothing. */
+  saveReport?: (facts: RawRunFacts, snapshot: FindingSnapshot, leftOut: number) => Promise<void>;
   /** Wakes the worker at this time, or never. Then call `wake`. */
   wakeAt?: (at: number | undefined) => void;
   now?: () => number;
@@ -320,8 +325,28 @@ export class CapabilityRuns {
     this.show(planId);
   }
 
+  /** Before the end is noted, so that a worker stopped in between does it again. */
+  private async saveReport(planId: string): Promise<void> {
+    const meta = await this.meta(planId, false);
+    const kind = this.find(meta.capability)?.report;
+    if (!kind || !this.d.saveReport || meta.report) return;
+    const stored = await this.d.repo.load(planId);
+    if (!stored?.items.some((i) => i.state === 'confirmed')) return;
+    let report: RunMeta['report'];
+    try {
+      const { observations, leftOut } = observationsOf(stored.items);
+      const snapshot = await buildSnapshot(observations);
+      await this.d.saveReport(reportFacts(meta, stored, snapshot, kind), snapshot, leftOut);
+      report = { saved: true };
+    } catch (e) {
+      report = { saved: false, reason: e instanceof Error ? e.message : 'The report could not be saved.' };
+    }
+    await this.d.store.patch(planId, (m) => (m.report = report));
+  }
+
   /** Also frees the tab. A plan that is stale or already ended needs nothing. */
   private async finish(planId: string, how: 'finished' | 'cancelled'): Promise<void> {
+    await this.saveReport(planId);
     await this.d.store.patch(planId, (m) => (m.endedAt ??= this.now()));
     await this.d.projects.end(planId, how).catch(() => undefined);
   }
