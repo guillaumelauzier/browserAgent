@@ -377,9 +377,11 @@ export class ExactLoop {
       return undefined;
     }
     if (!ins.generating && replyNeedsHydration(ins)) {
-      const why = !ins.assistantCount
-        ? 'The coordinator conversation has no reply yet that BrowserAgent can read.'
-        : 'A coordinator reply turn was detected but its body is not readable.';
+      const why = ins.assistantCount
+        ? 'A coordinator reply turn was detected but its body is not readable.'
+        : ins.readDiagnostic?.semanticState === 'ambiguous'
+          ? 'BrowserAgent could not identify the latest assistant reply from the conversation controls.'
+          : 'BrowserAgent could not read a coordinator reply.';
       await this.h.block(p, `${why} If the reply is finished, do not resend it. Use “Import coordinator reply” if available. Otherwise check the coordinator conversation. Nothing was typed. ${coordinatorReadQA(ins, reads, 'match')}`);
       return undefined;
     }

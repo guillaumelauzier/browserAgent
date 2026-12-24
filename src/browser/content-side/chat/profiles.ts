@@ -19,7 +19,7 @@ export interface ChatProfile {
   /** Explicit role-labelled alternate conversation wrappers, not arbitrary page text. */
   turnMessages?: { user: string[]; assistant: string[] };
   /** Narrow, read-only fallback for a landmark with unlabelled turns and distinct turn action controls. */
-  semanticActions?: { copy: string; edit: string; good: string; bad: string; audio: string; responseCopy: string };
+  semanticActions?: { copy: string; edit: string; good: string; bad: string; audio: string; regenerate: string; responseCopy: string };
   /** Elements that mean the user is signed out. */
   login: string[];
   /** Error banners inside the conversation (rate limits, failed generations). */
@@ -85,6 +85,7 @@ export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
       good: ':is(button,[role="button"]):is([data-testid="good-response-turn-action-button"],[title="Good response" i])',
       bad: ':is(button,[role="button"]):is([data-testid="bad-response-turn-action-button"],[title="Bad response" i])',
       audio: ':is(button,[role="button"]):is([aria-label="Read aloud" i],[data-testid="voice-play-turn-action-button"])',
+      regenerate: ':is(button,[role="button"]):is([aria-label="Regenerate response" i],[aria-label="Retry response" i])',
       responseCopy: ':is(button,[role="button"])[aria-label="Copy response" i]',
     },
     login: ['[data-testid="login-button"]', 'a[href*="/auth/login"]'],

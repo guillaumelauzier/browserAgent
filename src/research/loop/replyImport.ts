@@ -35,7 +35,7 @@ export function previewReply(reply: string, roster: readonly ExactRosterEntry[])
   if (problem) return { error: problem };
   if (result.warnings.length || !['json', 'code_block'].includes(result.format))
     return { error: 'Use eight labelled fenced code blocks or one unambiguous JSON assignment list.' };
-  if (new Set(result.prompts.map(x => x.text)).size !== 8)
+  if (new Set(result.prompts.map(x => x.text.replace(/\s+/g, ' ').trim())).size !== 8)
     return { error: 'Two assignments contain the same prompt. Review the original reply.' };
   return { prompts: dispatchOrder(result.prompts, roster) };
 }

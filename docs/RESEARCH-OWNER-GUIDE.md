@@ -355,11 +355,12 @@ The session tab of the coordinator is held during a rollover. Afterwards it foll
 
 #### Recover a held first wave
 
-If the coordinator has finished but the reader sees no reply or rejects a partial first wave, **do not resend** the coordinator request. The reader checks accessible names as well as explicit button markers, including alternate feedback labels or a distinct **Copy response** and **Read aloud** pair. It never infers authorship from code alone.
+If ChatGPT has finished but the reader cannot identify the latest answer, **do not resend the request**. A Read QA line showing three user controls and zero assistant controls means that authorship is unclear. Two visible code blocks alone cannot establish who wrote them or supply the other six prompts. The reader checks each turn separately for paired ratings or a distinct **Copy response** paired with **Read aloud**, **Regenerate response** or **Retry response**. It never clicks these controls.
 
-1. Check that no researcher already received the assignments outside this loop. Copy the **entire** finished answer using the answer's Copy action, including the labels and fenced blocks, or copy its complete JSON assignment list.
-2. In the linked Exact project, expand **Import coordinator reply** and paste into the local field. Choose **Preview assignments**. Review the eight researcher IDs and expand each prompt to check its text. Editing clears approval readiness. Preview sends and saves nothing.
-3. **Approve and launch 8 prompts** authorizes one sequential wave. The extension saves the reply locally, rechecks sessions, pool revision, account and Drive, then uses the normal exact queue, send verification and delivery checks. No setup or Next is sent. If preflight is held, resolve it and resume, without importing again.
+1. Confirm that you have the complete answer and that none of these prompts have already been sent, including outside the extension.
+2. In **Loop**, open the linked Exact project and expand **Import coordinator reply**. Paste the entire copied answer with headings and fenced blocks, or its complete JSON assignment object. If formatting was lost, choose **Paste one prompt per researcher**. Copy each original prompt into the field with its matching saved ID. Leave out the outer fence and heading. Do not fill gaps by guessing.
+3. Choose **Preview assignments**. Check all eight IDs and expand the prompts to verify the actual text. Editing or changing modes clears the preview. Drafts stay local to the open panel. Closing the panel discards unapproved edits.
+4. **Approve and launch 8 prompts** authorizes one sequential wave. The extension saves the approved content locally and rechecks the pool revision, sessions, account and Drive before dispatch. It uses the normal Exact queue, send verification and delivery checks. It sends no setup message or Next. If preflight pauses, resolve the issue and resume without importing again.
 
 This recovery is limited to a held, initialized first wave with four required researchers on each provider and a saved delivery register. It cannot replace an assignment or uncertain send. It cannot authenticate the origin of pasted text or detect manual submissions made outside the extension. Never paste a reply into public diagnostics.
 

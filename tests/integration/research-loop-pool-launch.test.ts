@@ -122,6 +122,28 @@ describe('owner import of a finished first reply', () => {
     expect(JSON.stringify(v.events)).not.toContain('synthetic topic');
   });
 
+  it('routes individually pasted prompts by saved ID after restart without changing whitespace or nested fences', async () => {
+    const { h, review } = await held(true);
+    const assignments = h.rp.researchers.map((r, i) => ({
+      researcher_id: r.id, prompt: '  ' + promptOf(1, i) + '\n```text\ncode\n```  ',
+    }));
+    const duplicate = assignments.map(x => ({ ...x }));
+    duplicate[1]!.prompt = duplicate[0]!.prompt.trim();
+    const submit = (items: typeof assignments) => h.engine.importReply(h.id, {
+      ...review, reply: JSON.stringify({ assignments: items }),
+    });
+    await expect(submit(duplicate)).rejects.toThrow(/same prompt/);
+    await expect(submit(assignments.slice(1))).rejects.toThrow();
+    expect(h.typed()).toEqual([]);
+    await submit([...assignments].reverse());
+    h.restart();
+    await h.until(async () => (await h.engine.view(h.id)).assignments.filter(a => a.status === 'completed').length === 8);
+    await h.until(p => p.status === 'awaiting_user');
+    expect(h.submitted()).toEqual(h.rp.researchers.map((r, i) => ({
+      url: r.conversationUrl, text: assignments[i]!.prompt,
+    })));
+  });
+
   it('refuses a stale preview, duplicate, incomplete, oversized or truncated inputs without typing', async () => {
     const { h, review } = await held();
     for (const reply of ['', 'x'.repeat(1_000_001), waveReply(1, LABELS.slice(0, 7)),
