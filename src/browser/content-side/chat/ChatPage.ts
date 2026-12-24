@@ -198,25 +198,55 @@ export class ChatPage {
       }
       return true;
     };
-    const controls = (root: Element, selector: string) => Array.from(root.querySelectorAll(selector)).filter(mounted);
+    // Prefer provider IDs and labelled controls. Some button variants expose
+    // their names through aria-labelledby or a screen-reader-only span.
+    const names = new Map<string, RegExp>([
+      [a.good, /^(?:good response|good answer|like response|thumbs up|helpful|like)$/i],
+      [a.bad, /^(?:bad response|bad answer|dislike response|thumbs down|not helpful|dislike)$/i],
+      [a.copy, /^copy(?: message| response)?$/i], [a.edit, /^edit (?:message|prompt)$/i],
+      [a.audio, /^read aloud$/i], [a.regenerate, /^(?:regenerate|retry) response$/i], [a.responseCopy, /^copy response$/i],
+    ]);
+    const buttons = Array.from(main.querySelectorAll('button, [role="button"]')).filter(el => !el.closest(TURN_EXCLUDED));
+    if (buttons.length > 1000) return { ...result, state: 'ambiguous' };
+    const cache = new Map<string, Element[]>();
+    const labels = buttons.map(el => accessibleName(el));
+    const controls = (root: Element, selector: string) => {
+      let matches = cache.get(selector);
+      if (!matches) {
+        const name = names.get(selector);
+        matches = buttons.filter((el, i) => (el.matches(selector) || name?.test(labels[i]!)) && mounted(el));
+        cache.set(selector, matches);
+      }
+      return root === main ? matches : matches.filter(el => root.contains(el));
+    };
     const edits = controls(main, a.edit);
+    // Rating controls and response-specific controls can coexist in one
+    // history. Match complete pairs locally, never across turn boundaries.
     const goods = controls(main, a.good);
     const bads = controls(main, a.bad);
-    result.userAnchors = Math.min(9_999, edits.length);
-    result.assistantAnchors = Math.min(9_999, goods.length);
-    if (!edits.length && !goods.length && !bads.length) return { ...result, state: 'no_controls' };
+    const copies = controls(main, a.copy);
+    const responseCopies = controls(main, a.responseCopy);
+    const audio = controls(main, a.audio);
+    const regenerate = controls(main, a.regenerate);
+    const anchors = [...edits, ...goods, ...bads, ...responseCopies, ...audio, ...regenerate];
+    result.userAnchors = edits.length;
+    result.assistantAnchors = Math.max(goods.length, responseCopies.length);
+    if (!anchors.length) return { ...result, state: 'no_controls' };
     const ambiguous = (): SemanticTurns => ({ ...result, turns: [], state: 'ambiguous' });
-    // Require user edit controls too. An assistant-only fragment cannot prove
-    // there is no newer question waiting. No unbounded ancestor traversal.
-    if (!edits.length || goods.length !== bads.length || edits.length + goods.length > MAX_SEMANTIC_TURNS) return ambiguous();
-
-    const anchors = [...edits, ...goods, ...bads];
+    // Copy response is also Copy. All other roles must use distinct elements.
+    if (!edits.length || goods.length !== bads.length ||
+        edits.length + result.assistantAnchors > MAX_SEMANTIC_TURNS ||
+        new Set(anchors).size !== anchors.length ||
+        copies.some(el => anchors.includes(el) && !responseCopies.includes(el))) return ambiguous();
     // Include visible control-only/attachment siblings, not only text.
     const meaningful = (el: Element) => !!collapse(el.textContent) || !!el.matches('pre, img, canvas, video, iframe, button, [role="button"], [contenteditable="true"], textarea, input') ||
       !!el.querySelector('pre, img, canvas, video, iframe, button, [role="button"], [contenteditable="true"], textarea, input');
     const rawText = (el: Element) => Array.from(el.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && !!collapse(node.textContent));
     const turns: SemanticTurn[] = [];
-    for (const anchor of [...edits, ...goods]) {
+    const matched = new Set<Element>();
+    for (const anchor of [...edits, ...goods, ...responseCopies]) {
+      if (matched.has(anchor)) continue; // already counted with the ratings
+      if (turns.length >= MAX_SEMANTIC_TURNS) return ambiguous();
       const role = edits.includes(anchor) ? 'user' : 'assistant';
       let toolbar: Element | undefined;
       let ancestor = anchor.parentElement;
@@ -225,15 +255,20 @@ export class ChatPage {
         const good = controls(ancestor, a.good).length;
         const bad = controls(ancestor, a.bad).length;
         const copy = controls(ancestor, a.copy).length;
-        if (edit > 1 || good > 1 || bad > 1 || copy > 1 ||
-            (role === 'user' ? good || bad : edit)) break;
-        if (copy === 1 && (role === 'user' ? edit === 1 : good === 1 && bad === 1)) {
-          // The toolbar must not include the message body or an editor.
+        const response = controls(ancestor, a.responseCopy).length;
+        const read = controls(ancestor, a.audio).length;
+        const retry = controls(ancestor, a.regenerate).length;
+        if (edit > 1 || good > 1 || bad > 1 || copy > 1 || read > 1 || retry > 1 ||
+            (role === 'user' ? good || bad || response || read || retry : edit)) break;
+        // A partial rating pair is never repaired with another action.
+        const assistantPair = good || bad ? good === 1 && bad === 1 : response === 1 && !!(read || retry);
+        if (copy === 1 && (role === 'user' ? edit === 1 : assistantPair)) {
           if (!ancestor.querySelector('pre, textarea, input, [contenteditable="true"]')) toolbar = ancestor;
           break;
         }
       }
       if (!toolbar) return ambiguous();
+      for (const action of anchors) if (toolbar.contains(action)) matched.add(action);
 
       // Find exactly one substantive body immediately before the action
       // cluster, allowing only empty layout wrappers. Do not climb through
@@ -263,6 +298,8 @@ export class ChatPage {
       turns.push(turn);
     }
 
+    if (matched.size !== anchors.length) return ambiguous();
+    result.assistantAnchors = turns.length - edits.length;
     turns.sort((x, y) => precedes(x.wrapper, y.wrapper) ? -1 : 1);
     // All detected turns must be siblings belonging to one conversation
     // list. Reject a hidden/virtualized fragment with a skipped or unlabelled

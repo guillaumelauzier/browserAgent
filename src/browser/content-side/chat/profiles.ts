@@ -19,7 +19,7 @@ export interface ChatProfile {
   /** Explicit role-labelled alternate conversation wrappers, not arbitrary page text. */
   turnMessages?: { user: string[]; assistant: string[] };
   /** Narrow, read-only fallback for a landmark with unlabelled turns and distinct turn action controls. */
-  semanticActions?: { copy: string; edit: string; good: string; bad: string };
+  semanticActions?: { copy: string; edit: string; good: string; bad: string; audio: string; regenerate: string; responseCopy: string };
   /** Elements that mean the user is signed out. */
   login: string[];
   /** Error banners inside the conversation (rate limits, failed generations). */
@@ -80,10 +80,13 @@ export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
     // Require BOTH sides, Copy, and unambiguous bounded sibling bodies in ChatPage.
     // Names are exact, never text substring guesses or arbitrary code blocks.
     semanticActions: {
-      copy: ':is(button,[role="button"]):is([data-testid="copy-turn-action-button"],[aria-label="Copy"],[aria-label="Copy response"],[aria-label="Copy message"])',
+      copy: ':is(button,[role="button"]):is([data-testid="copy-turn-action-button"],[aria-label="Copy"],[aria-label="Copy response" i],[aria-label="Copy message"])',
       edit: ':is(button,[role="button"]):is([data-testid="edit-turn-action-button"],[aria-label="Edit message"],[aria-label="Edit prompt"])',
-      good: ':is(button,[role="button"]):is([data-testid="good-response-turn-action-button"],[aria-label="Good response"])',
-      bad: ':is(button,[role="button"]):is([data-testid="bad-response-turn-action-button"],[aria-label="Bad response"])',
+      good: ':is(button,[role="button"]):is([data-testid="good-response-turn-action-button"],[title="Good response" i])',
+      bad: ':is(button,[role="button"]):is([data-testid="bad-response-turn-action-button"],[title="Bad response" i])',
+      audio: ':is(button,[role="button"]):is([aria-label="Read aloud" i],[data-testid="voice-play-turn-action-button"])',
+      regenerate: ':is(button,[role="button"]):is([aria-label="Regenerate response" i],[aria-label="Retry response" i])',
+      responseCopy: ':is(button,[role="button"])[aria-label="Copy response" i]',
     },
     login: ['[data-testid="login-button"]', 'a[href*="/auth/login"]'],
     errors: ['[data-testid="conversation-error"]', '.text-token-text-error'],

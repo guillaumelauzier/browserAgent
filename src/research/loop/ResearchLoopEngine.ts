@@ -1,3 +1,4 @@
+import { canImportFirstReply, previewReply, type ReplyImport } from './replyImport';
 import { poolLaunchProblem, proposalProblem, poolBriefing, launchIntentProblem, type PoolLaunchInput } from './poolLaunch';
 import { AgentError, toActionError } from '../../shared/types/results';
 import { createLogger } from '../../shared/logging/logger';
@@ -386,6 +387,8 @@ export class ResearchLoopEngine {
     const exactRoster = isExactMode(detail.project.config) ? (await this.exactLoop().roster(detail.project).catch(() => [])).map((r) => ({ id: r.id, label: r.label, provider: r.provider, usable: r.usable })) : undefined;
     return {
       ...(exactRoster && { exactRoster }),
+      ...(rp && canImportFirstReply(detail) && !poolLaunchProblem(detail.project, rp) &&
+        !launchIntentProblem(detail.project, rp) && { importPoolRevision: rp.revision }),
       ...detail,
       nextAction: nextAction(detail),
       ops,
@@ -492,6 +495,34 @@ export class ResearchLoopEngine {
       await this.event(p, 'success', 'Configuration from the coordinator accepted.');
       await this.save(p);
       await this.d.sessionTabs?.reconcile().catch(() => undefined);
+      return this.beginSessionCheck(p);
+    });
+  }
+
+  /** Explicit local recovery only. Re-check the saved destinations and run normal preflight. */
+  importReply(id: string, input: ReplyImport): Promise<LoopProject> {
+    return this.locked(id, async () => {
+      const p = await this.project(id);
+      const detail = (await this.d.repo.detail(id))!;
+      if (!input || input.expectedUpdatedAt !== p.updatedAt || !canImportFirstReply(detail) || this.stopping(p))
+        throw new AgentError('INVALID_STATE', 'Review the held first wave again. No existing send can be replaced.');
+      const rp = await this.pool(p);
+      const problem = poolLaunchProblem(p, rp) ?? launchIntentProblem(p, rp);
+      if (problem || rp.revision !== input.registryRevision)
+        throw new AgentError('INVALID_STATE', problem ?? 'The saved researcher pool changed. Review it again.');
+      await this.assertIsolated(id, p.config, rp);
+      if (await rolloverHolds(p, this.d.orchestration?.rollover))
+        throw new AgentError('INVALID_STATE', 'Finish the coordinator rollover before importing.');
+      const preview = previewReply(input.reply, await this.exactLoop().roster(p));
+      if (!preview.prompts) throw new AgentError('INVALID_ACTION', preview.error);
+      p.exactPoolLaunch = { registryProjectId: rp.id, registryRevision: rp.revision,
+        requiredIds: rp.researchers.map(r => r.id), pendingReply: input.reply };
+      p.config.dispatchMode = 'sequential';
+      p.autoContinue = false;
+      p.autoContinueLimit = 0;
+      p.autoRoundsStarted = 0;
+      p.orchestration!.roundAfterCheck = true;
+      await this.event(p, 'info', 'Owner approved a local reply for one wave. Checking sessions and Drive before dispatch.');
       return this.beginSessionCheck(p);
     });
   }

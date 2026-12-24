@@ -229,6 +229,38 @@ export class ExactLoop {
       await this.h.event(p, 'warning', `The coordinator is now generation ${rp.coordinator.active.generation}; the loop follows the active coordinator conversation.`, { session: 'coordinator' });
     }
     const last = detail.rounds.filter((r) => r.exact).sort((a, b) => a.seq - b.seq).at(-1);
+    // An approved import survives preflight and a worker restart. Reuse a rejected first round only.
+    const imported = p.exactPoolLaunch?.pendingReply;
+    if (imported !== undefined) {
+      if (detail.assignments.length || detail.rounds.length > 1 || (last && (last.seq !== 1 ||
+          !['rejected', 'requesting'].includes(last.state) || last.exact?.recordedAt)))
+        return this.h.block(p, 'The wave changed before import. Review existing work.');
+      const round: LoopRound = last ?? { id: this.h.newId(), projectId: p.id, seq: 1, state: 'requesting',
+        turnIds: [], warnings: [], startedAt: this.h.now(), exact: { source: 'import' } };
+      if (last?.state === 'requesting') {
+        const saved = await this.h.repo.getTurn(last.turnIds.at(-1)!);
+        if (last.exact?.source !== 'import' || !saved || saved.kind !== 'adopt' || saved.state !== 'replied' || saved.reply !== imported)
+          return this.h.block(p, 'The saved reply changed. Review the first wave.');
+      } else {
+        const turn = await this.h.newTurn(p, 'coordinator', 'adopt', '', { roundId: round.id, noMarker: true });
+        turn.state = 'replied';
+        turn.reply = imported;
+        turn.repliedAt = turn.updatedAt = this.h.now();
+        // No fabricated browser observations, message counts or Send acknowledgement.
+        await this.h.repo.putTurn(turn);
+        round.turnIds.push(turn.id);
+        round.exact = { source: 'import' };
+        round.state = 'requesting';
+        delete round.error;
+        await this.h.repo.putRound(round);
+      }
+      delete p.exactPoolLaunch!.pendingReply;
+      p.currentRoundId = round.id;
+      p.phase = 'requesting_next';
+      p.corrections = 0;
+      await this.h.event(p, 'info', 'Using the owner-imported coordinator reply. No coordinator message sent.', { roundId: round.id });
+      return;
+    }
     // A saved requesting round survives a worker interruption before the project save.
     if (p.exactPoolLaunch && !p.currentRoundId && last?.seq === 1 && last.state === 'requesting') {
       p.currentRoundId = last.id;
@@ -345,10 +377,12 @@ export class ExactLoop {
       return undefined;
     }
     if (!ins.generating && replyNeedsHydration(ins)) {
-      const why = !ins.assistantCount
-        ? 'The coordinator conversation has no reply yet that BrowserAgent can read.'
-        : 'A coordinator reply turn was detected but its body is not readable.';
-      await this.h.block(p, `${why} If a finished reply is visible, do not resend it. Otherwise ask ChatGPT for the research prompts, then start again. Nothing was typed. ${coordinatorReadQA(ins, reads, 'match')}`);
+      const why = ins.assistantCount
+        ? 'A coordinator reply turn was detected but its body is not readable.'
+        : ins.readDiagnostic?.semanticState === 'ambiguous'
+          ? 'BrowserAgent could not identify the latest assistant reply from the conversation controls.'
+          : 'BrowserAgent could not read a coordinator reply.';
+      await this.h.block(p, `${why} If the reply is finished, do not resend it. Use “Import coordinator reply” if available. Otherwise check the coordinator conversation. Nothing was typed. ${coordinatorReadQA(ins, reads, 'match')}`);
       return undefined;
     }
     const pendingReply = ins.generating || ins.userCount > ins.assistantCount;

@@ -24,6 +24,8 @@ export interface PoolLaunchIntent {
   requiredIds: string[];
   /** Prepare is the one explicit, reviewed exception to the normal Exact startup. */
   briefing?: string;
+  /** Owner-approved local first reply, consumed once after preflight. */
+  pendingReply?: string;
 }
 
 export const isResearchConfig = (value: unknown): boolean => isRecord(value) && value.type === 'research_config';

@@ -196,6 +196,7 @@ export type UiRequest =
   | { type: 'loopLaunchPool'; id: string; input: import('../../research/loop/poolLaunch').PoolLaunchInput }
   | { type: 'loopInitialize'; id: string; reinitialize?: boolean }
   | { type: 'loopConfirmConfig'; id: string; accept: boolean }
+  | { type: 'loopImportReply'; id: string; input: import('../../research/loop/replyImport').ReplyImport }
   | { type: 'loopStart'; id: string }
   | { type: 'loopPause'; id: string }
   | { type: 'loopResume'; id: string }
@@ -459,6 +460,7 @@ export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap, Qa
   loopLaunchPool: LoopProject;
   loopInitialize: LoopProject;
   loopConfirmConfig: LoopProject;
+  loopImportReply: LoopProject;
   loopStart: LoopProject;
   loopPause: LoopProject;
   loopResume: LoopProject;

@@ -380,6 +380,22 @@ describe('Exact coordinator adoption: read QA and identity', () => {
     expect(reason).not.toContain('Synthetic private');
   });
 
+  it('directs an ambiguous three-edit, two-block page to manual recovery without claiming the reply is absent', async () => {
+    const f = await fixture();
+    f.inspect.mockResolvedValue({
+      ...f.base, userCount: 0, assistantCount: 0, lastAssistantText: '',
+      readDiagnostic: { ...counts, main: 1, roleMain: 0, articles: 0, markdown: 0, pre: 2, frames: 1,
+        semanticUserAnchors: 3, semanticAssistantAnchors: 0 },
+    });
+    await f.loop.rereadLatest(f.p, f.round);
+    const reason = f.block.mock.calls[0]![1];
+    expect(reason).toContain('could not identify the latest assistant reply');
+    expect(reason).toContain('Import coordinator reply');
+    expect(reason).toContain('semantic-anchors(user/assistant)=3/0');
+    expect(f.newTurn).not.toHaveBeenCalled();
+    expect(f.h.typed()).toEqual([]);
+  });
+
   it('holds immediately when the inspected conversation has drifted, even if it contains a finished eight-prompt reply', async () => {
     const f = await fixture();
     const wrong = chatgptUrl('fixture-qa-other');
