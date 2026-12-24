@@ -58,6 +58,9 @@ const now = () => Date.now();
 // Only fixed classifications cross the worker boundary. Browser errors can
 // contain full callback URLs, account identifiers or authorization parameters.
 const signInFailures = {
+  oauth_chrome_profile: 'Chrome could not use the signed-in profile.',
+  oauth_chrome_client: 'Chrome rejected the extension OAuth client.',
+  oauth_chrome_unknown: 'Chrome returned no Google authorization.',
   oauth_cancelled: 'Google sign-in was cancelled.',
   oauth_denied: 'Google access was denied (access_denied). Check account eligibility and consent.',
   oauth_policy: 'Google blocked this account or OAuth app by policy.',
@@ -74,10 +77,12 @@ function signInError(kind: SignInFailure): AgentError {
   return new AgentError('AUTH_REQUIRED', signInFailures[kind], kind !== 'oauth_callback', { kind });
 }
 
-function providerFailure(error: unknown): AgentError {
+function providerFailure(error: unknown, native = false): AgentError {
   if (error instanceof AgentError && error.code === 'PERMISSION_REQUIRED')
     return new AgentError('PERMISSION_REQUIRED', 'Chrome sign-in is unavailable. Allow Google access, then reload the extension if Chrome has already granted access.', true, { kind: 'permission_refused' });
   const code = (error instanceof Error ? error.message : typeof error === 'string' ? error : '').slice(0, 1024);
+  if (native && /not signed in|sign.in (?:is )?disabled|primary account|no signed.in|user not signed/i.test(code)) return signInError('oauth_chrome_profile');
+  if (native && /invalid_client|unauthorized_client|deleted_client|disabled_client|(?:invalid|bad|missing) (?:oauth2? )?client|redirect.uri.mismatch/i.test(code)) return signInError('oauth_chrome_client');
   if (/redirect_uri_mismatch|redirect uri mismatch/i.test(code)) return signInError('oauth_redirect');
   if (/invalid_client|unauthorized_client|deleted_client|disabled_client|invalid client id|bad client id/i.test(code)) return signInError('oauth_client');
   if (/admin_policy_enforced|org_internal|restricted_client|disallowed_useragent/i.test(code)) return signInError('oauth_policy');
@@ -85,7 +90,7 @@ function providerFailure(error: unknown): AgentError {
   if (/consent_required|interaction_required|login_required|account_selection_required|user is not signed in/i.test(code)) return signInError('oauth_consent');
   if (/cancelled|canceled|window was closed|closed by the user/i.test(code)) return signInError('oauth_cancelled');
   if (/authorization page could not be loaded|could not load|network error/i.test(code)) return signInError('oauth_window');
-  return signInError('oauth_unknown');
+  return signInError(native ? 'oauth_chrome_unknown' : 'oauth_unknown');
 }
 
 /**
@@ -103,9 +108,10 @@ export class ChromeIdentityStrategy implements TokenStrategy {
     try {
       res = await this.identity.getAuthToken({ interactive, scopes });
     } catch (e) {
-      throw interactive ? providerFailure(e) : new AgentError('AUTH_REQUIRED', 'Connect your Google account (Data tab).', true, { kind: 'not_signed_in' });
+      throw interactive ? providerFailure(e, true) : new AgentError('AUTH_REQUIRED', 'Connect your Google account (Data tab).', true, { kind: 'not_signed_in' });
     }
     const token = typeof res === 'string' ? res : res?.token;
+    if (!token && interactive) throw signInError('oauth_chrome_unknown');
     if (!token) throw new AgentError('AUTH_REQUIRED', 'Google did not return a token.', true, { kind: 'not_signed_in' });
     const granted = typeof res === 'object' && res?.grantedScopes ? res.grantedScopes : scopes;
     // Chrome refreshes cached tokens itself; treat ours as short-lived.
@@ -207,6 +213,8 @@ export interface GoogleAuthStatus {
   /** For the web flow: the redirect URI to register in Google Cloud. */
   redirectUrl?: string;
   clientId?: string;
+  /** The owner can restore the built-in Chrome client from web setup. */
+  hasChromeClient?: boolean;
   /**
    * The connected account (#5 items 2, 9). `email` is shown in Settings and
    * the setup wizard only; `known: false` when the identity scopes were not
@@ -217,6 +225,7 @@ export interface GoogleAuthStatus {
 
 const GRANT_KEY = 'google.grant';
 const CLIENT_KEY = 'google.clientId';
+const WEB_CLIENT_ID = /^[\w.-]+\.apps\.googleusercontent\.com$/;
 /**
  * Set by Disconnect, cleared only by a successful interactive Connect (owner decision 2026-12-20).
  * chrome.storage.local, so it survives a worker and a browser restart. Holds `true` or `false`
@@ -321,24 +330,38 @@ export class GoogleAuth {
 
   private async clientId(): Promise<string | undefined> {
     const v = (await this.d.local.get(CLIENT_KEY))[CLIENT_KEY];
-    return typeof v === 'string' && v ? v : undefined;
+    // A plain saved ID from an older build must never override a built-in client.
+    if (v && typeof v === 'object' && 'method' in v && v.method === 'webAuthFlow' && 'clientId' in v) {
+      return typeof v.clientId === 'string' && WEB_CLIENT_ID.test(v.clientId) && v.clientId !== this.d.manifestClientId ? v.clientId : undefined;
+    }
+    return !this.d.manifestClientId && typeof v === 'string' && v ? v : undefined;
   }
 
   async setClientId(clientId: string): Promise<GoogleAuthStatus> {
     const v = clientId.trim();
-    if (v && !/^[\w.-]+\.apps\.googleusercontent\.com$/.test(v)) {
+    if (v && !WEB_CLIENT_ID.test(v)) {
       throw new AgentError('INVALID_ACTION', 'That does not look like a Google OAuth client ID (…apps.googleusercontent.com).');
     }
-    await this.d.local.set({ [CLIENT_KEY]: v });
+    if (this.d.manifestClientId) {
+      if (v === this.d.manifestClientId) throw new AgentError('INVALID_ACTION', 'Choose a separate Web application client.', false, { kind: 'oauth_chrome_client' });
+      if (this.flight || (await this.status()).connected) throw new AgentError('INVALID_ACTION', 'Finish sign-in and disconnect before changing clients.', false, { kind: 'client_in_use' });
+    }
     this.forget();
     await this.d.session.remove(GRANT_KEY);
+    if (this.d.manifestClientId) {
+      // Switching clients requires a new explicit Connect, including after a restart.
+      this.disconnectedMemo = true;
+      await this.d.local.set({ [CLIENT_KEY]: v ? { method: 'webAuthFlow', clientId: v } : '', [DISCONNECTED_KEY]: true });
+    } else {
+      await this.d.local.set({ [CLIENT_KEY]: v });
+    }
     return this.status();
   }
 
   private async strategy(freshConsent = false): Promise<TokenStrategy | null> {
     if (this.d.strategy) return this.d.strategy;
-    if (this.d.manifestClientId) return new ChromeIdentityStrategy(this.d.identity);
     const id = await this.clientId();
+    if (!id && this.d.manifestClientId) return new ChromeIdentityStrategy(this.d.identity);
     return id ? new WebAuthFlowStrategy(this.d.identity, id, randomState, freshConsent) : null;
   }
 
@@ -375,7 +398,8 @@ export class GoogleAuth {
     const g = await this.cached();
     const st: GoogleAuthStatus = { method: s?.method ?? null, configured: !!s, connected: !!g && g.expiresAt > now(), scopes: g?.scopes ?? [] };
     if (st.connected) st.account = { known: !!g?.account?.accountId, ...(g?.account?.accountEmail && { email: g.account.accountEmail }) };
-    if (!this.d.manifestClientId && !this.d.strategy) {
+    if (this.d.manifestClientId && !this.d.strategy) st.hasChromeClient = true;
+    if (!this.d.strategy && s?.method !== 'chrome') {
       st.redirectUrl = this.d.identity.getRedirectURL();
       const id = await this.clientId();
       if (id) st.clientId = id;

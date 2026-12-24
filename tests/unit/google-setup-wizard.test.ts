@@ -254,6 +254,58 @@ describe('Google Connect recovery (#435)', () => {
     expect((err as AgentError).message).not.toContain(GOOGLE_RAW);
     expect((await d.google.status()).connected).toBe(false);
   });
+  it.each([
+    ['The user is not signed in.', 'oauth_chrome_profile'],
+    ['Invalid OAuth2 Client ID', 'oauth_chrome_client'],
+    ['OAuth2 request failed', 'oauth_chrome_unknown'],
+    ['', 'oauth_chrome_unknown'],
+    ['admin_policy_enforced', 'oauth_policy'],
+  ])('handles native Chrome failure without a window (%#)', async (reason, kind) => {
+    const google = new GoogleAuth({ identity: { ...identity, getAuthToken: async () => {
+      if (reason) throw new Error(reason + ' ' + GOOGLE_RAW);
+      return {};
+    } }, session: new Area(), local: new Area(), manifestClientId: 'native.apps.googleusercontent.com' });
+    const err = await routeData({ type: 'googleConnect' }, { google } as DataDeps).catch(e => e as AgentError);
+    const problem = classifyWizardError(err, 'connect');
+    expect(problem.kind).toBe(kind);
+    expect(problem.fix).not.toContain('redirect URI');
+    expect((err as AgentError).message).not.toContain(GOOGLE_RAW);
+  });
+
+  it('requires explicit Web selection on a Chrome build, survives restart and supports restoring Chrome', async () => {
+    const local = new Area();
+    const session = new Area();
+    const clientId = 'web.apps.googleusercontent.com';
+    const manifestClientId = 'native.apps.googleusercontent.com';
+    await local.set({ 'google.clientId': clientId });
+    const requests: URLSearchParams[] = [];
+    const restart = () => new GoogleAuth({ local, session, manifestClientId, revoke: async () => undefined, identity: {
+      ...identity, launchWebAuthFlow: async ({ url }) => {
+        const q = new URL(url).searchParams;
+        requests.push(q);
+        return identity.getRedirectURL() + '#access_token=fixture&state=' + q.get('state');
+      },
+    } });
+    let google = restart();
+    expect((await google.status()).method).toBe('chrome');
+    await expect(google.setClientId(manifestClientId)).rejects.toMatchObject({ code: 'INVALID_ACTION' });
+    await expect(routeData({ type: 'googleSetClientId', clientId }, { google } as DataDeps))
+      .resolves.toMatchObject({ hasChromeClient: true, method: 'webAuthFlow', clientId, redirectUrl: identity.getRedirectURL() });
+    google = restart();
+    await expect(google.getToken([SCOPES.driveReadonly])).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+    expect(requests).toHaveLength(0);
+    const status = await routeLoop({ type: 'loopDriveConnect', content: true }, { google, engine: {} as LoopDeps['engine'] });
+    expect(status).toMatchObject({ method: 'webAuthFlow', metadata: true, content: true });
+    expect(status).not.toHaveProperty('clientId');
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.get('client_id')).toBe(clientId);
+    expect(requests[0]!.get('scope')!.split(' ')).toEqual([SCOPES.driveMetadata, SCOPES.driveReadonly, 'openid', 'email']);
+    await expect(google.setClientId('')).rejects.toMatchObject({ details: { kind: 'client_in_use' } });
+    await google.disconnect();
+    await google.setClientId('');
+    expect(await restart().status()).toMatchObject({ method: 'chrome', connected: false });
+  });
+
   it('bounds silent renewal and launches interactive Drive recovery only on request', async () => {
     const calls: Parameters<IdentityApi['launchWebAuthFlow']>[0][] = [];
     const d = await setup(async opts => {

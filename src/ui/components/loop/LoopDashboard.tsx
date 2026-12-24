@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { awaitingImportedDispatch } from '../../../research/loop/replyImport';
 import { PLATFORM_ORIGINS } from '../../../research/loop/identity';
 import { ASSIGNMENT_STATUS_LABEL, LOOP_AGENTS, SESSION_LABEL, type AssignmentStatus, type ChatTurn, type LoopAgent, type LoopAssignment, type LoopProjectView, type LoopSessionKey } from '../../../research/loop/types';
 import { requestGooglePermissions } from '../../api/googlePermissions';
@@ -142,7 +143,7 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
   const { project: p, rounds, assignments, turns, events } = view;
   const round = rounds.find((r) => r.id === p.currentRoundId);
   const preWave = !p.currentRoundId && !rounds.length;
-  const pendingReply = p.exactPoolLaunch?.pendingReply !== undefined;
+  const pendingReply = awaitingImportedDispatch(p, round);
   const driveHold = pendingReply && !!p.blockedReason?.includes('Google Drive:') && ['awaiting_user', 'paused'].includes(p.status);
   const recovery = driveRecovery?.id === p.id && driveRecovery.at === p.updatedAt ? driveRecovery : undefined;
   const requiresDriveContent = !!p.orchestration || p.config.protocol === 'exact' || p.config.verification.mode === 'content';
@@ -363,7 +364,7 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
               Stop
             </Button>
           )}
-          {p.initializedAt && !finished && (
+          {p.initializedAt && !finished && !pendingReply && (!round || round.state === 'completed') && (
             <Button size="sm" disabled={busy} onClick={() => void act({ type: 'loopRequestNext', id })}>
               Request Next manually
             </Button>

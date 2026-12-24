@@ -130,6 +130,7 @@ describe('owner import of a finished first reply', () => {
     const p = await h.until(x => x.status === 'awaiting_user');
     expect(p.blockedReason).toContain('Google Drive');
     expect(p.exactPoolLaunch?.pendingReply).toBe(review.reply);
+    await expect(h.engine.requestNext(h.id)).rejects.toThrow(/approved reply is saved/);
     expect(h.typed()).toEqual([]);
     h.restart();
     await expect(h.engine.verifyNow(h.id)).rejects.toThrow();
@@ -137,6 +138,31 @@ describe('owner import of a finished first reply', () => {
     const checked = await h.engine.verifyNow(h.id);
     expect(checked.status).toBe('awaiting_user');
     expect(checked.exactPoolLaunch?.pendingReply).toBe(review.reply);
+    expect(h.typed()).toEqual([]);
+    await h.engine.resume(h.id);
+    await h.until(async () => (await h.engine.view(h.id)).assignments.filter(a => a.status === 'completed').length === 8);
+    await h.until(x => x.status === 'awaiting_user');
+    expect(h.submitted()).toEqual(h.rp.researchers.map((r, i) => ({ url: r.conversationUrl, text: promptOf(1, i) })));
+    expect(h.nextAt).toEqual([]);
+  });
+
+  it('recovers request 1 after approval became an adopt turn and Drive failed before dispatch', async () => {
+    const { h, review } = await held();
+    await h.engine.importReply(h.id, review);
+    await h.until(p => p.phase === 'requesting_next');
+    h.drive.failures.set('*', 'auth');
+    const p = await h.until(x => x.status === 'awaiting_user');
+    expect(p.blockedReason).toContain('Nothing was dispatched');
+    expect(p.exactPoolLaunch?.pendingReply).toBeUndefined();
+    const v = await h.engine.view(h.id);
+    expect(v.rounds).toHaveLength(1);
+    expect(v.rounds[0]?.exact?.source).toBe('import');
+    await expect(h.engine.requestNext(h.id)).rejects.toThrow(/approved reply is saved/);
+    h.restart();
+    await expect(h.engine.verifyNow(h.id)).rejects.toThrow();
+    h.drive.failures.clear();
+    expect((await h.engine.verifyNow(h.id)).status).toBe('awaiting_user');
+    expect((await h.engine.view(h.id)).assignments).toHaveLength(0);
     expect(h.typed()).toEqual([]);
     await h.engine.resume(h.id);
     await h.until(async () => (await h.engine.view(h.id)).assignments.filter(a => a.status === 'completed').length === 8);

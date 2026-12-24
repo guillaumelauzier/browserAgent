@@ -64,7 +64,7 @@ export function stepState(step: WizardStep, current: WizardStep, f: WizardFacts)
   return canOpen(step, f) ? 'open' : 'locked';
 }
 
-export type WizardErrorKind = SignInFailure | SheetsDiagnosticKind | 'permission_refused' | 'invalid_client_id' | 'not_configured' | 'invalid_link';
+export type WizardErrorKind = SignInFailure | 'client_in_use' | SheetsDiagnosticKind | 'permission_refused' | 'invalid_client_id' | 'not_configured' | 'invalid_link';
 
 export interface WizardError {
   kind: WizardErrorKind;
@@ -74,6 +74,10 @@ export interface WizardError {
 }
 
 const ERRORS: Record<WizardErrorKind, Omit<WizardError, 'kind'>> = {
+  client_in_use: { title: 'Google client in use', fix: 'Finish the current sign-in and disconnect before changing clients.' },
+  oauth_chrome_profile: { title: 'Chrome profile unavailable', fix: 'Check that this Chrome profile is signed in to the authorized Google account and browser sign-in is enabled.' },
+  oauth_chrome_client: { title: 'Check the Chrome OAuth client', fix: 'Match the Chrome extension client to this installation’s extension ID. Web sign-in requires a separate Web application client ID.' },
+  oauth_chrome_unknown: { title: 'Chrome returned no authorization', fix: 'Check the signed-in Chrome profile and the extension ID registered in Google Cloud. Review Google setup to use a separate Web application client.' },
   oauth_cancelled: { title: 'Sign-in cancelled', fix: 'Keep the Google window open until Chrome returns you to the extension. Click Connect Google to try again.' },
   oauth_denied: { title: 'Access denied', fix: 'Choose an eligible Google account and review the requested permissions. If the app is in testing, check the test-user list in Google Cloud.' },
   oauth_policy: { title: 'Account or app restricted', fix: 'Check the OAuth audience and Workspace administrator restrictions. Retrying cannot override a policy restriction.' },

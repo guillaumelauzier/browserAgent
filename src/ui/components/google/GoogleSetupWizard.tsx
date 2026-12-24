@@ -55,6 +55,7 @@ export function GoogleSetupWizard() {
   const [s, dispatch] = useReducer(wizardReducer, undefined, initialWizardState);
   const [status, setStatus] = useState<GoogleAuthStatus | null>(null);
   const [clientId, setClientId] = useState('');
+  const [configureWeb, setConfigureWeb] = useState(false);
   const [link, setLink] = useState('');
   const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -111,6 +112,18 @@ export function GoogleSetupWizard() {
   if (!loaded || !status) return <div className="page muted">Checking Google sign-in…</div>;
   const f = s.facts;
   const extensionId = chrome.runtime.id;
+  const switchToWeb = f.method === 'chrome' && !status.connected && (
+    <Button size="sm" disabled={busy} onClick={() => {
+      setConfigureWeb(true);
+      dispatch({ type: 'goto', step: 'configure' });
+    }}>Use a Web application client instead</Button>
+  );
+  const saveClient = (id: string) => void run('configure', async () => {
+    const updated = await request({ type: 'googleSetClientId', clientId: id });
+    setConfigureWeb(false);
+    setClientId(updated.clientId ?? '');
+    applyStatus(updated);
+  });
 
   return (
     <div className="page" data-testid="google-wizard">
@@ -170,16 +183,21 @@ export function GoogleSetupWizard() {
         {s.step === 'configure' && (
           <div className="stack" data-testid="wizard-configure">
             {f.method === 'test' && <p className="small">Test build: a mock Google API is used. Nothing to configure.</p>}
-            {f.method === 'chrome' && (
+            {f.method === 'chrome' && !configureWeb && (
               <>
                 <p className="small">
                   This build signs in with Chrome’s Google account integration. In Google Cloud, its OAuth client of type <em>Chrome extension</em> must name this extension ID:
                 </p>
                 <CopyValue value={extensionId} label="extension ID" testId="wizard-extension-id" />
+                {switchToWeb}
               </>
             )}
-            {f.method !== 'chrome' && f.method !== 'test' && (
+            {(f.method !== 'chrome' || configureWeb) && f.method !== 'test' && (
               <>
+                {status.hasChromeClient && !status.connected && <>
+                  <p className="small">Saving a Web application client changes Google sign-in for Drive and Sheets on this device. Use an authorized client and enter only its public client ID. Never enter a secret.</p>
+                  <Button size="sm" disabled={busy} onClick={() => f.method === 'chrome' ? setConfigureWeb(false) : saveClient('')}>Use built-in Chrome client</Button>
+                </>}
                 <ol className="small">
                   <li>In the Google Cloud console, create or pick a project and enable the Google Sheets API (and the Google Drive API to browse files).</li>
                   <li>Configure the OAuth consent screen; while it is in testing, add your Google account as a test user.</li>
@@ -196,8 +214,8 @@ export function GoogleSetupWizard() {
                   <Button
                     size="sm"
                     variant="primary"
-                    disabled={busy || !clientId.trim()}
-                    onClick={() => void run('configure', async () => applyStatus(await request({ type: 'googleSetClientId', clientId })))}
+                    disabled={busy || !clientId.trim() || !!(status.hasChromeClient && status.connected)}
+                    onClick={() => saveClient(clientId)}
                   >
                     Save client ID
                   </Button>
@@ -221,8 +239,9 @@ export function GoogleSetupWizard() {
         {s.step === 'connect' && (
           <div className="stack" data-testid="wizard-connect">
             <p className="small">
-              A Google window opens with Google’s account chooser: pick the account to use and allow spreadsheet access.
-              {f.method === 'chrome' && ' This build uses the Google account of this Chrome profile; to use another account, open a Chrome profile signed in to it.'}
+              {f.method === 'chrome'
+                ? 'Chrome uses this profile’s Google account and may return without opening a separate window. Check the signed-in Chrome profile before connecting.'
+                : 'Choose the authorized account in the Google window and allow spreadsheet access.'}
             </p>
             {s.error && <>
               {f.method === 'webAuthFlow' && status.redirectUrl && <>
@@ -232,6 +251,7 @@ export function GoogleSetupWizard() {
               {f.method === 'chrome' && <>
                 <p className="small">Chrome extension client · Registered extension ID</p>
                 <CopyValue value={extensionId} label="extension ID" testId="wizard-connect-extension" />
+                {switchToWeb}
               </>}
               <Button size="sm" disabled={busy} onClick={() => dispatch({ type: 'goto', step: 'configure' })}>Review sign-in settings</Button>
               {f.method === 'webAuthFlow' && !['oauth_client', 'oauth_redirect', 'oauth_policy', 'permission_refused'].includes(s.error.kind) && (
