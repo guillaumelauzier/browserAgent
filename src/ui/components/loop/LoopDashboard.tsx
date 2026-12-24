@@ -15,6 +15,7 @@ import { RolloverPanel } from './RolloverPanel';
 import { DeliveryHoldNotice } from './DeliveryHoldNotice';
 import { PoolLinkCard } from './PoolLinkCard';
 import { SessionTabsPanel } from './SessionTabsPanel';
+import { ReplyImportCard } from './ReplyImportCard';
 import { ExactWaveCard } from './ExactWaveCard';
 
 const E2E = import.meta.env.MODE === 'e2e';
@@ -253,6 +254,9 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
           <div className="pending" role="alert" data-testid="loop-blocked">
             {p.blockedReason}
           </div>
+        )}
+        {p.id === id && view.importPoolRevision !== undefined && (
+          <ReplyImportCard key={`${p.id}:${p.updatedAt}:${view.importPoolRevision}`} view={view} busy={busy} act={act} />
         )}
         {canSwitchToExact && (
           <div className="confirm-box" data-testid="loop-exact-switch">

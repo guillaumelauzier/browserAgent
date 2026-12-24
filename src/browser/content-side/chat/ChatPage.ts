@@ -198,10 +198,38 @@ export class ChatPage {
       }
       return true;
     };
-    const controls = (root: Element, selector: string) => Array.from(root.querySelectorAll(selector)).filter(mounted);
+    // Prefer provider IDs and labelled controls. Some button variants expose
+    // their names through aria-labelledby or a screen-reader-only span.
+    const names = new Map<string, RegExp>([
+      [a.good, /^(?:good response|good answer|like response|thumbs up|helpful|like)$/i],
+      [a.bad, /^(?:bad response|bad answer|dislike response|thumbs down|not helpful|dislike)$/i],
+      [a.copy, /^copy(?: message| response)?$/i], [a.edit, /^edit (?:message|prompt)$/i],
+      [a.audio, /^read aloud$/i], [a.responseCopy, /^copy response$/i],
+    ]);
+    const buttons = Array.from(main.querySelectorAll('button, [role="button"]')).filter(el => !el.closest(TURN_EXCLUDED));
+    if (buttons.length > 1000) return { ...result, state: 'ambiguous' };
+    const cache = new Map<string, Element[]>();
+    const labels = buttons.map(el => accessibleName(el));
+    const controls = (root: Element, selector: string) => {
+      let matches = cache.get(selector);
+      if (!matches) {
+        const name = names.get(selector);
+        matches = buttons.filter((el, i) => (el.matches(selector) || name?.test(labels[i]!)) && mounted(el));
+        cache.set(selector, matches);
+      }
+      return root === main ? matches : matches.filter(el => root.contains(el));
+    };
     const edits = controls(main, a.edit);
-    const goods = controls(main, a.good);
-    const bads = controls(main, a.bad);
+    // Some layouts omit ratings entirely. Only a response-specific Copy paired
+    // with a separate Read aloud action can replace BOTH feedback anchors.
+    // A partial rating pair, generic Copy, or code toolbar is never enough.
+    const rated = controls(main, a.good);
+    const negative = controls(main, a.bad);
+    const audioLayout = !rated.length && !negative.length;
+    const positiveSelector = audioLayout ? a.audio : a.good;
+    const negativeSelector = audioLayout ? a.responseCopy : a.bad;
+    const goods = audioLayout ? controls(main, a.audio) : rated;
+    const bads = audioLayout ? controls(main, a.responseCopy) : negative;
     result.userAnchors = Math.min(9_999, edits.length);
     result.assistantAnchors = Math.min(9_999, goods.length);
     if (!edits.length && !goods.length && !bads.length) return { ...result, state: 'no_controls' };
@@ -211,6 +239,7 @@ export class ChatPage {
     if (!edits.length || goods.length !== bads.length || edits.length + goods.length > MAX_SEMANTIC_TURNS) return ambiguous();
 
     const anchors = [...edits, ...goods, ...bads];
+    if (new Set(anchors).size !== anchors.length) return ambiguous();
     // Include visible control-only/attachment siblings, not only text.
     const meaningful = (el: Element) => !!collapse(el.textContent) || !!el.matches('pre, img, canvas, video, iframe, button, [role="button"], [contenteditable="true"], textarea, input') ||
       !!el.querySelector('pre, img, canvas, video, iframe, button, [role="button"], [contenteditable="true"], textarea, input');
@@ -222,8 +251,8 @@ export class ChatPage {
       let ancestor = anchor.parentElement;
       for (let depth = 0; ancestor && ancestor !== main && depth < MAX_SEMANTIC_ANCESTORS; depth++, ancestor = ancestor.parentElement) {
         const edit = controls(ancestor, a.edit).length;
-        const good = controls(ancestor, a.good).length;
-        const bad = controls(ancestor, a.bad).length;
+        const good = controls(ancestor, positiveSelector).length;
+        const bad = controls(ancestor, negativeSelector).length;
         const copy = controls(ancestor, a.copy).length;
         if (edit > 1 || good > 1 || bad > 1 || copy > 1 ||
             (role === 'user' ? good || bad : edit)) break;

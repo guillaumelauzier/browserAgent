@@ -106,6 +106,8 @@ export async function routeLoop(req: LoopRequest, d: LoopDeps): Promise<UiRespon
       return e.initialize(req.id, { reinitialize: req.reinitialize === true });
     case 'loopConfirmConfig':
       return e.confirmConfig(req.id, req.accept);
+    case 'loopImportReply':
+      return e.importReply(req.id, req.input);
     case 'loopStart':
       return e.start(req.id);
     case 'loopPause':

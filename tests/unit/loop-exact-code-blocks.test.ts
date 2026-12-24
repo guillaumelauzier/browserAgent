@@ -165,6 +165,29 @@ describe('ChatGPT role-less conversation with native turn actions (#422)', () =>
     expect(ex.prompts.map(({ researcherId, text }) => ({ researcherId, text }))).toEqual(roster.map((r,i) => ({ researcherId: r.id, text: prompts[i] })));
   });
 
+  it.each([['Thumbs up', 'Thumbs down'], ['Like', 'Dislike'], ['Helpful', 'Not helpful']])('pairs alternate feedback %s with %s', (up, down) => {
+    const x = assistant().replace('Good response', up).replace('Bad response', down);
+    expect(mount(user('Question') + x).inspect('chatgpt').codeBlocks?.map(b => b.text)).toEqual(prompts);
+  });
+
+  it('reads three alternating turns without ratings only with response-specific Copy and Read aloud', () => {
+    const x = assistant().replace(copy, '<button aria-label="Copy response"></button>')
+      .replace('<button aria-label="Good response">Like</button><button aria-label="Bad response">Dislike</button>', '<button aria-label="Read aloud"></button>');
+    const pairs = user('First') + x + user('Second') + x + user('Third') + x;
+    const ins = mount(pairs).inspect('chatgpt');
+    expect(ins).toMatchObject({ userCount: 3, assistantCount: 3 });
+    expect(ins.codeBlocks?.map(b => b.text)).toEqual(prompts);
+    expect(mount(pairs.replace('Copy response', 'Copy')).inspect('chatgpt').assistantCount).toBe(0);
+    expect(mount(pairs.replace('Read aloud', 'Other')).inspect('chatgpt').assistantCount).toBe(0);
+    expect(mount(pairs + user('New question')).inspect('chatgpt').lastAssistantText).toBe('');
+  });
+
+  it('reads accessible action names without aria-label attributes or test IDs', () => {
+    const x = assistant().replace('<button aria-label="Good response">Like</button>', '<button><span>Good answer</span></button>')
+      .replace('<button aria-label="Bad response">Dislike</button>', '<button aria-labelledby="rating"></button><span id="rating">Bad answer</span>');
+    expect(mount(user('Question') + x).inspect('chatgpt').codeBlocks?.map(b => b.text)).toEqual(prompts);
+  });
+
   it('recognizes mounted hover-only controls without clicking them', () => {
     const page = mount(user('Question').replace('<div>' + copy, '<div style="opacity:0">' + copy) + assistant());
     expect(page.inspect('chatgpt').codeBlocks?.map((b) => b.text)).toEqual(prompts);

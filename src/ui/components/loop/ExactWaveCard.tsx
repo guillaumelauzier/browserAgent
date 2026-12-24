@@ -144,6 +144,7 @@ function ExactRow({ a, view, busy, act }: { a: LoopAssignment; view: LoopProject
 }
 
 const SOURCE_LABEL: Record<NonNullable<LoopProjectView['rounds'][number]['exact']>['source'], string> = {
+  import: 'imported by the owner from the coordinator reply',
   latest: "read from the coordinator's latest reply",
   next: 'reply to "Next"',
   prefetch: 'reply to the "Next" sent early during the previous wave, held until that wave was verified (prefetch)',

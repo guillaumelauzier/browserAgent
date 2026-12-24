@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { poolBriefing, isResearchConfig } from '../../src/research/loop/poolLaunch';
 import { exactLoop, LABELS, promptOf, waveReply } from './exactHarness';
 
@@ -79,6 +79,67 @@ describe('reviewed eight-agent pool launch', () => {
     await h.engine.launchPool(h.id, await input(h));
     await h.registry.save({ ...h.rp, revision: h.rp.revision + 1, description: 'Changed synthetic metadata.' }, h.rp.revision);
     const p = await h.until((x) => x.status === 'awaiting_user');
+    expect(p.blockedReason).toMatch(/pool changed/);
+    expect(h.typed()).toEqual([]);
+  });
+});
+
+describe('owner import of a finished first reply', () => {
+  async function held(partial = false) {
+    const h = await exactLoop({ waves: 1, reply: () => waveReply(1, LABELS.slice(0, 2)) });
+    if (!partial) h.world.conv(h.coord).messages.length = 0;
+    await h.engine.launchPool(h.id, await input(h, 'adopt'));
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const heldState = h.until(p => p.status === 'awaiting_user');
+      await vi.runAllTimersAsync();
+      await heldState;
+    } finally {
+      vi.useRealTimers();
+    }
+    const v = await h.engine.view(h.id);
+    expect(v.rounds.length).toBe(partial ? 1 : 0);
+    expect(v.importPoolRevision).toBe(h.rp.revision);
+    expect(h.typed()).toEqual([]);
+    const review = { expectedUpdatedAt: v.project.updatedAt, registryRevision: v.importPoolRevision!, reply: waveReply(1) };
+    return { h, review };
+  }
+
+  it.each([false, true])('recovers once after restart without a coordinator send (partial=%s)', async partial => {
+    const { h, review } = await held(partial);
+    await h.engine.importReply(h.id, review);
+    expect(h.typed()).toEqual([]);
+    h.restart();
+    await expect(h.engine.importReply(h.id, review)).rejects.toThrow(/first wave/);
+    await h.until(async () => (await h.engine.view(h.id)).assignments.filter(a => a.status === 'completed').length === 8);
+    await h.until(p => p.status === 'awaiting_user');
+    expect(h.submitted()).toEqual(h.rp.researchers.map((r, i) => ({ url: r.conversationUrl, text: promptOf(1, i) })));
+    const v = await h.engine.view(h.id);
+    expect(v.rounds).toHaveLength(1);
+    expect(v.importPoolRevision).toBeUndefined();
+    expect(v.project.exactPoolLaunch?.pendingReply).toBeUndefined();
+    expect(v.assignments.every(a => a.exact?.submitVerified && a.artifact?.method === 'drive_api')).toBe(true);
+    expect(JSON.stringify(v.events)).not.toContain('synthetic topic');
+  });
+
+  it('refuses a stale preview, duplicate, incomplete, oversized or truncated inputs without typing', async () => {
+    const { h, review } = await held();
+    for (const reply of ['', 'x'.repeat(1_000_001), waveReply(1, LABELS.slice(0, 7)),
+      waveReply(1, [...LABELS.slice(0,7), LABELS[0]!]), review.reply.replace(promptOf(1, 7), promptOf(1, 0)),
+      review.reply.slice(0, review.reply.lastIndexOf('```'))]) {
+      await expect(h.engine.importReply(h.id, { ...review, reply })).rejects.toThrow();
+    }
+    await expect(h.engine.importReply(h.id, { ...review, expectedUpdatedAt: -1 })).rejects.toThrow(/first wave/);
+    await expect(h.engine.importReply(h.id, { ...review, registryRevision: -1 })).rejects.toThrow(/changed/);
+    expect(h.typed()).toEqual([]);
+    expect((await h.engine.view(h.id)).rounds).toEqual([]);
+  });
+
+  it('does not dispatch after an approved roster changes during preflight', async () => {
+    const { h, review } = await held();
+    await h.engine.importReply(h.id, review);
+    await h.registry.save({ ...h.rp, revision: h.rp.revision + 1, description: 'Changed fixture.' }, h.rp.revision);
+    const p = await h.until(x => x.status === 'awaiting_user');
     expect(p.blockedReason).toMatch(/pool changed/);
     expect(h.typed()).toEqual([]);
   });

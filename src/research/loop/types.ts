@@ -525,7 +525,7 @@ export interface LoopExactRound {
    * wave was verified; nothing typed for this wave; `rollover`: the new
    * coordinator's reply to the master prompt, after a rollover.
    */
-  source: 'latest' | 'next' | 'prefetch' | 'rollover';
+  source: 'latest' | 'next' | 'prefetch' | 'rollover' | 'import';
   /** Fingerprint of the reply the prompts came from: the same reply is never dispatched twice. */
   replyFingerprint?: string;
   format?: ExactSource | 'none';
@@ -846,6 +846,7 @@ export interface LoopProjectView extends LoopProjectDetail {
   ops: OpsView;
   drive: { folderId?: string; folderUrl?: string; expected: number; verified: number; missing: string[]; /** Verified documents in every round so far. */ verifiedTotal: number };
   /** Exact mode: the researchers the coordinator can address (labels and stable IDs, never URLs), for the owner's assign control. */
+  importPoolRevision?: number;
   exactRoster?: { id: string; label: string; provider: LoopAgent; usable: boolean }[];
 }
 
