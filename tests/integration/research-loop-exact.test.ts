@@ -357,6 +357,7 @@ describe('Exact coordinator adoption: read QA and identity', () => {
     ready: 'complete', visibility: 'visible', buildCommit: 'a'.repeat(40),
     main: 0, roleMain: 1, articles: 3, conversationTurns: 0,
     legacyUser: 0, legacyAssistant: 0, alternateUser: 0, alternateAssistant: 0, markdown: 1, pre: 8, frames: 0,
+    semanticState: 'ambiguous', semanticUserAnchors: 1, semanticAssistantAnchors: 2,
   };
 
   it('waits briefly for an unreadable turn and reports only validated local facts, without creating a turn or sending', async () => {
@@ -374,6 +375,7 @@ describe('Exact coordinator adoption: read QA and identity', () => {
     expect(reason).toContain('Nothing was typed. Read QA: identity=match');
     expect(reason).toContain('content=aaaaaaa');
     expect(reason).toContain('pre=8; extracted-blocks=0');
+    expect(reason).toContain('semantic=ambiguous; semantic-anchors(user/assistant)=1/2');
     expect(reason).not.toContain(f.h.coord);
     expect(reason).not.toContain('Synthetic private');
   });

@@ -28,6 +28,13 @@ import { CHAT_PROFILES, type ChatPlatform, type ChatProfile } from './profiles';
 const MARKER_RE = /bia-[0-9a-f]{12}/g;
 const MAX_REPLY_CHARS = MAX_INSPECTED_REPLY_CHARS;
 
+const TURN_EXCLUDED = '[hidden], [aria-hidden="true"], aside, nav, [role="complementary"], [role="navigation"], [role="dialog"], dialog, pre, code';
+const MAX_SEMANTIC_TURNS = 80;
+const MAX_SEMANTIC_ANCESTORS = 5;
+type SemanticTurn = { role: 'user' | 'assistant'; body: Element; wrapper: Element };
+type SemanticTurns = { turns: SemanticTurn[]; userAnchors: number; assistantAnchors: number; state: 'not_applicable' | 'no_landmark' | 'no_controls' | 'ambiguous' | 'recognized' };
+
+
 /** Provider-rendered history and notices can collapse whitespace. Composer verification uses plain text. */
 const norm = collapse;
 
@@ -61,6 +68,8 @@ export class ChatPage {
   private observer: MutationObserver | null = null;
   /** The confirmation container the last inspection reported (Milestone 03, #33); only `confirm` uses it. */
   private confirmBox: Element | null = null;
+  /** Ephemeral, refreshed before inspecting or operating the composer. Never persisted. */
+  private semantic: SemanticTurns = { turns: [], userAnchors: 0, assistantAnchors: 0, state: 'not_applicable' };
   private settle: { platform: ChatPlatform; quietMs: number; until: number; timer?: ReturnType<typeof setTimeout> } | null = null;
 
   constructor(
@@ -149,7 +158,7 @@ export class ChatPage {
    * conversation turns in DOM order. Mixed layouts can occur in one history.
    * Prefer the inner primary message when both describe the same turn.
    */
-  private messages(p: ChatProfile, role: 'user' | 'assistant'): Element[] {
+  private explicitMessages(p: ChatProfile, role: 'user' | 'assistant'): Element[] {
     const primary = this.all(role === 'user' ? p.userMessages : p.assistantMessages);
     const alternate = p.turnMessages?.[role];
     if (!alternate) return primary;
@@ -158,6 +167,137 @@ export class ChatPage {
       !primary.some((message) => turn.contains(message) || message.contains(turn)));
     return [...primary, ...turns].sort((a, b) =>
       a === b ? 0 : a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+  }
+
+  /**
+   * A role-less layout can still expose genuine turn action clusters. Only
+   * use this fallback when NEITHER explicit author selector recognized any
+   * turn. Never infer authorship from a code block, heading, or proximity to
+   * the composer. An ambiguous cluster or an unrecognized sibling fails
+   * closed rather than silently adopting an older response.
+   */
+  private semanticTurns(p: ChatProfile): SemanticTurns {
+    const result: SemanticTurns = { turns: [], userAnchors: 0, assistantAnchors: 0, state: 'not_applicable' };
+    const a = p.semanticActions;
+    if (!a) return result;
+    const mains = Array.from(this.doc.querySelectorAll('main, [role="main"]')).filter((m) => !m.closest(TURN_EXCLUDED));
+    const outer = mains.filter((m) => !mains.some((other) => other !== m && other.contains(m)));
+    if (outer.length !== 1) return { ...result, state: 'no_landmark' };
+    const main = outer[0]!;
+    // A provider may reveal a real turn toolbar only on hover; opacity:0
+    // is not a reason to discard read-only role evidence. Detached, collapsed,
+    // aria-hidden or display/visibility-hidden controls are still excluded.
+    const mounted = (el: Element) => {
+      if (el.closest(TURN_EXCLUDED)) return false;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return false;
+      for (let node: Element | null = el; node; node = node.parentElement) {
+        const style = getComputedStyle(node);
+        if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+        if (node === main) break;
+      }
+      return true;
+    };
+    const controls = (root: Element, selector: string) => Array.from(root.querySelectorAll(selector)).filter(mounted);
+    const edits = controls(main, a.edit);
+    const goods = controls(main, a.good);
+    const bads = controls(main, a.bad);
+    result.userAnchors = Math.min(9_999, edits.length);
+    result.assistantAnchors = Math.min(9_999, goods.length);
+    if (!edits.length && !goods.length && !bads.length) return { ...result, state: 'no_controls' };
+    const ambiguous = (): SemanticTurns => ({ ...result, turns: [], state: 'ambiguous' });
+    // Require user edit controls too. An assistant-only fragment cannot prove
+    // there is no newer question waiting. No unbounded ancestor traversal.
+    if (!edits.length || goods.length !== bads.length || edits.length + goods.length > MAX_SEMANTIC_TURNS) return ambiguous();
+
+    const anchors = [...edits, ...goods, ...bads];
+    // Include visible control-only/attachment siblings, not only text.
+    const meaningful = (el: Element) => !!collapse(el.textContent) || !!el.matches('pre, img, canvas, video, iframe, button, [role="button"], [contenteditable="true"], textarea, input') ||
+      !!el.querySelector('pre, img, canvas, video, iframe, button, [role="button"], [contenteditable="true"], textarea, input');
+    const rawText = (el: Element) => Array.from(el.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && !!collapse(node.textContent));
+    const turns: SemanticTurn[] = [];
+    for (const anchor of [...edits, ...goods]) {
+      const role = edits.includes(anchor) ? 'user' : 'assistant';
+      let toolbar: Element | undefined;
+      let ancestor = anchor.parentElement;
+      for (let depth = 0; ancestor && ancestor !== main && depth < MAX_SEMANTIC_ANCESTORS; depth++, ancestor = ancestor.parentElement) {
+        const edit = controls(ancestor, a.edit).length;
+        const good = controls(ancestor, a.good).length;
+        const bad = controls(ancestor, a.bad).length;
+        const copy = controls(ancestor, a.copy).length;
+        if (edit > 1 || good > 1 || bad > 1 || copy > 1 ||
+            (role === 'user' ? good || bad : edit)) break;
+        if (copy === 1 && (role === 'user' ? edit === 1 : good === 1 && bad === 1)) {
+          // The toolbar must not include the message body or an editor.
+          if (!ancestor.querySelector('pre, textarea, input, [contenteditable="true"]')) toolbar = ancestor;
+          break;
+        }
+      }
+      if (!toolbar) return ambiguous();
+
+      // Find exactly one substantive body immediately before the action
+      // cluster, allowing only empty layout wrappers. Do not climb through
+      // other meaningful content or the main landmark.
+      let branch = toolbar;
+      let turn: SemanticTurn | undefined;
+      for (let depth = 0; depth < MAX_SEMANTIC_ANCESTORS; depth++) {
+        const wrapper = branch.parentElement;
+        if (!wrapper || wrapper === main || wrapper.closest(TURN_EXCLUDED) || rawText(wrapper)) break;
+        const siblings = Array.from(wrapper.children);
+        const idx = siblings.indexOf(branch);
+        const before = siblings.slice(0, idx).filter(meaningful);
+        const after = siblings.slice(idx + 1).filter(meaningful);
+        if (after.length || before.length > 1) break;
+        if (before.length === 1) {
+          const body = before[0]!;
+          // No auxiliary pane, embedded editor, or another turn's controls.
+          if (!collapse(body.textContent) || body.closest(TURN_EXCLUDED) || body.querySelector('[hidden] pre, [aria-hidden="true"] pre, pre[hidden], pre[aria-hidden="true"], aside, nav, [role="complementary"], [role="navigation"], [role="dialog"], dialog, textarea, input, [contenteditable="true"], iframe') ||
+              anchors.some((other) => body.contains(other)) ||
+              anchors.some((other) => wrapper.contains(other) && !toolbar!.contains(other))) break;
+          turn = { role, body, wrapper };
+          break;
+        }
+        branch = wrapper;
+      }
+      if (!turn) return ambiguous();
+      turns.push(turn);
+    }
+
+    turns.sort((x, y) => precedes(x.wrapper, y.wrapper) ? -1 : 1);
+    // All detected turns must be siblings belonging to one conversation
+    // list. Reject a hidden/virtualized fragment with a skipped or unlabelled
+    // substantive sibling, duplicated controls, or nonalternating roles.
+    const list = turns[0]?.wrapper.parentElement;
+    if (!list || rawText(list) || turns.some((t, i) => t.wrapper.parentElement !== list || t.role !== (i % 2 ? 'assistant' : 'user'))) return ambiguous();
+    const wrappers = Array.from(list.children).filter(meaningful);
+    if (wrappers.length !== turns.length || wrappers.some((wrapper, i) => wrapper !== turns[i]?.wrapper)) return ambiguous();
+
+    // The recognized list cannot be an earlier transcript nested before a
+    // newer, unrecognized answer. Only the single identified composer region
+    // may follow it on the path to main (empty layout siblings are fine).
+    let composerRegions = 0;
+    for (let branch = list; branch !== main; ) {
+      const parent = branch.parentElement;
+      if (!parent || rawText(parent)) return ambiguous();
+      const siblings = Array.from(parent.children);
+      for (const after of siblings.slice(siblings.indexOf(branch) + 1).filter(meaningful)) {
+        const containsComposer = p.composer.some((selector) => after.matches(selector) || !!after.querySelector(selector));
+        if (!containsComposer || after.querySelector('pre') || anchors.some((anchor) => after.contains(anchor)) || ++composerRegions > 1) return ambiguous();
+      }
+      branch = parent;
+    }
+    return { ...result, turns, state: 'recognized' };
+  }
+
+  private conversationMessages(p: ChatProfile): { users: Element[]; assistants: Element[] } {
+    const users = this.explicitMessages(p, 'user');
+    const assistants = this.explicitMessages(p, 'assistant');
+    this.semantic = users.length || assistants.length
+      ? { turns: [], userAnchors: 0, assistantAnchors: 0, state: 'not_applicable' }
+      : this.semanticTurns(p);
+    return this.semantic.turns.length
+      ? { users: this.semantic.turns.filter((t) => t.role === 'user').map((t) => t.body), assistants: this.semantic.turns.filter((t) => t.role === 'assistant').map((t) => t.body) }
+      : { users, assistants };
   }
 
   /**
@@ -185,6 +325,7 @@ export class ChatPage {
    * fallbacks never pick those: only the page's own composer is typed into.
    */
   private inMessage(el: Element, p: ChatProfile): boolean {
+    if (this.semantic.turns.some((t) => t.wrapper.isConnected && t.wrapper.contains(el))) return true;
     for (const s of [...p.userMessages, ...p.assistantMessages, ...(p.turnMessages?.user ?? []), ...(p.turnMessages?.assistant ?? [])]) {
       try {
         if (el.closest(s)) return true;
@@ -261,10 +402,9 @@ export class ChatPage {
     this.confirmBox = null;
     if (settleMs) this.armSettle(platform, settleMs);
     const p = CHAT_PROFILES[platform];
+    const { users, assistants } = this.conversationMessages(p);
     const composer = this.composer(p);
     const send = this.sendButton(p);
-    const users = this.messages(p, 'user');
-    const assistants = this.messages(p, 'assistant');
     const userTexts = users.map((u) => (u as HTMLElement).innerText ?? u.textContent ?? '');
     const lastAssistant = assistants.at(-1);
     // Reply counts can change as older history loads while the latest question still waits.
@@ -323,6 +463,9 @@ export class ChatPage {
       markdown: count('.markdown'),
       pre: count('pre'),
       frames: count('iframe'),
+      semanticState: this.semantic.state,
+      semanticUserAnchors: this.semantic.userAnchors,
+      semanticAssistantAnchors: this.semantic.assistantAnchors,
     };
   }
 
@@ -475,6 +618,7 @@ export class ChatPage {
   }
 
   private writableComposer(p: ChatProfile): Element {
+    if (p.semanticActions) this.conversationMessages(p);
     const composer = this.composer(p);
     const blocker = this.blocker(p, !!composer);
     if (blocker) throw new AgentError('INVALID_STATE', blocker.message);
@@ -488,6 +632,7 @@ export class ChatPage {
 
   /** Whether an element sits inside a user message (never pressed). */
   private inMessageUser(el: Element, p: ChatProfile): boolean {
+    if (this.semantic.turns.some((t) => t.role === 'user' && t.wrapper.isConnected && t.wrapper.contains(el))) return true;
     return [...p.userMessages, ...(p.turnMessages?.user ?? [])].some((s) => {
       try {
         return !!el.closest(s);
@@ -582,11 +727,11 @@ export class ChatPage {
     const send = this.sendButton(p);
     if (!send) throw new AgentError('TARGET_NOT_FOUND', 'The Send button was not found.');
     if (isDisabled(send)) throw new AgentError('TARGET_NOT_INTERACTABLE', 'The Send button is disabled.');
-    const before = this.messages(p, 'user').length;
+    const before = this.conversationMessages(p).users.length;
     this.clicker.click(send);
     const until = Date.now() + (this.opts.submitConfirmMs ?? 8_000);
     for (;;) {
-      const users = this.messages(p, 'user');
+      const { users } = this.conversationMessages(p);
       const latest = users.at(-1) as HTMLElement | undefined;
       const blocker = this.blocker(p, !!this.composer(p));
       if (blocker) return { sent: 'unclear', evidence: [blocker.message], userCount: users.length };

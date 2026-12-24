@@ -18,6 +18,8 @@ export interface ChatProfile {
   assistantMessages: string[];
   /** Explicit role-labelled alternate conversation wrappers, not arbitrary page text. */
   turnMessages?: { user: string[]; assistant: string[] };
+  /** Narrow, read-only fallback for a landmark with unlabelled turns and distinct turn action controls. */
+  semanticActions?: { copy: string; edit: string; good: string; bad: string };
   /** Elements that mean the user is signed out. */
   login: string[];
   /** Error banners inside the conversation (rate limits, failed generations). */
@@ -73,6 +75,15 @@ export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
       // role and conversation-turn test id; arbitrary code blocks never qualify.
       user: [':is(main, [role="main"]) article[data-turn="user"], :is(main, [role="main"]) [data-testid^="conversation-turn-"][data-turn="user"], article[data-testid^="conversation-turn-"][data-turn="user"]'],
       assistant: [':is(main, [role="main"]) article[data-turn="assistant"], :is(main, [role="main"]) [data-testid^="conversation-turn-"][data-turn="assistant"], article[data-testid^="conversation-turn-"][data-turn="assistant"]'],
+    },
+    // Feedback controls identify an assistant turn; Edit identifies a user turn.
+    // Require BOTH sides, Copy, and unambiguous bounded sibling bodies in ChatPage.
+    // Names are exact, never text substring guesses or arbitrary code blocks.
+    semanticActions: {
+      copy: ':is(button,[role="button"]):is([data-testid="copy-turn-action-button"],[aria-label="Copy"],[aria-label="Copy response"],[aria-label="Copy message"])',
+      edit: ':is(button,[role="button"]):is([data-testid="edit-turn-action-button"],[aria-label="Edit message"],[aria-label="Edit prompt"])',
+      good: ':is(button,[role="button"]):is([data-testid="good-response-turn-action-button"],[aria-label="Good response"])',
+      bad: ':is(button,[role="button"]):is([data-testid="bad-response-turn-action-button"],[aria-label="Bad response"])',
     },
     login: ['[data-testid="login-button"]', 'a[href*="/auth/login"]'],
     errors: ['[data-testid="conversation-error"]', '.text-token-text-error'],

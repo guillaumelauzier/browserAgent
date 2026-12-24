@@ -769,6 +769,10 @@ export interface ChatReadDiagnostic {
   markdown: number;
   pre: number;
   frames: number;
+  /** Fixed counts/enums only; older content bundles may omit them. */
+  semanticState?: 'not_applicable' | 'no_landmark' | 'no_controls' | 'ambiguous' | 'recognized';
+  semanticUserAnchors?: number;
+  semanticAssistantAnchors?: number;
 }
 
 export interface ChatInspection {
