@@ -8,14 +8,12 @@ import type { TaskRecord } from '../../src/agent/types';
  * redirect, and after an in-page (history API) change. Real extension, mock model, synthetic pages only.
  */
 test.describe('Click → navigate → read the resulting page (#279)', () => {
-  test.beforeEach(async ({ send }) => {
-    const p = await send({ type: 'updateProvider', patch: { baseUrl: `${FIXTURE}/v1`, model: 'mock-model', apiKey: 'test-key-0000' } });
-    expect(p.ok).toBe(true);
-    await fetch(`${FIXTURE}/mock-model/requests/reset`);
-  });
-
   type Fx = Parameters<Parameters<typeof test>[2]>[0];
   async function run({ send, openFixture, panel }: Pick<Fx, 'send' | 'openFixture' | 'panel'>, start: string, instruction: string) {
+    // Count only this context's traffic. A global reset can also erase another test's evidence.
+    const apiKey = `test-key-navigation-${crypto.randomUUID()}`;
+    const p = await send({ type: 'updateProvider', patch: { baseUrl: `${FIXTURE}/v1`, model: 'mock-model', apiKey } });
+    expect(p.ok).toBe(true);
     const { page, tabId } = await openFixture(start);
     await send({ type: 'updateSettings', patch: { privacy: { allowExternalModelText: true } } });
     await panel.getByRole('tab', { name: 'Agent' }).click();
@@ -27,7 +25,7 @@ test.describe('Click → navigate → read the resulting page (#279)', () => {
     await expect(panel.getByTestId('task-status')).toHaveText('Completed', { timeout: 30_000 });
     const got = await send<TaskRecord>({ type: 'getTask', id });
     const task = got.ok ? got.data : ({} as TaskRecord);
-    const calls = ((await (await fetch(`${FIXTURE}/mock-model/requests`)).json()) as { count: number }).count;
+    const calls = ((await (await fetch(`${FIXTURE}/mock-model/requests?key=${encodeURIComponent(apiKey)}`)).json()) as { count: number }).count;
     return { page, task, calls, text: `${task.summary ?? ''}\n${task.log.map((e) => e.text).join('\n')}` };
   }
 
@@ -39,12 +37,16 @@ test.describe('Click → navigate → read the resulting page (#279)', () => {
     expect(task.variables.page_title).toBe('Fixture: Contact');
     expect(task.navigation).toMatchObject({ state: 'settled', url: `${FIXTURE}/contact.html`, title: 'Fixture: Contact' });
     expect(task.fastPath?.needsModel).toBe(false);
-    expect(calls).toBe(0);
+    expect({ calls, taskCalls: task.stats.modelCalls, phases: task.metrics?.recent.map(r => r.phase) ?? [] })
+      .toEqual({ calls: 0, taskCalls: 0, phases: [] });
     await expect(panel.getByTestId('task-summary')).toContainText('Fixture: Contact');
   });
 
   test('model-planned wording: the read still waits for the new page', async ({ send, openFixture, panel }) => {
-    const { task, text } = await run({ send, openFixture, panel }, '/index.html', 'Follow the Contact link, then report the resulting webpage title.');
+    const { task, text, calls } = await run({ send, openFixture, panel }, '/index.html', 'Follow the Contact link, then report the resulting webpage title.');
+    // Positive control: the model-planned variant must reach the same counter.
+    expect(calls).toBeGreaterThan(0);
+    expect(calls).toBe(task.stats.modelCalls);
     expect(task.summary).toContain('Fixture: Contact');
     expect(text).not.toContain('Fixture: Acme Corp');
     expect(task.variables.page_title).toBe('Fixture: Contact');
