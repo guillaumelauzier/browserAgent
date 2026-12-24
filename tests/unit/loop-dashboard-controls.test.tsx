@@ -5,6 +5,7 @@ import { AgentError } from '../../src/shared/types/results';
 import { PLATFORM_ORIGINS } from '../../src/research/loop/identity';
 import { GOOGLE_API_ORIGINS } from '../../src/integrations/google-sheets/GoogleAuth';
 import { setup, until } from '../integration/loopHarness';
+import { exactLoop, waveReply } from '../integration/exactHarness';
 
 const { request, stub } = vi.hoisted(() => ({
   request: vi.fn(),
@@ -132,5 +133,58 @@ describe('research loop dashboard access and recovery controls', () => {
     await click('Resume');
     expect(feedback()).toContain('Needs you');
     expect(feedback()).toContain('Send button is disabled');
+  });
+});
+
+describe('coordinator import feedback', () => {
+  async function showHeldImport() {
+    const h = await exactLoop({ waves: 1 });
+    h.world.conv(h.coord).messages.length = 0;
+    const v = await h.engine.view(h.id);
+    await h.engine.launchPool(h.id, { mode: 'adopt', waves: 1, expectedUpdatedAt: v.project.updatedAt, registryRevision: h.rp.revision });
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const held = h.until(p => p.status === 'awaiting_user');
+      await vi.runAllTimersAsync();
+      await held;
+    } finally {
+      vi.useRealTimers();
+    }
+    request.mockImplementation(async req => {
+      if (req.type === 'loopGet') return h.engine.view(h.id);
+      if (req.type === 'loopDriveStatus') return { metadata: true, content: true };
+      if (req.type === 'loopImportReply') return h.engine.importReply(h.id, req.input);
+      throw Error('Unexpected UI request ' + req.type);
+    });
+    await act(async () => root.render(<LoopDashboard key={h.id} id={h.id} onEdit={() => undefined} onDeleted={() => undefined} />));
+    return h;
+  }
+  const importFeedback = () => host.querySelector('[data-testid="loop-import-feedback"]')?.textContent;
+  const paste = async (value: string) => act(async () => {
+    const el = host.querySelector<HTMLTextAreaElement>('[aria-label="Coordinator reply"]')!;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, value);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+
+  it('distinguishes unapproved paste, validated preview, rejected approval, and accepted import', async () => {
+    const h = await showHeldImport();
+    expect(host.querySelector<HTMLDetailsElement>('[data-testid="loop-import-reply"]')?.open).toBe(true);
+    await paste('Synthetic master instructions, not a reply.');
+    await click('Preview assignments');
+    expect(host.textContent).toContain('Try the individual prompt fields');
+    expect(button('Approve and launch 8 prompts')).toBeUndefined();
+    await paste(waveReply(1));
+    await click('Preview assignments');
+    expect(host.textContent).toContain('8 of 8 assignments matched. Nothing has been sent yet.');
+    expect(h.typed()).toEqual([]);
+    request.mockRejectedValueOnce(new Error('Pool review changed'));
+    await click('Approve and launch 8 prompts');
+    expect(importFeedback()).toContain('Import not approved: Pool review changed');
+    expect(host.querySelector<HTMLTextAreaElement>('[aria-label="Coordinator reply"]')?.value).toBe(waveReply(1));
+    await click('Approve and launch 8 prompts');
+    expect(importFeedback()).toContain('Import approved.');
+    expect(host.querySelector('[data-testid="loop-blocked"]')).toBeNull();
+    expect(host.querySelector('[data-testid="loop-import-reply"]')).toBeNull();
+    expect(h.typed()).toEqual([]);
   });
 });

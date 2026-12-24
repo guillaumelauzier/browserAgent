@@ -847,6 +847,7 @@ export interface LoopProjectView extends LoopProjectDetail {
   drive: { folderId?: string; folderUrl?: string; expected: number; verified: number; missing: string[]; /** Verified documents in every round so far. */ verifiedTotal: number };
   /** Exact mode: the researchers the coordinator can address (labels and stable IDs, never URLs), for the owner's assign control. */
   importPoolRevision?: number;
+  importReplyProblem?: string;
   exactRoster?: { id: string; label: string; provider: LoopAgent; usable: boolean }[];
 }
 
