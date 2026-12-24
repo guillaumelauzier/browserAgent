@@ -166,6 +166,38 @@ describe('coordinator import feedback', () => {
     el.dispatchEvent(new Event('input', { bubbles: true }));
   });
 
+  it('shows a pending approved wave and a Drive-specific retry without starting or importing again', async () => {
+    const h = await showHeldImport();
+    const v = await h.engine.view(h.id);
+    await h.engine.importReply(h.id, { expectedUpdatedAt: v.project.updatedAt, registryRevision: v.importPoolRevision!, reply: waveReply(1) });
+    h.drive.failures.set('*', 'auth');
+    await h.until(x => x.status === 'awaiting_user');
+    const status = { configured: true, metadata: false, content: false, method: 'webAuthFlow', redirectUrl: 'https://fixture.chromiumapp.org/' };
+    request.mockImplementation(async req => {
+      if (req.type === 'loopGet') return h.engine.view(h.id);
+      if (req.type === 'loopDriveStatus') return status;
+      if (req.type === 'loopDriveConnect') {
+        if (!req.freshConsent) throw new AgentError('AUTH_REQUIRED', 'Private fixture error', true, { kind: 'oauth_window' });
+        h.drive.failures.clear();
+        return { ...status, metadata: true, content: true };
+      }
+      if (req.type === 'loopVerifyDrive') return h.engine.verifyNow(h.id);
+      throw Error('Unexpected request ' + req.type);
+    });
+    await act(async () => root.render(<LoopDashboard key="pending" id={h.id} onEdit={() => undefined} onDeleted={() => undefined} />));
+    expect(host.textContent).toContain('Eight approved prompts are saved');
+    expect(host.textContent).not.toContain('Import unavailable');
+    await click('Reconnect Google Drive');
+    expect(host.textContent).toContain('Google window failed to load');
+    expect(host.textContent).not.toContain('Private fixture error');
+    expect(host.textContent).toContain(status.redirectUrl);
+    await click('Choose account and review Drive consent');
+    expect(request).toHaveBeenCalledWith({ type: 'loopDriveConnect', content: true, freshConsent: true });
+    expect(host.textContent).toContain('Resume the approved wave');
+    expect(h.typed()).toEqual([]);
+    expect((await h.engine.view(h.id)).project.exactPoolLaunch?.pendingReply).toBe(waveReply(1));
+  });
+
   it('distinguishes unapproved paste, validated preview, rejected approval, and accepted import', async () => {
     const h = await showHeldImport();
     expect(host.querySelector<HTMLDetailsElement>('[data-testid="loop-import-reply"]')?.open).toBe(true);

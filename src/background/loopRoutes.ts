@@ -212,7 +212,7 @@ export async function routeLoop(req: LoopRequest, d: LoopDeps): Promise<UiRespon
       // `connect` (test fakes) the plain interactive request is used, which is refused while disconnected.
       {
         const scopes = req.content ? [SCOPES.driveMetadata, SCOPES.driveReadonly] : [SCOPES.driveMetadata];
-        await (d.google.connect ? d.google.connect(scopes, true) : d.google.getToken(scopes, true, true));
+        await (d.google.connect ? d.google.connect(scopes, true, req.freshConsent === true) : d.google.getToken(scopes, true, true));
       }
       return driveStatus(d);
   }
@@ -220,7 +220,7 @@ export async function routeLoop(req: LoopRequest, d: LoopDeps): Promise<UiRespon
 
 async function driveStatus(d: LoopDeps): Promise<LoopDriveStatus> {
   const s = await d.google.status();
-  return { configured: s.configured, metadata: s.connected && (s.scopes.includes(SCOPES.driveMetadata) || s.scopes.includes(SCOPES.driveReadonly)), content: s.connected && s.scopes.includes(SCOPES.driveReadonly) };
+  return { configured: s.configured, method: s.method, ...(s.method === 'webAuthFlow' && s.redirectUrl && { redirectUrl: s.redirectUrl }), metadata: s.connected && (s.scopes.includes(SCOPES.driveMetadata) || s.scopes.includes(SCOPES.driveReadonly)), content: s.connected && s.scopes.includes(SCOPES.driveReadonly) };
 }
 
 /** Pauses every running loop; each stays resumable. Loops in another state are left alone. */

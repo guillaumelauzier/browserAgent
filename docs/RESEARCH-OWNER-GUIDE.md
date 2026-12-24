@@ -353,6 +353,18 @@ The session tab of the coordinator is held during a rollover. Afterwards it foll
 
 ### 13. Troubleshooting
 
+#### A saved wave is waiting for Google Drive
+
+If the Loop card says that eight approved prompts are saved, the project already has a reply. Leave it in place. Use **Reconnect Google Drive** on that card. Select the authorized project account and allow the requested Drive reads. The extension verifies the destination and checks the folder listing before dispatch. A successful Google Sheets setup alone does not prove Drive access.
+
+If no window appears, check the specific sign-in error on the card. For a Web application client, compare the displayed redirect URI with the registered URI including the final slash. Use **Choose account and review Drive consent** for a fresh interactive consent attempt. For a Chrome extension client, compare the registered extension ID with this installation and check the signed-in Chrome profile. A workspace policy or an incorrect OAuth client requires repair in the relevant account or project. Never share a callback URL containing sign-in parameters.
+
+After destination verification, select **Resume** once. Reconnect and read-only verification keep the approval intact. Resume rechecks the sessions, account and Drive, then consumes the saved reply once. A saved import will appear as an import in the timeline. To verify automatic reading, use a separate authorized wave that has no pending import. Do not discard saved work or resend a coordinator request as a troubleshooting step.
+
+#### Automatic coordinator reading
+
+The reader first considers explicit conversation authors. For a transcript without those selectors it can also match a leading screen-reader speaker label or a labeled turn region with a separate message body and Copy toolbar. Response-specific actions alongside Copy can identify an answer independently of ratings. The transcript must have matching user Edit controls and a single alternating list with no unknown trailing message. Code blocks can use standard preformatted elements or marked code containers. The normal completion and full-roster checks still apply. Unsupported layouts stay held. Additional Read QA counts report recognized speaker labels, Copy controls, response actions and code containers without page content.
+
 #### Recover a held first wave
 
 If ChatGPT has finished but the reader cannot identify the latest answer, **do not resend the request**. A Read QA line showing three user controls and zero assistant controls means that authorship is unclear. Two visible code blocks alone cannot establish who wrote them or supply the other six prompts. The reader checks each turn separately for paired ratings or a distinct **Copy response** paired with **Read aloud**, **Regenerate response** or **Retry response**. It never clicks these controls.

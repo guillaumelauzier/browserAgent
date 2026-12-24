@@ -224,6 +224,22 @@ export function GoogleSetupWizard() {
               A Google window opens with Google’s account chooser: pick the account to use and allow spreadsheet access.
               {f.method === 'chrome' && ' This build uses the Google account of this Chrome profile; to use another account, open a Chrome profile signed in to it.'}
             </p>
+            {s.error && <>
+              {f.method === 'webAuthFlow' && status.redirectUrl && <>
+                <p className="small">Web application client · Authorized redirect URI for this installation</p>
+                <CopyValue value={status.redirectUrl} label="redirect URI" testId="wizard-connect-redirect" />
+              </>}
+              {f.method === 'chrome' && <>
+                <p className="small">Chrome extension client · Registered extension ID</p>
+                <CopyValue value={extensionId} label="extension ID" testId="wizard-connect-extension" />
+              </>}
+              <Button size="sm" disabled={busy} onClick={() => dispatch({ type: 'goto', step: 'configure' })}>Review sign-in settings</Button>
+              {f.method === 'webAuthFlow' && !['oauth_client', 'oauth_redirect', 'oauth_policy', 'permission_refused'].includes(s.error.kind) && (
+                <Button size="sm" disabled={busy} onClick={() => void run('connect', async () => applyStatus(await request({ type: 'googleConnect', freshConsent: true })))}>
+                  Choose account and review consent again
+                </Button>
+              )}
+            </>}
             <div className="row end">
               <Button size="sm" variant="primary" disabled={busy} onClick={() => void run('connect', async () => applyStatus(await request({ type: 'googleConnect' })))}>
                 Connect Google

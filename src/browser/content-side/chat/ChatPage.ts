@@ -30,7 +30,19 @@ const MAX_REPLY_CHARS = MAX_INSPECTED_REPLY_CHARS;
 
 const TURN_EXCLUDED = '[hidden], [aria-hidden="true"], aside, nav, [role="complementary"], [role="navigation"], [role="dialog"], dialog, pre, code';
 const MAX_SEMANTIC_TURNS = 80;
-const MAX_SEMANTIC_ANCESTORS = 5;
+const MAX_SEMANTIC_ANCESTORS = 8;
+const SPEAKER = 'h1.sr-only,h2.sr-only,h3.sr-only,h4.sr-only,h5.sr-only,h6.sr-only,[role="heading"].sr-only,[role="heading"][aria-label],:is(section,[role="group"],[role="region"],[role="listitem"])[aria-label],[data-message-role],[data-author-role]';
+const MESSAGE_EDITOR = 'aside, nav, [role="complementary"], [role="navigation"], [role="dialog"], dialog, textarea, input, [contenteditable="true"], iframe, [aria-busy="true"], [inert]';
+const CODE_CONTAINER = 'pre, [data-testid="code-block"] code, [role="code"][aria-multiline="true"]';
+
+function speakerRole(el: Element): 'user' | 'assistant' | undefined {
+  const role = el.getAttribute('data-message-role') ?? el.getAttribute('data-author-role');
+  if (role === 'assistant' || role === 'user') return role;
+  const name = collapse(el.getAttribute('aria-label') ?? (el.matches('.sr-only') ? el.textContent : ''));
+  if (/^(?:ChatGPT said|ChatGPT response|ChatGPT answer|Assistant response|Assistant message|ChatGPT a dit|ChatGPT hat gesagt)\s*:?$/i.test(name)) return 'assistant';
+  if (/^(?:You said|Your message|User message|Vous avez dit|Du hast gesagt)\s*:?$/i.test(name)) return 'user';
+  return undefined;
+}
 type SemanticTurn = { role: 'user' | 'assistant'; body: Element; wrapper: Element };
 type SemanticTurns = { turns: SemanticTurn[]; userAnchors: number; assistantAnchors: number; state: 'not_applicable' | 'no_landmark' | 'no_controls' | 'ambiguous' | 'recognized' };
 
@@ -69,6 +81,7 @@ export class ChatPage {
   /** The confirmation container the last inspection reported (Milestone 03, #33); only `confirm` uses it. */
   private confirmBox: Element | null = null;
   /** Ephemeral, refreshed before inspecting or operating the composer. Never persisted. */
+  private layoutCounts?: Pick<NonNullable<ChatInspection['readDiagnostic']>, 'speakerLabels' | 'copyControls' | 'responseActions' | 'codeContainers'>;
   private semantic: SemanticTurns = { turns: [], userAnchors: 0, assistantAnchors: 0, state: 'not_applicable' };
   private settle: { platform: ChatPlatform; quietMs: number; until: number; timer?: ReturnType<typeof setTimeout> } | null = null;
 
@@ -180,6 +193,7 @@ export class ChatPage {
     const result: SemanticTurns = { turns: [], userAnchors: 0, assistantAnchors: 0, state: 'not_applicable' };
     const a = p.semanticActions;
     if (!a) return result;
+    this.layoutCounts = undefined;
     const mains = Array.from(this.doc.querySelectorAll('main, [role="main"]')).filter((m) => !m.closest(TURN_EXCLUDED));
     const outer = mains.filter((m) => !mains.some((other) => other !== m && other.contains(m)));
     if (outer.length !== 1) return { ...result, state: 'no_landmark' };
@@ -201,15 +215,15 @@ export class ChatPage {
     // Prefer provider IDs and labelled controls. Some button variants expose
     // their names through aria-labelledby or a screen-reader-only span.
     const names = new Map<string, RegExp>([
-      [a.good, /^(?:good response|good answer|like response|thumbs up|helpful|like)$/i],
-      [a.bad, /^(?:bad response|bad answer|dislike response|thumbs down|not helpful|dislike)$/i],
+      [a.good, /^(?:good response|good answer|like response|thumbs up|helpful|like|give positive feedback|positive feedback|upvote response|bonne réponse|gute antwort)$/i],
+      [a.bad, /^(?:bad response|bad answer|dislike response|thumbs down|not helpful|dislike|give negative feedback|negative feedback|downvote response|mauvaise réponse|schlechte antwort)$/i],
       [a.copy, /^copy(?: message| response)?$/i], [a.edit, /^edit (?:message|prompt)$/i],
       [a.audio, /^read aloud$/i], [a.regenerate, /^(?:regenerate|retry) response$/i], [a.responseCopy, /^copy response$/i],
     ]);
     const buttons = Array.from(main.querySelectorAll('button, [role="button"]')).filter(el => !el.closest(TURN_EXCLUDED));
     if (buttons.length > 1000) return { ...result, state: 'ambiguous' };
     const cache = new Map<string, Element[]>();
-    const labels = buttons.map(el => accessibleName(el));
+    const labels = buttons.map(el => accessibleName(el) || collapse(el.getAttribute('data-tooltip') ?? el.getAttribute('data-tooltip-content')));
     const controls = (root: Element, selector: string) => {
       let matches = cache.get(selector);
       if (!matches) {
@@ -228,13 +242,22 @@ export class ChatPage {
     const responseCopies = controls(main, a.responseCopy);
     const audio = controls(main, a.audio);
     const regenerate = controls(main, a.regenerate);
+    // This layout exposes speaker names to assistive technology but omits
+    // articles, markdown classes and rating buttons. Resolve each speaker
+    // inside its own turn, independently of user-provided prompt content.
+    const speakers = Array.from(main.querySelectorAll(SPEAKER)).filter(el =>
+      !el.closest(TURN_EXCLUDED + ', [contenteditable="true"], form, [inert]') && speakerRole(el) && mounted(el));
+    const responseActions = buttons.filter((el, i) =>
+      /^(?:share response|share answer|more response actions|response options|copy answer|copy assistant message)$/i.test(labels[i]!) && mounted(el));
     const anchors = [...edits, ...goods, ...bads, ...responseCopies, ...audio, ...regenerate];
     result.userAnchors = edits.length;
     result.assistantAnchors = Math.max(goods.length, responseCopies.length);
+    this.layoutCounts = { speakerLabels: speakers.length, copyControls: copies.length,
+      responseActions: responseActions.length, codeContainers: main.querySelectorAll(CODE_CONTAINER).length };
     if (!anchors.length) return { ...result, state: 'no_controls' };
     const ambiguous = (): SemanticTurns => ({ ...result, turns: [], state: 'ambiguous' });
     // Copy response is also Copy. All other roles must use distinct elements.
-    if (!edits.length || goods.length !== bads.length ||
+    if (speakers.length > MAX_SEMANTIC_TURNS || !edits.length || goods.length !== bads.length ||
         edits.length + result.assistantAnchors > MAX_SEMANTIC_TURNS ||
         new Set(anchors).size !== anchors.length ||
         copies.some(el => anchors.includes(el) && !responseCopies.includes(el))) return ambiguous();
@@ -243,62 +266,126 @@ export class ChatPage {
       !!el.querySelector('pre, img, canvas, video, iframe, button, [role="button"], [contenteditable="true"], textarea, input');
     const rawText = (el: Element) => Array.from(el.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && !!collapse(node.textContent));
     const turns: SemanticTurn[] = [];
-    const matched = new Set<Element>();
-    for (const anchor of [...edits, ...goods, ...responseCopies]) {
-      if (matched.has(anchor)) continue; // already counted with the ratings
-      if (turns.length >= MAX_SEMANTIC_TURNS) return ambiguous();
-      const role = edits.includes(anchor) ? 'user' : 'assistant';
-      let toolbar: Element | undefined;
-      let ancestor = anchor.parentElement;
-      for (let depth = 0; ancestor && ancestor !== main && depth < MAX_SEMANTIC_ANCESTORS; depth++, ancestor = ancestor.parentElement) {
-        const edit = controls(ancestor, a.edit).length;
-        const good = controls(ancestor, a.good).length;
-        const bad = controls(ancestor, a.bad).length;
-        const copy = controls(ancestor, a.copy).length;
-        const response = controls(ancestor, a.responseCopy).length;
-        const read = controls(ancestor, a.audio).length;
-        const retry = controls(ancestor, a.regenerate).length;
-        if (edit > 1 || good > 1 || bad > 1 || copy > 1 || read > 1 || retry > 1 ||
-            (role === 'user' ? good || bad || response || read || retry : edit)) break;
-        // A partial rating pair is never repaired with another action.
-        const assistantPair = good || bad ? good === 1 && bad === 1 : response === 1 && !!(read || retry);
-        if (copy === 1 && (role === 'user' ? edit === 1 : assistantPair)) {
-          if (!ancestor.querySelector('pre, textarea, input, [contenteditable="true"]')) toolbar = ancestor;
-          break;
-        }
+    // A speaker marker must be the leading accessibility heading or the
+    // label of the turn itself. A heading in prose, example, sidebar or
+    // quoted message cannot confer authorship on a surrounding block.
+    const authorAt = (wrapper: Element) => {
+      const markers = speakers.filter(el => wrapper.contains(el));
+      if (markers.length !== 1) return undefined;
+      const marker = markers[0]!;
+      if (marker !== wrapper && (wrapper.firstElementChild !== marker || !marker.matches('.sr-only,[role="heading"]'))) return undefined;
+      return speakerRole(marker);
+    };
+    const paired = (wrapper: Element, role: SemanticTurn['role']): SemanticTurn | undefined => {
+      if (wrapper.closest(TURN_EXCLUDED) || wrapper.matches(MESSAGE_EDITOR) || rawText(wrapper) || !mounted(wrapper)) return;
+      const speaker = authorAt(wrapper);
+      if (speakers.some(el => wrapper.contains(el)) && speaker !== role) return;
+      let children = Array.from(wrapper.children).filter(el => meaningful(el) && !speakers.includes(el));
+      // Layout-only wrappers are common around the body + action row. Never
+      // cross a text node, nested author, editable region or auxiliary pane.
+      for (let depth = 0; children.length === 1 && depth < MAX_SEMANTIC_ANCESTORS; depth++) {
+        const child = children[0]!;
+        if (rawText(child) || child.matches(MESSAGE_EDITOR) || child.closest(TURN_EXCLUDED) || !mounted(child)) return;
+        children = Array.from(child.children).filter(meaningful);
       }
-      if (!toolbar) return ambiguous();
-      for (const action of anchors) if (toolbar.contains(action)) matched.add(action);
-
-      // Find exactly one substantive body immediately before the action
-      // cluster, allowing only empty layout wrappers. Do not climb through
-      // other meaningful content or the main landmark.
-      let branch = toolbar;
-      let turn: SemanticTurn | undefined;
-      for (let depth = 0; depth < MAX_SEMANTIC_ANCESTORS; depth++) {
-        const wrapper = branch.parentElement;
-        if (!wrapper || wrapper === main || wrapper.closest(TURN_EXCLUDED) || rawText(wrapper)) break;
-        const siblings = Array.from(wrapper.children);
-        const idx = siblings.indexOf(branch);
-        const before = siblings.slice(0, idx).filter(meaningful);
-        const after = siblings.slice(idx + 1).filter(meaningful);
-        if (after.length || before.length > 1) break;
-        if (before.length === 1) {
-          const body = before[0]!;
-          // No auxiliary pane, embedded editor, or another turn's controls.
-          if (!collapse(body.textContent) || body.closest(TURN_EXCLUDED) || body.querySelector('[hidden] pre, [aria-hidden="true"] pre, pre[hidden], pre[aria-hidden="true"], aside, nav, [role="complementary"], [role="navigation"], [role="dialog"], dialog, textarea, input, [contenteditable="true"], iframe') ||
-              anchors.some((other) => body.contains(other)) ||
-              anchors.some((other) => wrapper.contains(other) && !toolbar!.contains(other))) break;
-          turn = { role, body, wrapper };
-          break;
-        }
-        branch = wrapper;
+      if (children.length !== 2) return;
+      const [body, bar] = children as [Element, Element];
+      if (!mounted(body) || !collapse(body.textContent) || body.matches(MESSAGE_EDITOR) || body.querySelector(MESSAGE_EDITOR) ||
+          body.querySelector('[hidden], [aria-hidden="true"] pre, [aria-hidden="true"] code, pre[aria-hidden="true"], code[aria-hidden="true"]') ||
+          bar.matches(MESSAGE_EDITOR) || bar.querySelector(MESSAGE_EDITOR + ', pre, code') ||
+          body.querySelector('[data-testid="copy-turn-action-button"]') ||
+          anchors.some(el => body.contains(el)) || responseActions.some(el => body.contains(el))) return;
+      const actions = (xs: Element[]) => xs.filter(el => bar.contains(el));
+      const copy = actions(copies);
+      const edit = actions(edits);
+      const special = actions(responseActions);
+      if (copy.length !== 1 || copy[0] === edit[0] || actions(goods).length !== actions(bads).length ||
+          actions(goods).length > 1 || actions(audio).length > 1 || actions(regenerate).length > 1) return;
+      if (role === 'user') {
+        if (edit.length !== 1 || special.length || actions(anchors).length !== 1) return;
+      } else {
+        if (edit.length || (speaker !== 'assistant' && !actions(goods).length &&
+          !(actions(responseCopies).length && (actions(audio).length || actions(regenerate).length)) &&
+          !special.some(el => el !== copy[0]))) return;
       }
-      if (!turn) return ambiguous();
-      turns.push(turn);
+      return { role, body, wrapper };
+    };
+    if (speakers.length || responseActions.length) {
+      // Only one linear transcript is allowed. Check every sibling, even
+      // when the latest user message has no answer or an unknown tail.
+      let branch = edits[0]?.parentElement;
+      for (let depth = 0; branch && branch !== main && depth < MAX_SEMANTIC_ANCESTORS; depth++, branch = branch.parentElement) {
+        const list = branch.parentElement;
+        if (!list || rawText(list) || !edits.every(el => list.contains(el))) continue;
+        const wrappers = Array.from(list.children).filter(meaningful);
+        if (wrappers.length < 2 || wrappers.length > MAX_SEMANTIC_TURNS || wrappers[0] !== branch ||
+            Math.ceil(wrappers.length / 2) !== edits.length) continue;
+        const candidates = wrappers.map((wrapper, i) => paired(wrapper, i % 2 ? 'assistant' : 'user'));
+        if (!candidates.every((t): t is SemanticTurn => !!t)) continue;
+        if ([...anchors, ...speakers, ...responseActions].some(el => !list.contains(el))) return ambiguous();
+        turns.push(...candidates);
+        break;
+      }
+      if (!turns.length) return ambiguous();
     }
+    if (!turns.length) {
+      const matched = new Set<Element>();
+      for (const anchor of [...edits, ...goods, ...responseCopies]) {
+        if (matched.has(anchor)) continue; // already counted with the ratings
+        if (turns.length >= MAX_SEMANTIC_TURNS) return ambiguous();
+        const role = edits.includes(anchor) ? 'user' : 'assistant';
+        let toolbar: Element | undefined;
+        let ancestor = anchor.parentElement;
+        for (let depth = 0; ancestor && ancestor !== main && depth < MAX_SEMANTIC_ANCESTORS; depth++, ancestor = ancestor.parentElement) {
+          const edit = controls(ancestor, a.edit).length;
+          const good = controls(ancestor, a.good).length;
+          const bad = controls(ancestor, a.bad).length;
+          const copy = controls(ancestor, a.copy).length;
+          const response = controls(ancestor, a.responseCopy).length;
+          const read = controls(ancestor, a.audio).length;
+          const retry = controls(ancestor, a.regenerate).length;
+          if (edit > 1 || good > 1 || bad > 1 || copy > 1 || read > 1 || retry > 1 ||
+              (role === 'user' ? good || bad || response || read || retry : edit)) break;
+          // A partial rating pair is never repaired with another action.
+          const assistantPair = good || bad ? good === 1 && bad === 1 : response === 1 && !!(read || retry);
+          if (copy === 1 && (role === 'user' ? edit === 1 : assistantPair)) {
+            if (!ancestor.querySelector('pre, textarea, input, [contenteditable="true"]')) toolbar = ancestor;
+            break;
+          }
+        }
+        if (!toolbar) return ambiguous();
+        for (const action of anchors) if (toolbar.contains(action)) matched.add(action);
 
-    if (matched.size !== anchors.length) return ambiguous();
+        // Find exactly one substantive body immediately before the action
+        // cluster, allowing only empty layout wrappers. Do not climb through
+        // other meaningful content or the main landmark.
+        let branch = toolbar;
+        let turn: SemanticTurn | undefined;
+        for (let depth = 0; depth < MAX_SEMANTIC_ANCESTORS; depth++) {
+          const wrapper = branch.parentElement;
+          if (!wrapper || wrapper === main || wrapper.closest(TURN_EXCLUDED) || rawText(wrapper)) break;
+          const siblings = Array.from(wrapper.children);
+          const idx = siblings.indexOf(branch);
+          const before = siblings.slice(0, idx).filter(meaningful);
+          const after = siblings.slice(idx + 1).filter(meaningful);
+          if (after.length || before.length > 1) break;
+          if (before.length === 1) {
+            const body = before[0]!;
+            // No auxiliary pane, embedded editor, or another turn's controls.
+            if (!collapse(body.textContent) || body.closest(TURN_EXCLUDED) || body.querySelector('[hidden] pre, [aria-hidden="true"] pre, pre[hidden], pre[aria-hidden="true"], aside, nav, [role="complementary"], [role="navigation"], [role="dialog"], dialog, textarea, input, [contenteditable="true"], iframe') ||
+                anchors.some((other) => body.contains(other)) ||
+                anchors.some((other) => wrapper.contains(other) && !toolbar!.contains(other))) break;
+            turn = { role, body, wrapper };
+            break;
+          }
+          branch = wrapper;
+        }
+        if (!turn) return ambiguous();
+        turns.push(turn);
+      }
+
+      if (matched.size !== anchors.length) return ambiguous();
+    }
     result.assistantAnchors = turns.length - edits.length;
     turns.sort((x, y) => precedes(x.wrapper, y.wrapper) ? -1 : 1);
     // All detected turns must be siblings belonging to one conversation
@@ -500,6 +587,7 @@ export class ChatPage {
       markdown: count('.markdown'),
       pre: count('pre'),
       frames: count('iframe'),
+      ...(this.semantic.state === 'ambiguous' && this.layoutCounts),
       semanticState: this.semantic.state,
       semanticUserAnchors: this.semantic.userAnchors,
       semanticAssistantAnchors: this.semantic.assistantAnchors,
@@ -793,8 +881,9 @@ const precedes = (a: Node, b: Node) => !!(a.compareDocumentPosition(b) & Node.DO
  * to each block can be read. Bounded (CHAT_SIGNAL_BOUNDS).
  */
 export function codeBlocksOf(root: Element): NonNullable<ChatInspection['codeBlocks']> {
-  const pres = Array.from(root.querySelectorAll('pre')).filter((pre) => !pre.parentElement?.closest('pre'));
-  const labels = Array.from(root.querySelectorAll(LABEL_BLOCKS)).filter((el) => !el.closest('pre') && !el.querySelector('pre') && !el.querySelector(LABEL_BLOCKS));
+  const pres = Array.from(root.querySelectorAll(CODE_CONTAINER)).filter((pre) =>
+    !pre.parentElement?.closest(CODE_CONTAINER) && !pre.closest('[hidden], [aria-hidden="true"], [inert]'));
+  const labels = Array.from(root.querySelectorAll(LABEL_BLOCKS)).filter((el) => !el.closest(CODE_CONTAINER) && !el.querySelector(CODE_CONTAINER) && !el.querySelector(LABEL_BLOCKS));
   const out: NonNullable<ChatInspection['codeBlocks']> = [];
   let prev: Element | undefined;
   for (const pre of pres.slice(0, BOUNDS.codeBlocks)) {

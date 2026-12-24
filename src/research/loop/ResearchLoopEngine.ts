@@ -955,8 +955,9 @@ export class ResearchLoopEngine {
   verifyNow(id: string): Promise<LoopProject> {
     return this.locked(id, async () => {
       const p = await this.project(id);
-      // No round exists yet: verify destination only. Do not clear a hold or dispatch any prompts.
-      if (!p.currentRoundId && !(await this.d.repo.detail(id))?.rounds.length) {
+      // A rejected first round can also have a saved approval in preflight.
+      // Verify is read-only even then: never release the hold or dispatch.
+      if (p.exactPoolLaunch?.pendingReply !== undefined || (!p.currentRoundId && !(await this.d.repo.detail(id))?.rounds.length)) {
         const check = await this.checkDriveDestination(p);
         if (!check.ok) throw new AgentError('DATA_SOURCE_ERROR', check.message);
         return p;

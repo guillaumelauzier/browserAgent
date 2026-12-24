@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { GoogleAuth, SCOPES, type IdentityApi, type TokenGrant, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
 import { TOKENINFO_ENDPOINT, verifyGrant, type TokeninfoFetch } from '../../src/integrations/google-sheets/googleVerify';
+import { routeLoop, type LoopDeps } from '../../src/background/loopRoutes';
 import { routeData, type DataDeps } from '../../src/background/dataRoutes';
 import { AgentError } from '../../src/shared/types/results';
 import {
@@ -231,5 +232,64 @@ describe('CRM tab Google readiness', () => {
     expect(googleReadiness({ configured: true, connected: false, scopes: [] })).toBe('not_connected');
     expect(googleReadiness({ configured: true, connected: true, scopes: [SCOPES.driveFile] })).toBe('missing_scope');
     expect(googleReadiness({ configured: true, connected: true, scopes: [SCOPES.sheets] })).toBe('connected');
+  });
+});
+
+describe('Google Connect recovery (#435)', () => {
+  const setup = async (launchWebAuthFlow: IdentityApi['launchWebAuthFlow']) => {
+    const google = new GoogleAuth({ identity: { ...identity, launchWebAuthFlow }, session: new Area(), local: new Area() });
+    await google.setClientId('fixture.apps.googleusercontent.com');
+    return { google } as DataDeps;
+  };
+  it.each([
+    ['redirect_uri_mismatch', 'oauth_redirect'], ['invalid_client', 'oauth_client'],
+    ['admin_policy_enforced', 'oauth_policy'], ['access_denied', 'oauth_denied'],
+    ['Authorization page could not be loaded.', 'oauth_window'], ['The user canceled the dialog.', 'oauth_cancelled'],
+    ['unknown provider error', 'oauth_unknown'],
+  ])('preserves the safe classification of %s through the worker', async (message, kind) => {
+    const d = await setup(async () => { throw new Error(message + ' ' + GOOGLE_RAW); });
+    const err = await routeData({ type: 'googleConnect' }, d).catch(e => e as AgentError);
+    expect(err).toBeInstanceOf(AgentError);
+    expect(classifyWizardError(err, 'connect').kind).toBe(kind);
+    expect((err as AgentError).message).not.toContain(GOOGLE_RAW);
+    expect((await d.google.status()).connected).toBe(false);
+  });
+  it('bounds silent renewal and launches interactive Drive recovery only on request', async () => {
+    const calls: Parameters<IdentityApi['launchWebAuthFlow']>[0][] = [];
+    const d = await setup(async opts => {
+      calls.push(opts);
+      if (!opts.interactive) throw new Error('Sign-in required');
+      return identity.getRedirectURL() + '#access_token=fixture&state=' + new URL(opts.url).searchParams.get('state');
+    });
+    await expect(d.google.getToken([SCOPES.driveReadonly])).rejects.toMatchObject({ details: { kind: 'session_expired' } });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ interactive: false, abortOnLoadForNonInteractive: false, timeoutMsForNonInteractive: 8000 });
+    const result = await routeLoop({ type: 'loopDriveConnect', freshConsent: true, content: true }, { google: d.google, engine: {} as LoopDeps['engine'] });
+    expect(result).toMatchObject({ metadata: true, content: true, method: 'webAuthFlow' });
+    expect(calls[1]?.interactive).toBe(true);
+    const q = new URL(calls[1]!.url).searchParams;
+    expect(q.get('prompt')).toBe('select_account consent');
+    expect(q.get('scope')!.split(' ')).toEqual([SCOPES.driveMetadata, SCOPES.driveReadonly, 'openid', 'email']);
+    expect(result).not.toHaveProperty('clientId');
+  });
+  it('requires an explicit fresh-consent request after a declined attempt, keeps scopes and issues fresh state', async () => {
+    const requests: URLSearchParams[] = [];
+    const d = await setup(async ({ url }) => {
+      const params = new URL(url).searchParams;
+      requests.push(params);
+      const result = requests.length === 1 ? '?error=access_denied' : '#access_token=fixture';
+      return identity.getRedirectURL() + result + '&state=' + params.get('state');
+    });
+    await expect(routeData({ type: 'googleConnect' }, d)).rejects.toMatchObject({ details: { kind: 'oauth_denied' } });
+    expect(requests).toHaveLength(1);
+    await expect(routeData({ type: 'googleConnect', freshConsent: true }, d)).resolves.toMatchObject({ connected: true });
+    expect(requests.map(q => q.get('prompt'))).toEqual(['select_account', 'select_account consent']);
+    expect(requests[1]!.get('state')).not.toBe(requests[0]!.get('state'));
+    expect(requests[1]!.get('scope')).toBe(requests[0]!.get('scope'));
+  });
+  it.each(['wrong-path#access_token=a&state=S', '#access_token=a&state=S&state=S', '?access_token=a&state=S', '#access_token=a&state=S&expires_in=NaN', '?error=access_denied&state=S#access_token=a&state=S'])('rejects an invalid callback (%#)', async suffix => {
+    const d = await setup(async ({ url }) => identity.getRedirectURL() + suffix.replaceAll('=S', '=' + new URL(url).searchParams.get('state')));
+    await expect(routeData({ type: 'googleConnect' }, d)).rejects.toMatchObject({ details: { kind: 'oauth_callback' } });
+    expect((await d.google.status()).connected).toBe(false);
   });
 });

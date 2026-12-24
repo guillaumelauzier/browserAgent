@@ -1,3 +1,4 @@
+import { ChatPage } from '../../src/browser/content-side/chat/ChatPage';
 import { describe, expect, it, vi } from 'vitest';
 import { poolBriefing, isResearchConfig } from '../../src/research/loop/poolLaunch';
 import { exactLoop, LABELS, promptOf, waveReply } from './exactHarness';
@@ -122,6 +123,28 @@ describe('owner import of a finished first reply', () => {
     expect(JSON.stringify(v.events)).not.toContain('synthetic topic');
   });
 
+  it.each([false, true])('keeps the approved reply across Drive auth failure, verify, restart and Resume (partial=%s)', async partial => {
+    const { h, review } = await held(partial);
+    h.drive.failures.set('*', 'auth');
+    await h.engine.importReply(h.id, review);
+    const p = await h.until(x => x.status === 'awaiting_user');
+    expect(p.blockedReason).toContain('Google Drive');
+    expect(p.exactPoolLaunch?.pendingReply).toBe(review.reply);
+    expect(h.typed()).toEqual([]);
+    h.restart();
+    await expect(h.engine.verifyNow(h.id)).rejects.toThrow();
+    h.drive.failures.clear();
+    const checked = await h.engine.verifyNow(h.id);
+    expect(checked.status).toBe('awaiting_user');
+    expect(checked.exactPoolLaunch?.pendingReply).toBe(review.reply);
+    expect(h.typed()).toEqual([]);
+    await h.engine.resume(h.id);
+    await h.until(async () => (await h.engine.view(h.id)).assignments.filter(a => a.status === 'completed').length === 8);
+    await h.until(x => x.status === 'awaiting_user');
+    expect(h.submitted()).toEqual(h.rp.researchers.map((r, i) => ({ url: r.conversationUrl, text: promptOf(1, i) })));
+    expect(h.nextAt).toEqual([]);
+  });
+
   it('routes individually pasted prompts by saved ID after restart without changing whitespace or nested fences', async () => {
     const { h, review } = await held(true);
     const assignments = h.rp.researchers.map((r, i) => ({
@@ -232,4 +255,31 @@ describe('held first reply recovery', () => {
     expect(h.submitted()).toEqual(h.rp.researchers.map((r, i) => ({ url: r.conversationUrl, text: promptOf(1, i) })));
     expect(h.nextAt).toEqual([]);
   });
+});
+
+it('automatically dispatches eight exact prompts from an accessible transcript without ratings, pre, markdown or import (#435)', async () => {
+  const h = await exactLoop({ waves: 1 });
+  const question = '<section><p>Question</p><div><button aria-label="Copy"></button><button aria-label="Edit message"></button></div></section>';
+  const pair = (text: string) => question + '<section><h5 class="sr-only">ChatGPT said:</h5><div>' + text + '</div><div><button aria-label="Copy"></button></div></section>';
+  const blocks = h.rp.researchers.map((r, i) => '<h3>' + r.id + '</h3><div data-testid="code-block"><code>' + promptOf(1, i) + '</code></div>').join('');
+  document.body.innerHTML = '<main><div>' + pair('Prior') + pair('Previous') + pair(blocks) + '</div><form><textarea name="prompt-textarea"></textarea></form></main>';
+  const page = new ChatPage(document);
+  const inspect = h.world.inspect.bind(h.world);
+  vi.spyOn(h.world, 'inspect').mockImplementation(async id => {
+    const actual = await inspect(id);
+    if (actual.url !== h.coord) return actual;
+    return { ...page.inspect('chatgpt'), url: actual.url, quietMs: actual.quietMs };
+  });
+  try {
+    await h.engine.launchPool(h.id, await input(h, 'adopt'));
+    await h.until(async () => (await h.engine.view(h.id)).assignments.filter(a => a.status === 'completed').length === 8);
+    await h.until(p => p.status === 'awaiting_user');
+    expect(h.submitted()).toEqual(h.rp.researchers.map((r, i) => ({ url: r.conversationUrl, text: promptOf(1, i) })));
+    expect(h.nextAt).toEqual([]);
+    const v = await h.engine.view(h.id);
+    expect(v.rounds[0]?.exact?.source).toBe('latest');
+    expect(v.assignments.every(a => a.exact?.submitVerified && a.artifact?.method === 'drive_api')).toBe(true);
+  } finally {
+    document.body.replaceChildren();
+  }
 });

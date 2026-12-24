@@ -39,7 +39,7 @@ export async function routeData(req: DataRequest, d: DataDeps): Promise<UiRespon
       // Interactive: may open Google's consent window. Drive listing is requested only when browsing.
       // Connect always signs in again, so Google's account chooser is shown (#5 item 2). "Browse my
       // sheets" only adds Drive listing to a held sign-in (any new sign-in still shows the chooser).
-      await d.google.connect(req.browse ? [SCOPES.sheets, SCOPES.driveMetadata] : [SCOPES.sheets], !req.browse);
+      await d.google.connect(req.browse ? [SCOPES.sheets, SCOPES.driveMetadata] : [SCOPES.sheets], !req.browse, !req.browse && req.freshConsent === true);
       await d.afterConnect?.().catch(() => undefined);
       return d.google.status();
     case 'googleDisconnect': {

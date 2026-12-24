@@ -116,7 +116,7 @@ export type UiRequest =
   | { type: 'exportDiagnostics' }
   | { type: 'googleStatus' }
   | { type: 'googleSetClientId'; clientId: string }
-  | { type: 'googleConnect'; browse?: boolean }
+  | { type: 'googleConnect'; browse?: boolean; freshConsent?: boolean }
   | { type: 'googleDisconnect' }
   /** Read-only check of the granted scopes (tokeninfo) with the token already held; never signs in (#76 setup wizard). */
   | { type: 'googleVerify' }
@@ -217,7 +217,7 @@ export type UiRequest =
   | { type: 'loopExactResolve'; assignmentId: string; action: ExactOwnerAction }
   | { type: 'loopOpenSession'; id: string; session: LoopSessionKey }
   | { type: 'loopDriveStatus' }
-  | { type: 'loopDriveConnect'; content?: boolean }
+  | { type: 'loopDriveConnect'; content?: boolean; freshConsent?: boolean }
   | { type: 'loopCommand'; command: LoopCommand }
   | { type: 'loopEmergencyStop' }
   /** Read-only: project slots and queue, browser-action permits, resource sample and the project's wave metrics (items 62, 63, 69). */
@@ -596,6 +596,9 @@ export interface SessionTabOpenView {
 
 /** Google Drive access for research-loop verification. */
 export interface LoopDriveStatus {
+  method?: import('../../integrations/google-sheets/GoogleAuth').AuthMethod | null;
+  /** Public callback for the active unpacked extension. No client or account identifier. */
+  redirectUrl?: string;
   configured: boolean;
   /** Can read file metadata (drive.metadata.readonly). */
   metadata: boolean;
@@ -775,6 +778,10 @@ export interface ChatReadDiagnostic {
   semanticState?: 'not_applicable' | 'no_landmark' | 'no_controls' | 'ambiguous' | 'recognized';
   semanticUserAnchors?: number;
   semanticAssistantAnchors?: number;
+  speakerLabels?: number;
+  copyControls?: number;
+  responseActions?: number;
+  codeContainers?: number;
 }
 
 export interface ChatInspection {
