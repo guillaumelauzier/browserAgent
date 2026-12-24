@@ -13,6 +13,8 @@ export function ReplyImportCard({ view, busy, act }: {
   const [individual, setIndividual] = useState(false);
   const [drafts, setDrafts] = useState<Map<string, string>>(() => new Map());
   const [review, setReview] = useState<ReturnType<typeof previewReply>>();
+  const [reviewedAt, setReviewedAt] = useState<number>();
+  const stale = reviewedAt !== undefined && reviewedAt !== view.project.updatedAt;
   const revision = view.importPoolRevision;
   if (revision === undefined || !view.exactRoster) return null;
   const n = { perplexity: 0, gemini: 0 };
@@ -24,9 +26,9 @@ export function ReplyImportCard({ view, busy, act }: {
     assignments: roster.map(r => ({ researcher_id: r.id, prompt: drafts.get(r.id) ?? '' })),
   }) : reply;
   return (
-    <details className="confirm-box" data-testid="loop-import-reply">
+    <details open className="confirm-box" data-testid="loop-import-reply">
       <summary>Import coordinator reply</summary>
-      <p>Use only a finished answer. Check that none of these prompts have already been sent.</p>
+      <p>Paste only the latest finished assistant answer containing the eight research assignments. Do not paste the conversation history or master instructions. Check that none of the prompts have already been sent.</p>
       <label><input type="checkbox" checked={individual} disabled={busy}
         onChange={e => { setIndividual(e.target.checked); setReview(undefined); }} /> Paste one prompt per researcher</label>
       {individual ? <>
@@ -43,20 +45,22 @@ export function ReplyImportCard({ view, busy, act }: {
         {roster.some(r => (drafts.get(r.id)?.length ?? 0) > EXACT_LIMITS.maxPromptChars) &&
           <p role="alert">A prompt exceeds the character limit. No text has been shortened.</p>}
       </> : <>
-        <p>Paste the entire answer with its researcher headings and code fences, or the complete JSON assignment list.</p>
+        <p>Include the researcher headings and code fences, or the complete JSON assignment list. Use the individual fields if the copied answer cannot be parsed.</p>
         <TextArea aria-label="Coordinator reply" rows={7} style={{ width: '100%' }} spellCheck={false} autoComplete="off"
           disabled={busy} value={reply} onChange={e => { setReply(e.target.value); setReview(undefined); }} />
       </>}
       <Button size="sm" disabled={busy || (individual ? filled !== 8 : !reply.trim())}
-        onClick={() => setReview(previewReply(candidate, roster))}>Preview assignments</Button>
-      {review?.error && <p role="alert">{review.error}</p>}
+        onClick={() => { setReviewedAt(view.project.updatedAt); setReview(previewReply(candidate, roster)); }}>Preview assignments</Button>
+      {review?.error && <p role="alert">{review.error} Nothing was sent. Try the individual prompt fields.</p>}
       {review?.prompts && <>
+        <p role="status">8 of 8 assignments matched. Nothing has been sent yet.</p>
+        {stale && <p role="alert">The loop changed since preview. Preview assignments again; your pasted text is preserved.</p>}
         <p>Review all eight destinations and prompts. Approval starts one sequential wave after session and Drive checks. No message goes to ChatGPT.</p>
         {review.prompts.map(x => <details key={x.researcherId}>
           <summary>{roster.find(r => r.id === x.researcherId)?.label} ({x.researcherId}) · {x.text.length} characters</summary>
           <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{x.text}</pre>
         </details>)}
-        <Button size="sm" variant="primary" disabled={busy} onClick={() => void act({
+        <Button size="sm" variant="primary" disabled={busy || stale} onClick={() => void act({
           type: 'loopImportReply', id: view.project.id,
           input: { reply: candidate, expectedUpdatedAt: view.project.updatedAt, registryRevision: revision },
         })}>Approve and launch 8 prompts</Button>

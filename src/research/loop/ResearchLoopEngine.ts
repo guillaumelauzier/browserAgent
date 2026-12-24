@@ -1,4 +1,4 @@
-import { canImportFirstReply, previewReply, type ReplyImport } from './replyImport';
+import { canRetryFirstExactRead, firstReplyImportProblem, previewReply, type ReplyImport } from './replyImport';
 import { poolLaunchProblem, proposalProblem, poolBriefing, launchIntentProblem, type PoolLaunchInput } from './poolLaunch';
 import { AgentError, toActionError } from '../../shared/types/results';
 import { createLogger } from '../../shared/logging/logger';
@@ -385,10 +385,16 @@ export class ResearchLoopEngine {
     else if (!link) ops.coordinatorGeneration = detail.project.coordinatorGeneration ?? 1;
     // EXACT MODE HOOK: the roster the owner can assign a held prompt to (labels and IDs only).
     const exactRoster = isExactMode(detail.project.config) ? (await this.exactLoop().roster(detail.project).catch(() => [])).map((r) => ({ id: r.id, label: r.label, provider: r.provider, usable: r.usable })) : undefined;
+    const p = detail.project;
+    const importRelevant = isExactMode(p.config) && !!p.initializedAt && ['awaiting_user', 'paused'].includes(p.status) &&
+      detail.rounds.length <= 1 && !detail.assignments.length;
+    const importProblem = importRelevant
+      ? firstReplyImportProblem(detail) ?? poolLaunchProblem(p, rp || undefined) ?? launchIntentProblem(p, rp || undefined)
+      : undefined;
     return {
       ...(exactRoster && { exactRoster }),
-      ...(rp && canImportFirstReply(detail) && !poolLaunchProblem(detail.project, rp) &&
-        !launchIntentProblem(detail.project, rp) && { importPoolRevision: rp.revision }),
+      ...(importRelevant && importProblem && { importReplyProblem: importProblem }),
+      ...(importRelevant && !importProblem && rp && { importPoolRevision: rp.revision }),
       ...detail,
       nextAction: nextAction(detail),
       ops,
@@ -504,8 +510,10 @@ export class ResearchLoopEngine {
     return this.locked(id, async () => {
       const p = await this.project(id);
       const detail = (await this.d.repo.detail(id))!;
-      if (!input || input.expectedUpdatedAt !== p.updatedAt || !canImportFirstReply(detail) || this.stopping(p))
+      if (!input || input.expectedUpdatedAt !== p.updatedAt || this.stopping(p))
         throw new AgentError('INVALID_STATE', 'Review the held first wave again. No existing send can be replaced.');
+      const recoveryProblem = firstReplyImportProblem(detail);
+      if (recoveryProblem) throw new AgentError('INVALID_STATE', `Cannot import the first wave. ${recoveryProblem}`);
       const rp = await this.pool(p);
       const problem = poolLaunchProblem(p, rp) ?? launchIntentProblem(p, rp);
       if (problem || rp.revision !== input.registryRevision)
@@ -579,6 +587,8 @@ export class ResearchLoopEngine {
     if (!only && !p.currentRoundId && await rolloverHolds(p, this.d.orchestration?.rollover)) {
       throw new AgentError('INVALID_STATE', 'Finish or cancel the coordinator rollover before resuming. Nothing was sent.');
     }
+    const retryFirstRead = !only && p.phase === 'ready' && !p.currentRoundId && isExactMode(p.config) &&
+      canRetryFirstExactRead((await this.d.repo.detail(p.id))!);
     const before = p.attentionHold?.sessions ?? [];
     // A session that needed the owner (#66) is checked again before anything else happens.
     if (p.attentionHold) {
@@ -609,8 +619,12 @@ export class ResearchLoopEngine {
     // Blocked turns (sign-in, CAPTCHA, changed conversation) are checked again from where they stopped.
     resetBlocked(p, this.now());
     await this.unblockAll(p, new Set(before.filter((h) => !challengeHeld(p, h)).map(attentionKey)));
+    if (retryFirstRead) {
+      await this.event(p, 'info', 'Retrying the first coordinator reply. No coordinator message will be sent.');
+      await this.newRound(p);
+    }
     await this.save(p);
-    await this.event(p, 'info', p.attentionHold ? `Resumed. ${p.attentionHold.reason}` : 'Resumed.');
+    if (!retryFirstRead || p.status === 'running') await this.event(p, 'info', p.attentionHold ? `Resumed. ${p.attentionHold.reason}` : 'Resumed.');
     return this.step(p);
   }
 
@@ -1271,6 +1285,15 @@ export class ResearchLoopEngine {
         }
       }
       switch (p.phase) {
+        case 'ready':
+          // Older workers could stop after recording successful preflight and
+          // before consuming an approved import. Resume that explicit intent.
+          if (isExactMode(p.config) && p.orchestration?.roundAfterCheck && p.exactPoolLaunch?.pendingReply !== undefined) {
+            delete p.orchestration.roundAfterCheck;
+            await this.newRound(p);
+            await this.save(p);
+          }
+          break;
         case 'initializing':
           await this.stepInit(p);
           break;
@@ -1454,7 +1477,9 @@ export class ResearchLoopEngine {
     else await this.event(p, 'info', `Google Drive folder "${f.name}" is accessible.`);
     if (problems.length) return this.block(p, problems.join(' '));
     p.phase = 'ready';
-    await this.save(p);
+    // Keep the durable preflight phase until the approved import has been
+    // adopted. An interrupted worker can repeat the read-only checks.
+    if (p.exactPoolLaunch?.pendingReply === undefined) await this.save(p);
     await this.event(p, 'success', 'All sessions are accessible.');
     const asked = p.orchestration?.roundAfterCheck === true;
     if (p.orchestration) delete p.orchestration.roundAfterCheck;

@@ -78,6 +78,7 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
   const [siteAccess, setSiteAccess] = useState<'checking' | 'granted' | 'missing' | 'unknown'>('checking');
   const [siteBusy, setSiteBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [importFeedback, setImportFeedback] = useState<{ id: string; text: string; error: boolean }>();
 
   const load = useCallback(async () => {
     try {
@@ -110,6 +111,26 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
       await load();
     } catch (e) {
       setError(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const approveImport = async (req: UiRequest) => {
+    if (req.type !== 'loopImportReply') return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    setImportFeedback(undefined);
+    try {
+      const accepted = await request(req);
+      setImportFeedback({ id: req.id, error: false, text: accepted.status === 'running'
+        ? 'Import approved. Checking the saved sessions and Drive before dispatch. No coordinator message sent.'
+        : `Import returned ${PROJECT_LABEL[accepted.status]}. Check the current hold and timeline.` });
+      await load();
+    } catch (e) {
+      setImportFeedback({ id: req.id, error: true, text: `Import not approved: ${errText(e)}. Review the current loop before retrying.` });
+      await load();
     } finally {
       setBusy(false);
     }
@@ -248,15 +269,21 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
             {rounds.length > 0 && <span className="muted"> · request {rounds.length}</span>}
           </dd>
           <dt>Next action</dt>
-          <dd data-testid="loop-next-action">{view.nextAction}</dd>
+          <dd data-testid="loop-next-action">{view.importPoolRevision !== undefined ? 'Preview and approve the finished coordinator reply below, or use Resume to retry detection.' : view.nextAction}</dd>
         </dl>
+        {importFeedback?.id === p.id && (
+          <div className={importFeedback.error ? 'pending' : 'confirm-box'} role={importFeedback.error ? 'alert' : 'status'} data-testid="loop-import-feedback">
+            {importFeedback.text}
+          </div>
+        )}
+        {p.id === id && view.importPoolRevision !== undefined && (
+          <ReplyImportCard key={`${p.id}:${view.importPoolRevision}`} view={view} busy={busy} act={approveImport} />
+        )}
+        {view.importReplyProblem && <p className="small" data-testid="loop-import-unavailable">Import unavailable: {view.importReplyProblem}</p>}
         {p.blockedReason && p.status !== 'completed' && (
           <div className="pending" role="alert" data-testid="loop-blocked">
             {p.blockedReason}
           </div>
-        )}
-        {p.id === id && view.importPoolRevision !== undefined && (
-          <ReplyImportCard key={`${p.id}:${p.updatedAt}:${view.importPoolRevision}`} view={view} busy={busy} act={act} />
         )}
         {canSwitchToExact && (
           <div className="confirm-box" data-testid="loop-exact-switch">

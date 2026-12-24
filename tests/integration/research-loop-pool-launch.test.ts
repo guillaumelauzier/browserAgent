@@ -166,3 +166,70 @@ describe('owner import of a finished first reply', () => {
     expect(h.typed()).toEqual([]);
   });
 });
+
+describe('held first reply recovery', () => {
+  async function held() {
+    const h = await exactLoop({ waves: 1 });
+    const c = h.world.conv(h.coord);
+    const original = c.messages.splice(0);
+    await h.engine.launchPool(h.id, await input(h, 'adopt'));
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const wait = h.until(p => p.status === 'awaiting_user');
+      await vi.runAllTimersAsync();
+      expect((await wait).phase).toBe('ready');
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(h.typed()).toEqual([]);
+    return { h, c, original };
+  }
+
+  it('retries the first read on Resume after restart, and does not authorize Next', async () => {
+    const { h, c, original } = await held();
+    h.restart();
+    c.messages.push(...original);
+    await h.engine.resume(h.id);
+    await h.until(async () => (await h.engine.view(h.id)).assignments.filter(a => a.status === 'completed').length === 8);
+    await h.until(p => p.status === 'awaiting_user');
+    expect(h.submitted()).toEqual(h.rp.researchers.map((r, i) => ({ url: r.conversationUrl, text: promptOf(1, i) })));
+    expect(h.nextAt).toEqual([]);
+    // Resume after a completed first wave must not send "Next".
+    await h.engine.resume(h.id);
+    for (let i = 0; i < 10; i++) await h.step();
+    expect(h.submitted()).toHaveLength(8);
+  });
+
+  it('returns to a readable hold if the coordinator is still ambiguous', async () => {
+    const { h } = await held();
+    const spy = vi.spyOn(h.world, 'inspect');
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const resumed = h.engine.resume(h.id);
+      await vi.runAllTimersAsync();
+      expect((await resumed).status).toBe('awaiting_user');
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(spy).toHaveBeenCalled();
+    expect(h.typed()).toEqual([]);
+    expect((await h.engine.view(h.id)).importPoolRevision).toBe(h.rp.revision);
+  });
+
+  it('recovers an approved import from the durable ready checkpoint left by an older worker', async () => {
+    const { h } = await held();
+    const v = await h.engine.view(h.id);
+    await h.engine.importReply(h.id, {
+      expectedUpdatedAt: v.project.updatedAt, registryRevision: v.importPoolRevision!, reply: waveReply(1),
+    });
+    // Simulate the old successful preflight checkpoint before newRound.
+    const p = (await h.repo.getProject(h.id))!;
+    p.phase = 'ready';
+    await h.repo.putProject(p);
+    h.restart();
+    await h.until(async () => (await h.engine.view(h.id)).assignments.filter(a => a.status === 'completed').length === 8);
+    await h.until(p => p.status === 'awaiting_user');
+    expect(h.submitted()).toEqual(h.rp.researchers.map((r, i) => ({ url: r.conversationUrl, text: promptOf(1, i) })));
+    expect(h.nextAt).toEqual([]);
+  });
+});
