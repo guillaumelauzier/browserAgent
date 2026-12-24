@@ -46,11 +46,11 @@ afterEach(() => {
   host.remove();
 });
 const button = (label: string) => [...host.querySelectorAll('button')].find((x) => x.textContent === label);
-const press = async (label: string, ms?: number) => {
+const press = async (label: string) => {
   const b = button(label);
   if (!b) throw new Error(`no button "${label}" in: ${host.textContent}`);
   await act(async () => b.click());
-  await settle(ms);
+  await settle();
 };
 const field = (label: string) => [...host.querySelectorAll('label')].find((l) => l.textContent!.startsWith(label))!.querySelector<HTMLInputElement>('input, select, textarea')!;
 const fill = async (label: string, value: string) => {
@@ -62,6 +62,14 @@ const fill = async (label: string, value: string) => {
   });
 };
 const review = () => host.querySelector('[data-testid=capability-review]');
+// Page completion and report persistence emit separate updates. Flush React
+// while waiting for the specific result instead of guessing a save duration.
+const waitForRun = async (text: string) => {
+  await vi.waitFor(async () => {
+    await settle();
+    expect(host.querySelector('[data-testid=capability-run]')?.textContent).toContain(text);
+  }, { timeout: 2000, interval: 20 });
+};
 
 describe('RunPanel', () => {
   it('goes from a goal to a finished run without writing any settings by hand', async () => {
@@ -75,7 +83,8 @@ describe('RunPanel', () => {
     for (const part of ['Synthetic alpha: Production', 'Follows no links', 'Sent or published: nothing', 'Excluded: /admin', 'At most 3 pages', 'Alpha home']) expect(plan).toContain(part);
     expect(document.activeElement).toBe(review());
     expect(w.visits).toEqual([]);
-    await press('Approve and start in the active tab', 150);
+    await press('Approve and start in the active tab');
+    await waitForRun('Finished');
     expect(review()).toBeNull();
     const run = host.querySelector('[data-testid=capability-run]')!.textContent!;
     expect(run).toContain('Finished');
@@ -90,14 +99,16 @@ describe('RunPanel', () => {
     expect(host.querySelector('[data-testid=goal-notes]')!.textContent).toContain('Draft them from its report on the QA page');
     await press('Review the plan');
     expect(review()!.textContent).toContain('Not covered: other window sizes');
-    await press('Approve and start in the active tab', 150);
+    await press('Approve and start in the active tab');
+    await waitForRun('Open the reports');
     expect(host.querySelector('[data-testid=capability-run]')!.textContent).toContain('Not met: Controls have an accessible name');
     await press('Open the reports');
     expect(opened).toEqual(['qa']);
 
     w.failReports = 'The storage is full.';
     await press('Review the plan');
-    await press('Approve and start in the active tab', 150);
+    await press('Approve and start in the active tab');
+    await waitForRun('No report was saved.');
     const run = host.querySelector('[data-testid=capability-run]')!;
     expect(run.querySelector('[role=alert]')!.textContent).toBe('No report was saved. The storage is full.');
     expect(run.textContent).not.toContain('Open the reports');
@@ -133,7 +144,7 @@ describe('RunPanel', () => {
       b.click();
       b.click();
     });
-    await settle(150);
+    await waitForRun('Finished');
     expect(w.visits).toHaveLength(1);
     act(() => root.unmount());
     root = createRoot(host);
@@ -147,12 +158,16 @@ describe('RunPanel', () => {
     w.pages['/b'] = { gate: new Promise<void>((r) => (open = r)) };
     await fill('Pages to check', [w.site('alpha', '/a'), w.site('alpha', '/b')].join('\n'));
     await press('Review the plan');
-    await press('Approve and start in the active tab', 100);
+    await press('Approve and start in the active tab');
+    await waitForRun('1 of 2 pages done');
     expect(host.querySelector('[role=progressbar]')!.getAttribute('aria-valuenow')).toBe('1');
-    await press('Pause', 100);
+    await press('Pause');
+    await waitForRun('Paused');
     expect(button('Resume')).toBeDefined();
-    await press('Resume', 100);
-    await press('Stop run', 100);
+    await press('Resume');
+    await waitForRun('Running');
+    await press('Stop run');
+    await waitForRun('1 not checked');
     expect(host.textContent).toContain('1 not checked');
     open();
     await press('Review unfinished pages again');
