@@ -1,10 +1,11 @@
-/** Journey runs in their own small database, so the main schema does not change. The unit tests use the in-memory store. */
+/** Journey runs and the owner's definitions in their own small database, so the main schema does not change. The unit tests use the in-memory store. */
 import { requestToPromise, transactionDone } from '../../storage/indexeddb/db';
-import type { JourneyRecord } from './types';
+import type { JourneyDefinition, JourneyRecord } from './types';
 
 export const JOURNEY_DB_NAME = 'browser-intelligence-agent-qa-journeys';
-export const JOURNEY_DB_VERSION = 1;
+export const JOURNEY_DB_VERSION = 2;
 const RUNS = 'runs';
+const DEFINITIONS = 'definitions';
 
 export interface JourneyStore {
   get(id: string): Promise<JourneyRecord | undefined>;
@@ -15,6 +16,7 @@ export interface JourneyStore {
 
 function migrate(db: IDBDatabase, oldVersion: number): void {
   if (oldVersion < 1) db.createObjectStore(RUNS, { keyPath: 'id' });
+  if (oldVersion < 2) db.createObjectStore(DEFINITIONS, { keyPath: 'key' });
 }
 
 export function openJourneyDatabase(name: string = JOURNEY_DB_NAME, factory: IDBFactory = indexedDB): Promise<IDBDatabase> {
@@ -72,5 +74,46 @@ export class MemoryJourneyStore implements JourneyStore {
   }
   async delete(id: string) {
     this.rows.delete(id);
+  }
+}
+
+/** A definition the owner saved for one project. A version is never changed: other content needs a higher version. */
+export interface StoredJourney {
+  key: string;
+  projectId: string;
+  digest: string;
+  savedAt: number;
+  definition: JourneyDefinition;
+}
+
+export interface JourneyLibrary {
+  list(): Promise<StoredJourney[]>;
+  get(key: string): Promise<StoredJourney | undefined>;
+  put(entry: StoredJourney): Promise<void>;
+  delete(key: string): Promise<void>;
+}
+
+export class IndexedDbJourneyLibrary implements JourneyLibrary {
+  constructor(private readonly getDb: () => Promise<IDBDatabase>) {}
+  private async open(mode: IDBTransactionMode): Promise<{ store: IDBObjectStore; tx: IDBTransaction }> {
+    const tx = (await this.getDb()).transaction(DEFINITIONS, mode);
+    return { store: tx.objectStore(DEFINITIONS), tx };
+  }
+  async list(): Promise<StoredJourney[]> {
+    const rows = (await requestToPromise((await this.open('readonly')).store.getAll())) as StoredJourney[];
+    return rows.sort((a, b) => a.definition.name.localeCompare(b.definition.name) || b.definition.version - a.definition.version);
+  }
+  async get(key: string): Promise<StoredJourney | undefined> {
+    return (await requestToPromise((await this.open('readonly')).store.get(key))) as StoredJourney | undefined;
+  }
+  async put(entry: StoredJourney): Promise<void> {
+    const { store, tx } = await this.open('readwrite');
+    store.put(structuredClone(entry));
+    await transactionDone(tx);
+  }
+  async delete(key: string): Promise<void> {
+    const { store, tx } = await this.open('readwrite');
+    store.delete(key);
+    await transactionDone(tx);
   }
 }

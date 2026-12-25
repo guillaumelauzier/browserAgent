@@ -13,7 +13,7 @@ export type QaRetestRequest =
   | { type: 'qaRetestSaveConditions'; runId: string; conditions: RunConditions }
   | { type: 'qaRetestPlan'; input: PlanInput }
   /** The owner's start of exactly this plan. */
-  | { type: 'qaRetestStart'; input: PlanInput; digest: string }
+  | { type: 'qaRetestStart'; input: PlanInput; digest: string; /** For a plan with `changes`. */ confirmChanges?: boolean }
   /** A build the owner pasted. Handled like a notification from outside. */
   | { type: 'qaRetestBuild'; projectKey: string; build: string }
   /** The stop switch, and lifting it. */

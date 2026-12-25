@@ -8,7 +8,7 @@ import type { ReplayItem } from './runner';
 function byPlace(observations: readonly RedactedObservation[]): RedactedObservation[][] {
   const places = new Map<string, RedactedObservation[]>();
   for (const o of observations) {
-    const place = JSON.stringify([o.route, o.viewport.width, o.viewport.height, o.locale ?? '', o.userState, o.audience.label]);
+    const place = JSON.stringify([o.route, o.viewport.width, o.viewport.height, o.locale ?? '', o.userState, o.audience.label, o.journey?.digest ?? '']);
     places.set(place, [...(places.get(place) ?? []), o]);
   }
   return [...places.values()];
@@ -32,13 +32,14 @@ export function failingItems(f: RedactedFinding, conditions: RunConditions | und
         acceptanceTest: newest.acceptanceTest,
         before: pinsOf(newest, conditions),
         intermittent: f.state === 'intermittent',
+        ...(newest.journey && { journey: newest.journey }),
       };
     })
     .sort((a, b) => a.steps.length - b.steps.length);
 }
 
-/** Names an item without the build, so the same check has the same name after a new report. */
-export const itemId = ({ fingerprint, route, audienceLabel, before: { locale, viewport, userState } }: ReplayItem): string => JSON.stringify([fingerprint, route, viewport, locale, userState, audienceLabel]);
+/** Names an item without the build, so the same check has the same name after a new report. A journey with other content is another check. */
+export const itemId = ({ fingerprint, route, audienceLabel, journey, before: { locale, viewport, userState } }: ReplayItem): string => JSON.stringify([fingerprint, route, viewport, locale, userState, audienceLabel, ...(journey ? [journey.version, journey.digest] : [])]);
 
 export interface LeftOut {
   fingerprint: string;

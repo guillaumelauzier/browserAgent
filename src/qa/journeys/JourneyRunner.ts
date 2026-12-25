@@ -746,7 +746,7 @@ export class JourneyRunner {
 const PAGE_LOADS: ReadonlySet<BrowserAction['type']> = new Set(['navigate', 'reload', 'back', 'forward']);
 
 /** The tested site's address: http(s), no account in it, without query and fragment. */
-function checkBaseUrl(raw: string): string {
+export function checkBaseUrl(raw: string): string {
   const u = normalizeNavigableUrl(raw);
   if (!u || isRestrictedUrl(u)) throw new AgentError('INVALID_ACTION', 'The base address must be an http(s) address the extension may open.', false);
   const parsed = new URL(u);
@@ -755,7 +755,7 @@ function checkBaseUrl(raw: string): string {
   return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
 }
 
-function titleOf(step: JourneyStep, vars: Record<string, string>): string {
+export function titleOf(step: JourneyStep, vars: Record<string, string>): string {
   if (step.title) return clean(renderText(step.title, vars));
   const a = step.action;
   const target = 'target' in a && a.target ? describeTarget(a.target) : '';

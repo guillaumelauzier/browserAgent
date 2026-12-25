@@ -92,7 +92,7 @@ describe('builds', () => {
   });
   it('refuses names that say nothing, and text', () => {
     for (const b of ['build-41', '1.4.2', 'abc1234', '2026.01.10+7']) expect(isBuildName(b)).toBe(true);
-    for (const b of ['', 'unknown', 'latest', 'None', 'n/a', 'build 41', 'a b', '<b>', 'x'.repeat(65), 'https://evil.example.test', 'fixes #1', 41, null, undefined, ['build-41']]) expect(isBuildName(b)).toBe(false);
+    for (const b of ['', 'unknown', 'not stated', 'Not known', 'not set', 'latest', 'None', 'n/a', 'build 41', 'a b', '<b>', 'x'.repeat(65), 'https://evil.example.test', 'fixes #1', 41, null, undefined, ['build-41']]) expect(isBuildName(b)).toBe(false);
   });
 });
 
@@ -160,7 +160,9 @@ describe('choice of checks', () => {
   });
 });
 
-it('ships with one runner, the replay of the runtime checks', () => {
+it('ships with one runner, for the runtime checks and saved journeys', () => {
   const background = readFileSync('extension/background/index.ts', 'utf8');
-  expect(background.match(/\brunner: new \w+/g)).toEqual(['runner: new RuntimeReplay']);
+  expect(background.match(/\brunner: new \w+/g)).toEqual(['runner: new Replays']);
+  expect(background).toMatch(/new Replays\(\s*new RuntimeReplay\(/);
+  expect(background).toMatch(/new JourneyReplay\(/);
 });
