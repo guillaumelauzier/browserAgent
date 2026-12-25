@@ -4,14 +4,14 @@ import type { ProjectProfile } from '../../../projects/types';
 import { request, subscribe } from '../../api/client';
 import { useBackground } from '../../hooks/useBackground';
 import { RunScope } from '../ProjectSettings';
-import { Button, Card, Field, Input, Select, TextArea } from '../primitives';
+import { Button, Card, Field, Input, Select, TextArea, Toggle } from '../primitives';
 import { isOver, openPages, RunView } from './RunView';
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const lines = (s: string) => s.split('\n').map((x) => x.trim()).filter(Boolean);
 
-interface Form { capability: CapabilityId; projectId: string; environmentId: string; roleId: string; pages: string; seconds: string; audience: string }
-const EMPTY: Form = { capability: 'quick_smoke', projectId: '', environmentId: '', roleId: '', pages: '', seconds: '3', audience: '' };
+interface Form { capability: CapabilityId; projectId: string; environmentId: string; roleId: string; pages: string; seconds: string; audience: string; background: boolean }
+const EMPTY: Form = { capability: 'quick_smoke', projectId: '', environmentId: '', roleId: '', pages: '', seconds: '3', audience: '', background: false };
 
 /** Start a run without writing JSON (#370). The background resolves the scope and decides; this is a form and a view. */
 export function RunPanel() {
@@ -39,8 +39,8 @@ export function RunPanel() {
   };
   const setupOf = useCallback((o: CapabilityOverview | null, projectId: string, capability: CapabilityId): Partial<Form> => {
     const s = o?.saved.find((x) => x.projectId === projectId && x.capability === capability);
-    const settings = (s?.settings ?? {}) as { watchSeconds?: number; audience?: string };
-    return { projectId, capability, environmentId: s?.environmentId ?? '', roleId: s?.roleId ?? '', pages: s?.startUrls.join('\n') ?? '', seconds: String(settings.watchSeconds ?? 3), audience: settings.audience ?? '' };
+    const settings = (s?.settings ?? {}) as { watchSeconds?: number; audience?: string; background?: boolean };
+    return { projectId, capability, environmentId: s?.environmentId ?? '', roleId: s?.roleId ?? '', pages: s?.startUrls.join('\n') ?? '', seconds: String(settings.watchSeconds ?? 3), audience: settings.audience ?? '', background: settings.background === true };
   }, []);
 
   const showRun = useCallback((run: CapabilityRunView) => setView((o) => o && { ...o, runs: [run, ...o.runs.filter((r) => r.planId !== run.planId)].sort((a, b) => b.startedAt - a.startedAt) }), []);
@@ -94,7 +94,7 @@ export function RunPanel() {
     const pages = lines(f.pages);
     const r = await request({
       type: 'capabilityReview', capability: f.capability, projectId: p.id, environmentId: env.id, ...(f.roleId && { roleId: f.roleId }), startUrls: pages.length ? pages : [`${env.sites[0]!.origin}/`],
-      settings: { watchSeconds: Number(f.seconds), ...(f.audience.trim() && { audience: f.audience.trim() }) },
+      settings: { watchSeconds: Number(f.seconds), ...(f.audience.trim() && { audience: f.audience.trim() }), ...(f.background && { background: true }) },
     });
     if (at === edition.current) setReview(r);
   });
@@ -111,6 +111,8 @@ export function RunPanel() {
   const chosen = view?.capabilities.find((c) => c.id === form.capability);
   const usable = chosen?.availability.ok === true;
   const tab = activeTab.tab;
+  // Any edit takes the review away, so the form says how the shown plan runs.
+  const { background } = form;
   const current = view?.runs.filter((r) => !isOver(r)) ?? [];
   const past = view?.runs.filter(isOver) ?? [];
   return (
@@ -166,6 +168,7 @@ export function RunPanel() {
                   </Field>
                 )}
                 <Field label="Pages to check" hint={`One address per line. Empty: ${environment.sites[0]!.origin}/`}><TextArea rows={2} value={form.pages} onChange={(e) => change({ pages: e.target.value })} /></Field>
+                <Toggle checked={form.background} onChange={(on) => change({ background: on })} label="Check several pages at once, in background tabs" description="Faster for many pages, and your tab stays as it is. Fonts, videos and images that load only when visible may not be checked." />
                 <Field label="Audience" hint="Only a label on the findings."><Input value={form.audience} maxLength={80} onChange={(e) => change({ audience: e.target.value })} /></Field>
               </>
             )}
@@ -183,9 +186,9 @@ export function RunPanel() {
             <li>Sent or published: {review.plan.externalWrites.join(', ') || 'nothing'}</li>
           </ul>
           <RunScope p={review.preview} />
-          <div className="small">Runs in the active tab: {tab?.title || tab?.url || 'none'}. Keep it in front, or parts of the page cannot be checked.</div>
+          <div className="small">{background ? 'Runs in background tabs of its own.' : `Runs in the active tab: ${tab?.title || tab?.url || 'none'}. Keep it in front, or parts of the page cannot be checked.`}</div>
           <div className="row end">
-            <Button size="sm" variant="primary" disabled={busy || tab?.id === undefined} onClick={() => tab?.id !== undefined && void start(review, tab.id)}>Approve and start in the active tab</Button>
+            <Button size="sm" variant="primary" disabled={busy || tab?.id === undefined} onClick={() => tab?.id !== undefined && void start(review, tab.id)}>{background ? 'Approve and start in background tabs' : 'Approve and start in the active tab'}</Button>
           </div>
         </div>
       )}

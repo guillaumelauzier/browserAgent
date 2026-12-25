@@ -1,15 +1,16 @@
 # Read scheduling
 
 Issue: #347. Code: `src/scheduling/`. It runs many independent page reads at
-the same time, within limits, and orders sensitive actions. The scheduler is a
-library: no feature of the extension starts it yet. Only the batched header
-and row read is in use, in the table jobs.
+the same time, within limits, and orders sensitive actions. In use: the
+[run panel](RUN-PANEL.md) reads several pages at once when the owner chooses
+background tabs, and the table jobs use the batched header and row read.
 
 ## What it is for, and what not
 
 | Requests | Scheduler |
 |---|---|
-| Pages of a site audit or another item run | `ReadScheduler` |
+| Pages of a site audit or another item run | `ReadScheduler`. In use for the quick smoke check and the UX audit, as the owner's choice |
+| Approved contact imports | The import's own batches, unchanged (see [Table rows](#table-rows)) |
 | Google Drive and Sheets | `googleRequestScheduler`, unchanged |
 | Research conversations | The research loop's scheduler and `LimitedChatDriver`, unchanged. Prompts keep their exact order. |
 | Selected review (at most 25 rows, 3 tabs) | `collectSelected`, unchanged |
@@ -87,6 +88,22 @@ starts and again just before it is submitted.
 An action holds the line while it waits for its approval. Its port must not
 start another action through the scheduler.
 
+## Checks in background tabs
+
+`CapabilityRuns` has one scheduler for all its runs, so the limits hold for
+them together. It differs from the general case in these points:
+
+* The scope also names the run (`ReadScope.run`). A tab and a read are never
+  shared between two runs, because the project guard ties a tab to one run.
+* A new tab is empty. It joins the project run (`projects.start` with the tab)
+  before it shows a page, so scope, limits and the signed-in account are
+  checked as in the open tab.
+* `authorize` is `projects.covers`: the stored plan, without counting.
+* A read may take 90 seconds, for the page load and the longest watch time.
+* A tab the owner closes costs only its page, which is tried again.
+* A 429 is known from the page's status. Chrome does not give `Retry-After`,
+  so the wait is the usual backoff.
+
 ## Control
 
 `stats()` gives the queue depth overall, per project and per origin, the
@@ -113,10 +130,36 @@ refused, not split. `confirmRows` answers the reconciliation of a batch whose
 outcome is unknown. The caller holds the approval, writes the audit entry and
 runs the batch as one sensitive action.
 
+No feature uses `writeRows` yet. The approved contact import (#358) already
+writes up to 100 rows per batch, with one read before and one after, and finds
+each row by its identity. Its batches depend on the drift check of the one
+before, so they stay one after the other.
+
 Table jobs read the header row and the row in one request instead of two, when
 a row starts and when it is finished. Checks, order and writes are the same.
 
-## Benchmark (synthetic)
+## Benchmark in the extension (synthetic)
+
+`npm run bench:background-audit` checks 12 local pages with the installed
+extension, in the open tab and in background tabs, 3 seconds per page (the
+default). Chromium runs without Playwright, which would make hidden tabs report
+themselves as visible. The script fails when a tab of the run is visible or left
+open, when more than 3 are open, or when the results differ. Medians of 3 runs
+each, 4 virtual CPUs at 2.1 GHz, 2026-12-25. The two rows were measured at the
+same time on this machine:
+
+| | Open tab | Background tabs | Throughput |
+|---|---|---|---|
+| Quick smoke check | 37.7 s | 15.8 s | 2.4 times |
+| Full UX audit | 48.2 s | 20.2 s | 2.4 times |
+
+* **Shorter watch, smaller gain.** Chrome lets timers of hidden tabs run once a
+  second. With 1 second per page the gain was 1.8 and 1.7 times (2 runs each).
+* **Memory was not measured here.** The Chromium figures below show about 200 MB
+  more for three tabs.
+* These are small local pages. A live site was not tried.
+
+## Benchmark of the scheduler (synthetic)
 
 `npm run bench:reads` audits a controlled site of 100 pages with the same item
 run, once with `ItemRun.drive` and once with `driveRun`. The pages come from a
@@ -152,9 +195,9 @@ counts and results in `npm test` too.
 
 ## Limits
 
-* The extension does not learn the HTTP status or `Retry-After` of a page it
-  opens in a tab. The read port has to report a rate limit as an error with
-  `details.status` 429 and, if known, `details.retryAfterMs`.
+* The scheduler does not see the HTTP status of a page in a tab. The read port
+  has to report a rate limit as an error with `details.status` 429 and, if
+  known, `details.retryAfterMs`.
 * A read without a tab that ignores its signal keeps its slot for 5 more
   seconds. After that it may still be running.
 * If the worker stops between opening a tab and storing its id, that tab stays

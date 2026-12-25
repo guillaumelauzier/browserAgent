@@ -275,24 +275,30 @@ export class ProjectService implements ActionScopePort {
     });
   }
 
-  /** Starts an approved run on a tab, which must show a page of its environment (or be empty). */
-  async start(ref: ProjectRunRef, tabId: number): Promise<RunPlan> {
+  /**
+   * Starts an approved run on a tab, or gives a started one another tab. The
+   * tab must show a page of its environment or be empty. Without a tab, the
+   * run gets its tabs later the same way.
+   */
+  async start(ref: ProjectRunRef, tabId?: number): Promise<RunPlan> {
     // Before anything is approved for good: the owner can still sign in as the right account. A page that shows none is judged later.
-    const account = await this.seen(ref.planId, tabId, false);
+    const account = tabId === undefined ? undefined : await this.seen(ref.planId, tabId, false);
     return this.exclusive(async () => {
       const plan = await this.current(ref);
       if (!('id' in plan)) throw scopeError(plan);
       const no = planRefusal(plan, this.now());
       if (no) throw scopeError(no);
-      await this.assertFree(tabId, plan.id);
-      const { url } = await this.d.tabs.get(tabId);
-      if (!/^(about:blank|chrome:\/\/newtab\/?)?$/.test(url)) {
-        const s = this.inRun(plan, decideScope(await this.d.repo.listProfiles(), { url, action: 'observe' }));
-        if (!s.ok) throw scopeError(s);
+      if (tabId !== undefined) {
+        await this.assertFree(tabId, plan.id);
+        const { url } = await this.d.tabs.get(tabId);
+        if (!/^(about:blank|chrome:\/\/newtab\/?)?$/.test(url)) {
+          const s = this.inRun(plan, decideScope(await this.d.repo.listProfiles(), { url, action: 'observe' }));
+          if (!s.ok) throw scopeError(s);
+        }
       }
       if (account === 'other') throw scopeError(refuse('ACCOUNT_CHANGED', `${OTHER_ACCOUNT} Sign in as that account, then start again.`));
       const session = await this.d.browserSession?.();
-      return this.put({ ...plan, status: 'running', startedAt: plan.startedAt ?? this.now(), ...(session !== undefined && { browserSession: session }), tabIds: [...new Set([...plan.tabIds, tabId])] });
+      return this.put({ ...plan, status: 'running', startedAt: plan.startedAt ?? this.now(), ...(session !== undefined && { browserSession: session }), tabIds: [...new Set([...plan.tabIds, ...(tabId === undefined ? [] : [tabId])])] });
     });
   }
 
@@ -333,6 +339,18 @@ export class ProjectService implements ActionScopePort {
   async authorize(req: GuardRequest): Promise<GuardDecision> {
     const account = await this.seen(req.run.planId, req.tabId, req.action !== 'navigate');
     return this.exclusive(async () => this.judge(await this.current(req.run), { ...req, account }));
+  }
+
+  /** Whether a started run still covers reading this address. Counts nothing and looks at no tab: opening the page and reading it are judged again. */
+  covers(ref: ProjectRunRef, url: string): Promise<{ ok: true } | ScopeRefusal> {
+    return this.exclusive(async () => {
+      const plan = await this.current(ref);
+      if (!('id' in plan)) return plan;
+      const no = this.notRunning(plan);
+      if (no) return no;
+      const s = this.inRun(plan, decideScope(await this.d.repo.listProfiles(), { url, action: 'observe' }, plan.actions));
+      return s.ok ? { ok: true } : s;
+    });
   }
 
   /** Counts one model call before it is made. */

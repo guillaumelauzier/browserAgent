@@ -524,6 +524,24 @@ describe('restarts and tabs', () => {
     expect(code(await later.authorize({ run, tabId: 1, action: 'observe' }))).toBe('PLAN_ENDED');
   });
 
+  it('a run can start without a tab and get its tabs one by one; what it covers costs nothing to ask', async () => {
+    const { service, ids, tabs } = s;
+    const site = (n: string, path = '/') => `https://${n}.example.test${path}`;
+    const { plan } = await service.preview({ projectId: ids.alpha, environmentId: 'production', startUrls: [site('alpha')] });
+    const ref = { planId: plan.id, digest: plan.digest };
+    expect(await service.covers(ref, site('alpha'))).toMatchObject({ ok: false, code: 'PLAN_NOT_APPROVED' });
+    await service.approve(ref, false);
+    expect(await service.start(ref)).toMatchObject({ status: 'running', tabIds: [] });
+    tabs.tabs.set(50, { ...tabs.tabs.get(1)!, id: 50, url: 'about:blank' });
+    expect(await service.start(ref, 50)).toMatchObject({ tabIds: [50] });
+    expect(await service.covers(ref, site('alpha'))).toEqual({ ok: true });
+    expect(await service.covers(ref, site('beta'))).toMatchObject({ ok: false });
+    expect(await service.covers(ref, site('alpha', '/admin'))).toMatchObject({ ok: false });
+    expect((await service.plans(ids.alpha)).find((p) => p.id === plan.id)!.used).toEqual(plan.used);
+    await service.end(plan.id, 'cancelled');
+    expect(await service.covers(ref, site('alpha'))).toMatchObject({ ok: false });
+  });
+
   it('forgets a closed tab', async () => {
     const run = await s.run('alpha', { tabId: 1 });
     await s.service.onTabRemoved(1);

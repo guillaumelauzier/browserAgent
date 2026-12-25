@@ -25,7 +25,11 @@ export interface RunMeta {
   createdAt: number;
   /** Set before the first item runs. A run that has it is never started again. */
   startedAt?: number;
+  /** Absent when the run opens its own background tabs. */
   tabId?: number;
+  background?: true;
+  /** Browser session a background run was started in. */
+  browserSession?: string;
   endedAt?: number;
   /** Why it was stopped, when the run itself does not say. */
   stopReason?: string;
