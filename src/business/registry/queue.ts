@@ -6,7 +6,7 @@
  * what evidence. No decision approves, rejects or scores a company.
  */
 import { registrationKey, valuesAgree } from '../compare';
-import { KYB_REVIEW_MAX_AGE_MS, assessField, ownObservations, recordRegistration, type StatusReason } from '../status';
+import { KYB_REVIEW_MAX_AGE_MS, assessField, inactiveRegistration, ownObservations, recordRegistration, type StatusReason } from '../status';
 import { BUSINESS_FIELDS, type BusinessField, type BusinessRecord, type Observation } from '../types';
 import { BUSINESS_LIMITS, validateBusinessRecord, type BusinessValidationOptions } from '../validate';
 import type { CandidateSignal, CheckLedger } from './check';
@@ -122,9 +122,7 @@ export function reviewQueue(record: BusinessRecord, ledger: CheckLedger, now: nu
       if (last && !answered) put({ ...item(last.outcome === 'no_result' ? 'no_register_entry' : 'source_unavailable'), evidenceIds: [last.id] }, never);
     }
     if (field === 'registrationStatus') {
-      const ended = ownObservations(record, 'registrationStatus', now).filter((o) => o.sourceType === 'registry' && o.value.state !== 'active');
-      const latest = Math.max(...ownObservations(record, 'registrationStatus', now).filter((o) => o.sourceType === 'registry').map((o) => o.observedAt));
-      const current = ended.filter((o) => o.observedAt === latest);
+      const current = inactiveRegistration(record, now);
       if (current.length) put({ id: `registration_not_active:${current[0]!.value.state}`, kind: 'registration_not_active', field, evidenceIds: current.map((o) => o.id), reasons: [] }, (d) => d.verdict === 'noted' && recent(d));
     }
   }

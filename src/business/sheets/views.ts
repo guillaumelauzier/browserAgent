@@ -5,8 +5,8 @@
  * persons are never read here.
  */
 import { registrationKey } from '../compare';
-import { assessField, recordRegistration, type FieldStatus } from '../status';
-import type { BusinessField, BusinessRecord, Confidence, Observation } from '../types';
+import { assessField, inactiveRegistration, recordRegistration, type FieldStatus } from '../status';
+import type { BusinessField, BusinessRecord, Confidence, Observation, RegistrationState } from '../types';
 
 export const VIEWS = ['partners', 'competitors'] as const;
 export type View = (typeof VIEWS)[number];
@@ -79,7 +79,20 @@ const STATUS_TEXT: Record<FieldStatus, string> = {
   unavailable: 'Unknown: no source available',
   not_researched: 'Unknown: not researched',
 };
+const ENDED_TEXT: Record<Exclude<RegistrationState, 'active'>, string> = {
+  dissolved: 'Dissolved, per register',
+  in_liquidation: 'In liquidation, per register',
+  suspended: 'Suspended, per register',
+};
 const WEAKEST: FieldStatus[] = ['conflicting', 'stale', 'pending_review', 'unavailable', 'not_researched', 'self_reported', 'registry_corroborated'];
+
+/** A company that is not active is never just "confirmed". Doubts about its identity stay visible next to that. */
+function verificationText(record: BusinessRecord, now: number): string {
+  const identity = [assessField(record, 'legalName', now).status, assessField(record, 'registration', now).status];
+  const weakest = WEAKEST.find((s) => identity.includes(s))!;
+  const ended = [...new Set(inactiveRegistration(record, now).flatMap(({ value: { state } }) => (state === 'active' ? [] : [ENDED_TEXT[state]])))];
+  return [...(ended.length && weakest === 'registry_corroborated' ? [] : [STATUS_TEXT[weakest]]), ...ended].join('; ');
+}
 
 export function buildRows(view: View, companies: readonly Company[], now: number): { rows: ViewRow[]; unplaced: Unplaced[] } {
   const unplaced: Unplaced[] = [];
@@ -114,7 +127,6 @@ function buildRow(record: BusinessRecord, c: Classification, now: number): ViewR
   const key = reg ? `reg:${reg}` : domain ? `domain:${domain}` : undefined;
   if (!key) return { recordId: record.id, reason: 'no_identity' };
 
-  const identity = [assessField(record, 'legalName', now).status, assessField(record, 'registration', now).status];
   const newest = Math.max(...cited.map((o) => o.observedAt));
   return {
     recordId: record.id,
@@ -128,7 +140,7 @@ function buildRow(record: BusinessRecord, c: Classification, now: number): ViewR
       registration: shown('registration', (v) => [v.jurisdiction, v.authority, v.number].filter(Boolean).join(' ')),
       website: shown('officialDomain', (v) => v),
       products: shown('products', (v) => v),
-      verification: STATUS_TEXT[WEAKEST.find((s) => identity.includes(s))!],
+      verification: verificationText(record, now),
       role: c.state === 'confirmed' ? 'Confirmed by reviewer' : 'Proposed',
       reason: cellText(c.reason),
       overlap: cellText(c.productOverlap.join(' | ')),

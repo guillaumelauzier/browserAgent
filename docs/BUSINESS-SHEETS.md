@@ -17,6 +17,7 @@ A company can be in both views, each with its own reason, confidence, evidence a
 - **From provisional to registered.** When the registration becomes known, the row gets its new key as a separate change that needs approval. If several companies share the domain, nothing is written until a person sorts out the provisional row.
 - **Not placed.** Companies without registration or domain, records with the same key, and classifications whose evidence is not in the record. They are listed.
 - **Verification.** "Confirmed by register" needs a current register entry for both legal name and registration. Otherwise the cell says "Unknown" with the reason, or "Sources disagree".
+- **Not active.** When the newest entry of the company's own registration is dissolved, in liquidation or suspended, the cell says so ("Dissolved, per register") instead of "Confirmed by register". An old entry still counts until a newer one replaces it. Doubts about the identity stay in the cell: "Sources disagree; Dissolved, per register". This states what the register says and is not a judgement about the company.
 - **Never included.** Reviews of a company (KYB) and checks of individuals.
 
 `Reviewer status` and `Follow-up` belong to the owner and are never written.
