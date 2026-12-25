@@ -141,7 +141,7 @@ describe('Applications page cards', () => {
     await add('skill', 'Python');
     const onDraft = vi.fn<(j: JobForDraft) => void>();
     const v = await view();
-    await act(async () => root.render(<JobsCard view={v} onDraft={onDraft} />));
+    await act(async () => root.render(<JobsCard view={v} onDraft={onDraft} onApply={() => undefined} />));
     await paste('Title: Gardener\nEmployer: Sample Parks\nRequirements\n- Pruning\n---\nTitle: Data Engineer\nEmployer: Example Ltd\nRequirements\n- Python');
     const jobs = [...host.querySelectorAll('[data-testid="job-shortlist"] summary')].map((s) => s.textContent);
     expect(jobs).toEqual(['Data Engineer · Example Ltd Good match', 'Gardener · Sample Parks Gaps']);
@@ -151,7 +151,7 @@ describe('Applications page cards', () => {
   });
   it('sets a suspicious job apart, shows an expired one as left out and asks about a possible duplicate', async () => {
     const v = await view();
-    await act(async () => root.render(<JobsCard view={v} onDraft={() => undefined} />));
+    await act(async () => root.render(<JobsCard view={v} onDraft={() => undefined} onApply={() => undefined} />));
     await paste('Title: Clerk\nEmployer: Example Ltd\nPlease pay a registration fee of 50 EUR.\n---\nTitle: Porter\nEmployer: Sample Inn\nDeadline: 2020-01-31\n---\nTitle: Senior Baker\nEmployer: Example Bakery\nRequirements\n- Bread\n---\nTitle: Senior Baker\nEmployer: Example Bakery\nLocation: Bern\nRequirements\n- Cake');
     expect(at('job-review')).toContain('Asks the applicant for money');
     expect(host.querySelector('[aria-label="Left out"]')!.textContent).toContain('Porter · Sample Inn: Closed on 2020-01-31.');
@@ -163,7 +163,7 @@ describe('Applications page cards', () => {
   });
   it('says why nothing was read, and keeps the text', async () => {
     const v = await view();
-    await act(async () => root.render(<JobsCard view={v} onDraft={() => undefined} />));
+    await act(async () => root.render(<JobsCard view={v} onDraft={() => undefined} onApply={() => undefined} />));
     await paste('Just some words');
     expect(host.querySelector('[role="alert"]')!.textContent).toBe('Title or employer is missing.');
     expect(host.querySelector('textarea')!.value).toBe('Just some words');

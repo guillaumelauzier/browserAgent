@@ -97,7 +97,7 @@ Existing oracles from earlier issues are listed with their own files.
 
 | Threat | Control | Oracle |
 |---|---|---|
-| T6.1 Typed text (passwords) persisted | `redactAction` keeps the length only | O › T6 "audit records keep only the length…"; P › password case |
+| T6.1 Typed text (passwords) persisted | `redactAction` keeps the length only; candidate answers (`confidential`, #363) also lose dropdown choices, results and page content in the timeline and audit log | O › T6 "audit records keep only the length…"; P › password case |
 | T6.2 Navigation URL with `user:pass@` or `?token=`/`#access_token=` persisted | `redactUrl` in `redactAction` | O › T6 "audit records of navigation drop URL credentials…"; P › T6 |
 | T6.3 Secrets in log messages, nested objects or arrays | `createLogger` scrubs `msg`; `redact` recurses into arrays | O › T6 "the logger scrubs secrets in messages, nested objects and arrays" |
 | T6.4 Opaque secret without a known shape echoed by a provider | verbatim removal of known secrets | O › T6 "scrubbing removes the verbatim secret…"; credential-isolation.test.ts |

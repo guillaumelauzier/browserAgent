@@ -147,7 +147,7 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
   }
   switch (req.type) {
     case 'executeAction':
-      return d.controller.executeAction(req.action, { initiator: req.initiator });
+      return d.controller.executeAction(req.action, { initiator: req.initiator, ...(req.confidential && { confidential: true }) });
     case 'getActiveTab':
       return d.tabs.getActive();
     case 'getSettings':

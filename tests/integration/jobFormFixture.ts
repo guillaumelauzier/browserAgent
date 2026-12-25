@@ -6,6 +6,7 @@ import { browserForm } from '../../src/jobsearch/application/browserForm';
 import type { ApplicationTarget, ApprovedDocument, ApprovedFact } from '../../src/jobsearch/application/draft';
 import { ApprovalManager } from '../../src/security/approval/ApprovalManager';
 import { MemoryAuditLog } from '../../src/security/audit/AuditLog';
+import type { TimelineEntry } from '../../src/shared/types/messages';
 import { DEFAULT_SETTINGS } from '../../src/shared/types/settings';
 import { DomContent, type Hooks } from '../agent/formFixture';
 import { FakeNavigation, FakeTabs, fakeScreenshots, tab } from './fakes';
@@ -23,7 +24,7 @@ export function loadApplication(): void {
 export const el = <T extends HTMLElement = HTMLInputElement>(id: string) => document.getElementById(id) as T;
 export const sends = () => (window as unknown as { sends: string[] }).sends;
 
-export function makePort(hooks: Hooks = {}) {
+export function makePort(hooks: Hooks = {}, confidential?: boolean) {
   const tabs = new FakeTabs();
   tabs.tabs.set(1, tab({ url: document.location.href, title: document.title }));
   const approvals = new ApprovalManager();
@@ -34,12 +35,14 @@ export function makePort(hooks: Hooks = {}) {
     queueMicrotask(() => approvals.resolve(e.approval.id, true));
   });
   const performed: string[] = [];
-  const controller = new BrowserController({ tabs, navigation: new FakeNavigation(tabs), content: new DomContent(hooks), screenshots: fakeScreenshots, approvals, audit: new MemoryAuditLog(), getSettings: async () => DEFAULT_SETTINGS, emit: () => undefined });
+  const audit = new MemoryAuditLog();
+  const timeline: TimelineEntry[] = [];
+  const controller = new BrowserController({ tabs, navigation: new FakeNavigation(tabs), content: new DomContent(hooks), screenshots: fakeScreenshots, approvals, audit, getSettings: async () => DEFAULT_SETTINGS, emit: (e) => void timeline.push(e) });
   const port = browserForm(async (a) => {
     if (a.type !== 'snapshot' && a.type !== 'inspectPage') performed.push(a.type);
-    return controller.executeAction(a, { initiator: 'agent' });
+    return controller.executeAction(a, { initiator: 'agent', ...(confidential && { confidential }) });
   }, 1);
-  return { port, performed, asked };
+  return { port, performed, asked, audit, timeline };
 }
 
 export const target = (over: Partial<ApplicationTarget> = {}): ApplicationTarget => ({
