@@ -133,6 +133,24 @@ describe('RunPanel', () => {
     expect(host.textContent).not.toContain('of 1 pages done');
   });
 
+  it('runs in background tabs when the owner chooses it, and remembers the choice', async () => {
+    const box = () => field('Check several pages at once');
+    expect(box().checked).toBe(false);
+    await act(async () => box().click());
+    await press('Review the plan');
+    expect(review()!.textContent).toContain('Runs in background tabs of its own.');
+    expect(review()!.textContent).not.toContain('Alpha home');
+    await press('Approve and start in background tabs');
+    await waitForRun('Finished');
+    expect(w.bg.opened).toHaveLength(1);
+    expect(w.bg.closed).toEqual(w.bg.opened);
+    expect(box().checked).toBe(true);
+    // The other way takes a new review.
+    await press('Review the plan');
+    await act(async () => box().click());
+    expect(review()).toBeNull();
+  });
+
   it('offers no start for a kind of run that is not available', async () => {
     await fill('Kind of run', 'crm_review');
     expect(host.textContent).toContain('CRM review: Not available in this version.');

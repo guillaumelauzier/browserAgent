@@ -72,6 +72,7 @@ import type { LoopProject } from '../../src/research/loop/types';
 import { BrowserChatDriver } from '../../src/research/loop/ChatDriver';
 import { DEFAULT_MAX_BROWSER_ACTIONS, DEFAULT_MAX_INSPECTIONS, LimitedChatDriver } from '../../src/research/loop/chatActionLimiter';
 import { DEFAULT_MAX_ACTIVE_PROJECTS, ProjectAdmission } from '../../src/research/loop/projectAdmission';
+import { monitorPressure } from '../../src/scheduling';
 import { ResourceMonitor, type HeapFacts } from '../../src/research/loop/resourceMonitor';
 import { WaveMetricsStore, admissionSample } from '../../src/research/loop/waveMetrics';
 import { LoopCapacity } from '../../src/research/loop/capacity';
@@ -233,6 +234,12 @@ const controller = new BrowserController({
 
 /** An agent task or a workflow run that holds the browser, as a sentence. */
 const agentOrWorkflow = (): string | undefined => (orchestrator.busy() ? 'An agent task is running. Pause or stop it first.' : workflowRunner.activeLabel());
+const openEmptyTab = async (active: boolean): Promise<number> => {
+  const { id } = await tabs.open('about:blank', active, { makeWorking: false });
+  // Chrome can lose a tab that is sent to a page while it is still being made.
+  await navigation.waitForLoad(id, 5_000).catch(() => undefined);
+  return id;
+};
 // Runs of registered features (#370). A new feature adds its capability to this list.
 const CAPABILITY_ALARM = 'bia-capability-runs';
 let itemRunsDb: Promise<IDBDatabase> | undefined;
@@ -261,6 +268,12 @@ const saveOwnReport = async (facts: RawRunFacts, snapshot: FindingSnapshot, left
 const domainAllowed = async (url: string): Promise<boolean> => checkDomain(url, (await settings.get()).domainPolicy).allowed;
 const capabilityRuns = new CapabilityRuns({
   otherWork: () => agentOrWorkflow() ?? qaRetests.activeLabel() ?? qaJourneys.activeLabel(),
+  background: {
+    open: () => openEmptyTab(false),
+    close: (tabId) => tabs.close(tabId),
+    ledger: chrome.storage.session,
+    pressure: () => readPressure(),
+  },
   projects,
   capabilities: [
     quickSmoke(pageChecks),
@@ -321,12 +334,6 @@ const qaReportStore = new QaReportStore({
     throw e;
   })),
 });
-const openEmptyTab = async (active: boolean): Promise<number> => {
-  const { id } = await tabs.open('about:blank', active, { makeWorking: false });
-  // Chrome can lose a tab that is sent to a page while it is still being made.
-  await navigation.waitForLoad(id, 5_000).catch(() => undefined);
-  return id;
-};
 // Retests of QA findings (#357). Pages open only in tabs of their own, inside the owner's project scope (#344).
 let qaRetestsDbPromise: Promise<IDBDatabase> | null = null;
 const replayPage = {
@@ -880,6 +887,8 @@ const loopResources = new ResourceMonitor({
   },
   browserActions: () => loopChat.stats(),
 });
+/** One read at a time while the browser is short of memory (#347). */
+const readPressure = monitorPressure(loopResources);
 const loopCapacity = new LoopCapacity({ admission: loopAdmission, monitor: loopResources, metrics: waveMetrics, repo: loopRepo, chat: loopChat });
 /** One engine tick, then wave metrics and a (rate-limited) resource sample. */
 function tickLoops(): Promise<void> {

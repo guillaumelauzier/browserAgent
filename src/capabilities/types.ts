@@ -49,6 +49,8 @@ export interface ItemContext {
   /** For observations: says nothing about the project. */
   evidence: { projectKey: string; runId: string };
   tabId: number;
+  /** One of several background tabs. The caller slows down when a site limits requests. */
+  background: boolean;
   signal: AbortSignal;
   /** Project, environment and test role of the run. */
   owner: MapOwner;
@@ -67,6 +69,8 @@ export interface Capability<S = unknown> {
   parseSettings(input: unknown): { ok: true; settings: S } | { ok: false; errors: string[] };
   /** Expected working time per item, for the first estimate. */
   itemMs(settings: S): number;
+  /** The owner chose to check several pages at once, in background tabs. */
+  background?(settings: S): boolean;
   /** No side effect. */
   plan(settings: S): CapabilityPlan;
   /** The work of one item. It only reads: it may be repeated after an interruption. */
@@ -153,6 +157,8 @@ export interface CapabilityRunView {
   items: ItemView[];
   /** Working time, without pauses and waiting. */
   activeMs: number;
+  /** Pages are checked in background tabs, several at once. */
+  background?: { running: number; waiting: number };
   /** Estimate from the finished items, or from the settings before the first one. */
   remainingMs?: number;
   nextAttemptAt?: number;

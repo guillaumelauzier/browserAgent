@@ -19,6 +19,6 @@ export function reportFacts(meta: RunMeta, stored: StoredRun, snapshot: FindingS
     // From the record, so that saving again after an interruption gives the same report.
     endedAt: Math.max(meta.startedAt!, stored.run.updatedAt),
     status: stored.run.status === 'completed' ? 'completed' : 'partial',
-    coverage: [...routes, ...sizes.map((s): CoverageItem => ({ area: 'device', name: `Browser window ${s}`, outcome: 'tested' })), ...report.notCovered.map((c): CoverageItem => ({ ...c, outcome: 'unsupported' }))],
+    coverage: [...routes, ...sizes.map((s): CoverageItem => ({ area: 'device', name: `Browser window ${s}`, outcome: 'tested' })), ...(meta.background ? [{ area: 'device', name: 'Content that loads only on a visible page', outcome: 'unsupported', reason: 'The pages were opened in background tabs, which the browser does not draw.' } as CoverageItem] : []), ...report.notCovered.map((c): CoverageItem => ({ ...c, outcome: 'unsupported' }))],
   };
 }

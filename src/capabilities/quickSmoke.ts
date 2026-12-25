@@ -13,6 +13,7 @@ import { scopeError, type GuardDecision, type GuardRequest } from '../projects/P
 import type { ProjectRunRef } from '../projects/types';
 import type { PageStatusProbe } from '../research/SourceVerifier';
 import type { BrowserAction } from '../shared/types/actions';
+import { READ_LIMITS } from '../scheduling/types';
 import { AgentError, type ActionResult } from '../shared/types/results';
 import type { Capability, CapabilityItem, ItemContext } from './types';
 
@@ -21,6 +22,8 @@ export interface SmokeSettings {
   watchSeconds: number;
   /** Who the site is for, as the owner says it. Only a label on the findings. */
   audience?: string;
+  /** Several pages at once, in background tabs. */
+  background?: boolean;
 }
 
 export interface SmokeDeps {
@@ -89,13 +92,22 @@ function opens(ctx: RunContext, sample: { build: string; viewport: RawObservatio
 export function parseSmokeSettings(input: unknown): { ok: true; settings: SmokeSettings } | { ok: false; errors: string[] } {
   const errors: string[] = [];
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return { ok: false, errors: ['The settings are not valid.'] };
-  const { watchSeconds = DEFAULT_SECONDS, audience, ...rest } = input as Record<string, unknown>;
+  const { watchSeconds = DEFAULT_SECONDS, audience, background, ...rest } = input as Record<string, unknown>;
   for (const k of Object.keys(rest)) errors.push(`Unknown setting: ${k.slice(0, 40)}.`);
   if (typeof watchSeconds !== 'number' || !(watchSeconds >= SECONDS.min && watchSeconds <= SECONDS.max)) errors.push(`Watch each page for ${SECONDS.min} to ${SECONDS.max} seconds.`);
   if (audience !== undefined && (typeof audience !== 'string' || !audience.trim() || audience.length > 80)) errors.push('Describe the audience in at most 80 characters.');
+  if (background !== undefined && typeof background !== 'boolean') errors.push('Say yes or no to background tabs.');
   if (errors.length) return { ok: false, errors };
-  return { ok: true, settings: { watchSeconds: watchSeconds as number, ...(audience !== undefined && { audience: (audience as string).trim() }) } };
+  return { ok: true, settings: { watchSeconds: watchSeconds as number, ...(audience !== undefined && { audience: (audience as string).trim() }), ...(background === true && { background: true }) } };
 }
+
+/** How the pages are opened, for the plan the owner approves. */
+export const openingSteps = (s: SmokeSettings): string[] => (s.background
+  ? [
+      `Opens each start page once in background tabs of its own, at most ${READ_LIMITS.perOrigin} at once per site, and closes them. Your tabs stay as they are.`,
+      'A background tab is not drawn. Fonts, videos and images that load only when visible may not be checked, and nothing is reported about them.',
+    ]
+  : ['Opens each start page once in the chosen tab. The page you have open there is replaced.']);
 
 /** Redacts what a check saw. What cannot be redacted is counted, not kept. */
 export function keep(raw: readonly RawObservation[]): { observations: RedactedObservation[]; leftOut: number } {
@@ -107,7 +119,7 @@ export function keep(raw: readonly RawObservation[]): { observations: RedactedOb
 }
 
 /** Opens one page of the run and watches it load. Every kind of check starts here. */
-export async function openAndWatch(d: SmokeDeps, item: CapabilityItem, settings: SmokeSettings, { run, evidence, tabId, signal }: ItemContext): Promise<{ raw: RawObservation[]; sample: RuntimeSample; ctx: RunContext }> {
+export async function openAndWatch(d: SmokeDeps, item: CapabilityItem, settings: SmokeSettings, { run, evidence, tabId, background, signal }: ItemContext): Promise<{ raw: RawObservation[]; sample: RuntimeSample; ctx: RunContext }> {
   const failed = errorOfResult(await d.execute({ type: 'navigate', tabId, url: item.url }, run));
   if (failed) throw failed;
   // The guard allowed the page that loaded, a redirect included. The check below does not pass the controller, so it is asked here.
@@ -115,11 +127,12 @@ export async function openAndWatch(d: SmokeDeps, item: CapabilityItem, settings:
   const may = await d.authorize({ run, tabId, action: 'observe' });
   if (!may.ok) throw scopeError(may);
   const answer = await d.pageStatus(tabId);
+  if (background && answer.kind === 'ok' && answer.status === 429) throw new AgentError('DATA_SOURCE_ERROR', 'The site asked for fewer requests.', true, { status: 429 });
   if (answer.kind === 'error_page') throw new AgentError('NAVIGATION_FAILED', 'The browser could not load the page.', true);
   if (answer.kind === 'no_access') throw new AgentError('PERMISSION_REQUIRED', 'Allow the extension to read this site, then resume.');
 
   const { build = BUILD_NOT_STATED, locale } = (await d.conditions?.({ projectKey: evidence.projectKey, tabId, url }).catch(() => undefined)) ?? {};
-  const result = await d.check({ tabId, clearedUrl: url, build, profile: { name: 'warm', how: 'opened in the owner’s tab, with whatever the browser had stored' }, durationMs: settings.watchSeconds * 1000, targets: [], signal });
+  const result = await d.check({ tabId, clearedUrl: url, build, profile: { name: 'warm', how: `opened in ${background ? 'a background tab' : 'the owner’s tab'}, with whatever the browser had stored` }, durationMs: settings.watchSeconds * 1000, targets: [], signal });
   if (result.status !== 'complete') throw new AgentError('CONTENT_SCRIPT_UNAVAILABLE', result.reason, true);
   const ctx: RunContext = {
     ...evidence, checkId: item.id, area: areaOf(item.url), url: item.url, userState: may.confirmedRole === undefined ? 'sign-in state not checked' : `signed in as test role ${may.confirmedRole}`,
@@ -137,9 +150,10 @@ export function quickSmoke(d: SmokeDeps): Capability<SmokeSettings> {
     availability: async () => ({ ok: true }),
     parseSettings: parseSmokeSettings,
     itemMs: (s) => s.watchSeconds * 1000 + LOAD_MS,
+    background: (s) => s.background === true,
     plan: (s) => ({
       steps: [
-        'Opens each start page once in the chosen tab. The page you have open there is replaced.',
+        ...openingSteps(s),
         `Watches it for ${s.watchSeconds} seconds: server answer, files, images, fonts, videos.`,
         'Follows no links, presses nothing and fills in nothing.',
       ],

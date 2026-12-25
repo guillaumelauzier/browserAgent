@@ -13,7 +13,7 @@ import type { ProjectRunRef } from '../projects/types';
 import { AgentError } from '../shared/types/results';
 import { checkObservations } from './checkResults';
 import { LOCALE_RE } from '../qa/findings/redact';
-import { keep, NOT_COVERED, openAndWatch, REPORT_DRAFT, parseSmokeSettings, type SmokeDeps, type SmokeSettings } from './quickSmoke';
+import { keep, NOT_COVERED, openAndWatch, openingSteps, REPORT_DRAFT, parseSmokeSettings, type SmokeDeps, type SmokeSettings } from './quickSmoke';
 import type { Capability } from './types';
 
 export interface AuditDeps extends SmokeDeps {
@@ -38,9 +38,10 @@ export function uxAudit(d: AuditDeps): Capability<SmokeSettings> {
     availability: async () => ({ ok: true }),
     parseSettings: parseSmokeSettings,
     itemMs: (s) => s.watchSeconds * 1000 + 2_000 + CHECKS_MS,
+    background: (s) => s.background === true,
     plan: (s) => ({
       steps: [
-        'Opens each start page once in the chosen tab. The page you have open there is replaced.',
+        ...openingSteps(s),
         `Watches it for ${s.watchSeconds} seconds: server answer, files, images, fonts, videos.`,
         'Measures the layout at the current size of the window: cut or overlapping text, covered controls, sideways scrolling.',
         'Checks accessibility: names, labels, contrast, target sizes, keyboard reach. This covers a part of WCAG 2.2 only.',

@@ -65,7 +65,7 @@ Both builds got every check right in every round and wrote nothing twice. Model 
 - **Where the gain comes from.** It is all local time; waiting for the mock services stayed the same (about 0.45 s for the contacts). The likely causes are the faster contact reader (#359) and the shared page observation (#346). They were not measured one by one.
 - **First result.** 31 % sooner for contacts. No clear difference for the application.
 - **Regressions.** None in time. The largest memory sample rose from 23 to 31 MB for the employer pages (first pass, Node heap) and from 711 to 729 MB for the site checks (whole browser). These are single largest samples, so they are not proof of a trend.
-- **Not in these numbers.** The read scheduler (#347) is on `main`, but no feature uses it yet. Its own benchmark is in [Read scheduling](READ-SCHEDULING.md).
+- **Not in these numbers.** The read scheduler (#347). It now runs checks in background tabs when the owner chooses that. Its benchmarks are in [Read scheduling](READ-SCHEDULING.md).
 
 ### The added scenarios
 

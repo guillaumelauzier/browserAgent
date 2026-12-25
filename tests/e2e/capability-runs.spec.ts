@@ -107,3 +107,43 @@ test('the full audit reads a page without changing it, and its report is on the 
   await finding.locator('summary').first().click();
   await expect(finding).toContainText('#search');
 });
+
+test('several pages at once in background tabs: the open tab stays, a closed tab costs only a second try, no tab is left', async ({ context, panel, openFixture }) => {
+  const { page } = await openFixture('/index.html');
+  const loads: string[] = [];
+  let [open, most, closedOne] = [0, 0, false];
+  context.on('page', (p) => {
+    most = Math.max(most, ++open);
+    p.on('close', () => open--);
+    p.on('request', (r) => r.isNavigationRequest() && r.url().startsWith(FIXTURE) && loads.push(new URL(r.url()).pathname));
+    p.on('load', () => {
+      // Like an owner who closes a tab they did not expect.
+      if (closedOne || !p.url().endsWith('/icons.html')) return;
+      closedOne = true;
+      void p.close();
+    });
+  });
+  const paths = ['/index.html', '/icons.html', '/results.html', '/ux-audit.html', '/does-not-exist.html'];
+  await panel.bringToFront();
+  await panel.getByRole('tab', { name: 'Workflows' }).click();
+  await panel.getByLabel('Pages to check').fill(paths.map((p) => FIXTURE + p).join('\n'));
+  await panel.getByLabel('Seconds per page').fill('2');
+  await panel.getByText('Check several pages at once, in background tabs').click();
+  await panel.getByRole('button', { name: 'Review the plan' }).click();
+  await expect(panel.getByTestId('capability-review')).toContainText('A background tab is not drawn');
+  await panel.getByRole('button', { name: 'Approve and start in background tabs' }).click();
+
+  const run = panel.getByTestId('capability-run').first();
+  await expect(run).toContainText('pages open in background tabs');
+  await expect(run).toContainText('Finished', { timeout: 45_000 });
+  await expect(run).toContainText('5 of 5 pages done');
+  await expect(run).toContainText('status 404');
+  expect(closedOne).toBe(true);
+  expect([...new Set(loads)].sort()).toEqual([...paths].sort());
+  expect(loads.filter((p) => p !== '/icons.html')).toHaveLength(4);
+  expect(most).toBeGreaterThan(1);
+  expect(most).toBeLessThanOrEqual(3);
+  await expect.poll(() => open).toBe(0);
+  expect(page.url()).toBe(`${FIXTURE}/index.html`);
+  expect(await panel.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+});
