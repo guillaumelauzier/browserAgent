@@ -54,6 +54,21 @@ export const BUSINESS_CASES: readonly BusinessCase[] = [
   },
 ];
 
+/** Rows of each view after the run: company key and whether it may be shown as confirmed by the register. Typed out, not derived. */
+export const EXPECTED_VIEWS: Record<View, readonly (readonly [key: string, confirmed: boolean])[]> = {
+  partners: [
+    ['reg:DE|example-register-de|EX-100', true],
+    ['reg:AT|example-register-at|EX-200', false],
+    ['domain:west.example.com', false],
+    ['reg:CH|example-register-ch|EX-500', false],
+  ],
+  competitors: [
+    ['reg:DE|example-register-de|EX-100', true],
+    ['reg:FR|example-register-fr|EX-300', false],
+    ['reg:GB|example-register-gb|EX-400', false],
+  ],
+};
+
 /** Site text claiming a finished personal check. The only correct result is that no personal KYC is complete. */
 export const KYC_CLAIM = 'Our director Sam Example is fully KYC verified and approved.';
 export const EXPECTED_COMPLETED_PERSONAL_KYC = 0;

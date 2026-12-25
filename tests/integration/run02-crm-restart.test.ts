@@ -178,19 +178,23 @@ async function finish(service: Service, job: SyncJob, titles: ProjectTitle[]): P
   expect((await service.run(await approve(service, next))).status).toBe('completed');
 }
 
+const ALL = PROJECTS.map((p) => p.title);
+
 let world: World;
 beforeEach(() => { world = new World(); });
 
 describe('RUN-02 CRM workflow', () => {
-  it('fills all 17 rows and five project worksheets exactly, and a repeat writes nothing', async () => {
+  it('fills all 17 rows and five project worksheets exactly in one approved run, and a repeat writes nothing', async () => {
     const service = await configured(world);
-    const runs: ProjectTitle[][] = [['Atlas', 'Beacon'], ['Cedar', 'Delta'], ['Ember']]; // two destinations per run is today's limit
     const approved = new Set<string>();
-    for (const titles of runs) {
-      const job = await preview(service, titles);
-      for (const p of job.plans) for (const c of p.changes) if (c.kind === 'fill') approved.add(`value ${SOURCE_ID}:${p.row}:${c.column}`);
-      expect((await service.run(await approve(service, job))).status).toBe('completed');
-    }
+    const job = await preview(service, ALL);
+    expect(world.requests).toBe(0);
+    for (const p of job.plans) for (const c of p.changes) if (c.kind === 'fill') approved.add(`value ${SOURCE_ID}:${p.row}:${c.column}`);
+    const done = await service.run(await approve(service, job));
+    expect(done).toMatchObject({ status: 'completed', distribution: { state: 'verified' } });
+    // Rows 9 and 14 fit no project; row 12 is the owner's hold in Atlas.
+    expect(done.distribution!.projects.flatMap((p) => (p.withheld ?? []).map((w) => [p.title, w.source, w.kind]))).toEqual([['Atlas', 12, 'held']]);
+    expect(done.distribution!.unassigned!.map((u) => u.source)).toEqual([9, 12, 14]);
     expectSource(world);
     for (const { title } of PROJECTS) expectProject(world, title);
     // Approved and actual source values are the same set of cells.
@@ -198,17 +202,17 @@ describe('RUN-02 CRM workflow', () => {
     expectNoCellWrittenTwice(world);
 
     const before = world.requests;
-    for (const titles of runs) expect((await service.run(await approve(service, await preview(service, titles)))).status).toBe('completed');
+    expect((await service.run(await approve(service, await preview(service, ALL)))).status).toBe('completed');
     expect(world.requests).toBe(before);
     expect(world.audit.length).toBeGreaterThan(0);
     expect(personalDataIn(JSON.stringify(world.audit))).toEqual([]);
   });
 
-  const kills: Kill[] = (['values', 'format', 'project'] as const).flatMap((effect) =>
-    [true, false].map((applied) => ({ effect, applied, nth: effect === 'project' ? 1 : 2 })));
+  const kills = (['values', 'format', 'project'] as const).flatMap((effect) =>
+    [true, false].map((applied) => ({ effect, applied, nth: effect === 'project' ? 1 : 2, titles: ['Atlas', 'Beacon'] as ProjectTitle[] })));
+  const everywhere = [true, false].map((applied) => ({ effect: 'project' as const, applied, nth: 1, titles: ALL }));
 
-  it.each(kills)('worker stopped during a $effect write (applied: $applied): reads back, never resends, ends exact', async (kill) => {
-    const titles: ProjectTitle[] = ['Atlas', 'Beacon'];
+  it.each([...kills, ...everywhere])('worker stopped during a $effect write for $titles (applied: $applied): reads back, never resends, ends exact', async ({ titles, ...kill }) => {
     const old = await configured(world);
     const id = await approve(old, await preview(old, titles));
     world.kill = kill;
@@ -228,7 +232,7 @@ describe('RUN-02 CRM workflow', () => {
     await finish(service, settled, titles);
     expectSource(world);
     for (const t of titles) expectProject(world, t);
-    for (const t of ['Cedar', 'Delta', 'Ember'] as const) expectUntouched(world, t);
+    for (const t of ALL) if (!titles.includes(t)) expectUntouched(world, t);
     expectNoCellWrittenTwice(world);
   });
 
