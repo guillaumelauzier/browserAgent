@@ -14,6 +14,13 @@ Issue: #370. Code: `src/capabilities/`, `src/background/capabilityRoutes.ts`,
 4. **Approve and start in the active tab.** The page open in that tab is
    replaced. Findings appear page by page. You can pause, resume and stop.
 
+**Check several pages at once, in background tabs** is faster for many pages and
+leaves your tab alone. The run opens at most 3 tabs for one site (4 for a
+project, 5 in all) and closes them. A background tab is not drawn: fonts, videos
+and images that load only when visible may not be checked, and nothing is
+reported about them. The QA report of an audit names this gap. Choose the active
+tab for a page where these matter.
+
 After a run, **Review unfinished pages again** prepares a new plan with only
 the pages that have no result. It needs its own approval.
 
@@ -83,7 +90,10 @@ covers one.
 * A plan starts at most once. A double click, a second panel or a repeated
   message returns the run that exists.
 * A changed project, an expired or used-up plan, a changed account or a closed
-  tab stops the whole run. Another refusal blocks only its page.
+  tab stops the whole run. Another refusal blocks only its page. A background
+  tab that is closed costs only its page, which is tried again.
+* Background tabs belong to the run before they show a page. A new worker closes
+  the ones an earlier worker left open. See [read scheduling](READ-SCHEDULING.md).
 * Order, retries, waiting times and records come from [item runs](ITEM-RUNS.md).
   A run is held only while it works.
 * After a worker restart a run that was working continues with the open pages;
@@ -105,7 +115,7 @@ restart. Working time leaves out pauses and waits. The remaining time is an
 estimate: the mean time of the finished pages, or the setting before the first.
 
 "Since the last run" compares with the last finished run of the same project,
-environment and kind. *No longer seen* means the same check ran on every page
+environment and kind, in the same kind of tab. *No longer seen* means the same check ran on every page
 where it failed before; otherwise the finding is listed as *not checked again*.
 
 ## Storage
@@ -123,4 +133,7 @@ Unit, integration and jsdom tests on synthetic projects, and
 page with status 404, a second run compared with the first, a double start, and
 a worker stopped in the middle, and an audit of a page with three known
 problems up to its report. No live site was used and no screen reader was
-tried. Chrome delays work in background tabs, so keep the tab in front.
+tried. A run in the active tab needs that tab in front, because Chrome delays
+work in background tabs. For runs in background tabs: a tab closed in the
+middle, the limit of 3 tabs, no tab left open, and the same results as in the
+open tab in really hidden tabs (`npm run bench:background-audit`).

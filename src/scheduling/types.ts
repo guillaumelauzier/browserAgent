@@ -9,9 +9,11 @@ export interface ReadScope {
   environmentId: string;
   /** The account the page is seen as; '' when nobody is signed in. */
   account: string;
+  /** Set when tabs and results must stay inside one approved run. */
+  run?: string;
 }
 
-export const scopeKey = (s: ReadScope): string => JSON.stringify([s.projectId, s.environmentId, s.account]);
+export const scopeKey = (s: ReadScope): string => JSON.stringify([s.projectId, s.environmentId, s.account, s.run ?? null]);
 
 export interface ReadLimits {
   /** Reads at once in this worker, and tabs the scheduler may have open. */

@@ -1,5 +1,5 @@
 /** Capability runs over the synthetic projects (#370): real project service, item runs and findings; a fake page. */
-import { CapabilityRuns, type CapabilityRunsDeps } from '../src/capabilities/CapabilityRuns';
+import { CapabilityRuns, type BackgroundTabs, type CapabilityRunsDeps } from '../src/capabilities/CapabilityRuns';
 import { quickSmoke, type SmokeDeps } from '../src/capabilities/quickSmoke';
 import { uxAudit, type AuditDeps } from '../src/capabilities/uxAudit';
 import { siteMap, type SiteMapDeps } from '../src/capabilities/siteMap';
@@ -139,13 +139,31 @@ export async function world(options: Partial<CapabilityRunsDeps> = {}) {
       },
     },
   };
+  /** Background tabs of the fake browser: ids are never used twice. */
+  const session = memoryArea();
+  const bg = { opened: [] as number[], closed: [] as number[], most: 0 };
+  const background: BackgroundTabs = {
+    ledger: session,
+    open: async () => {
+      const id = 100 + bg.opened.length;
+      bg.opened.push(id);
+      base.tabs.tabs.set(id, { ...base.tabs.tabs.get(1)!, id, url: 'about:blank', active: false });
+      bg.most = Math.max(bg.most, bg.opened.length - bg.closed.length);
+      return id;
+    },
+    close: async (id) => {
+      if (!base.tabs.tabs.delete(id)) throw new AgentError('TAB_NOT_FOUND', 'No such tab.');
+      bg.closed.push(id);
+      await base.service.onTabRemoved(id);
+    },
+  };
   const reports: QaRun[] = [];
   const w: { failReports?: string } = {};
   let worker = 0;
   /** A new instance over the same storage: a restarted worker. */
   const create = (over: Partial<CapabilityRunsDeps> = {}) =>
     new CapabilityRuns({
-      projects: base.service, capabilities: [quickSmoke(smoke), uxAudit(audit), siteMap(mapper)], store: new CapabilityStore(area), repo, holder: `sw_${++worker}`, browserSession: async () => 'bs_1',
+      projects: base.service, capabilities: [quickSmoke(smoke), uxAudit(audit), siteMap(mapper)], store: new CapabilityStore(area), repo, holder: `sw_${++worker}`, browserSession: async () => 'bs_1', background,
       saveReport: async (facts, snapshot, leftOut) => {
         if (w.failReports) throw new Error(w.failReports);
         const made = createRun(facts, snapshot, leftOut);
@@ -180,6 +198,6 @@ export async function world(options: Partial<CapabilityRunsDeps> = {}) {
     }
     throw new Error(`The run did not get there: ${JSON.stringify(await get(planId, on))}`);
   };
-  return Object.assign(w, { ...base, pages, visits, views, alarms, area, recovery: repo, runs, create, smoke, scanned, domains, account, rememberEditor, reviewAs, reports, site, review, get, until });
+  return Object.assign(w, { ...base, bg, background, session, pages, visits, views, alarms, area, recovery: repo, runs, create, smoke, scanned, domains, account, rememberEditor, reviewAs, reports, site, review, get, until });
 }
 export const over = (v: CapabilityRunView): boolean => v.status === 'finished' || v.status === 'stopped';
