@@ -1,6 +1,6 @@
 # QA certification on five synthetic sites
 
-Status: **the proposed gate is not met** (#371). The harness is implemented and was run; this is what it found. Synthetic pages on this computer and a mock of the GitHub API only. It says nothing about real sites, and it is not live certification.
+Status: NOT CERTIFIED. **The proposed gate is not met** (#371). The harness is implemented and was run; this is what it found. Synthetic pages on this computer and a mock of the GitHub API only. It says nothing about real sites, and it is not live certification.
 
 | Gate proposed in #371 | Needed | Result | |
 |---|---|---|---|
@@ -78,11 +78,11 @@ The other two issues come from the audit (clipped button, keyboard focus). **Tho
 
 | Run | Number | p50 | p95 |
 |---|---|---|---|
-| Site map, one site | 20 | 3.1 s | 6.6 s |
-| Full audit, one site in one language | 56 | 8.5 s | 17.0 s |
-| Journey, with the browser's questions answered at once | 80 | 2.0 s | 6.7 s |
+| Site map, one site | 20 | 3.8 s | 7.0 s |
+| Full audit, one site in one language | 56 | 8.4 s | 17.2 s |
+| Journey, with the browser's questions answered at once | 80 | 2.1 s | 7.0 s |
 
-These are working times on a shared Linux container (4 vCPUs, Intel Xeon 2.10 GHz, Node v22.23.5, Chromium 158) with two browsers at once, not on the owner's computer. No execution path of the extension was changed, so there is no before and after.
+These are working times on a shared Linux container (4 vCPUs, Intel Xeon 2.10 GHz, Node v22.23.5, Chromium 158) with three browsers at once, not on the owner's computer. No execution path of the extension was changed, so there is no before and after.
 
 ## How it was measured
 
@@ -106,7 +106,7 @@ The evaluator answers the browser's questions as the owner would: it approved 32
 - The evaluator is not fully independent: the same session wrote the site map (#348) and the panel run that starts the audit checks (#370). The accessibility, layout, runtime, journey, issue and retest code is by others.
 - Nothing in the extension was changed to improve a result.
 
-An earlier run is not used: the evaluator did not answer approval questions, so 62 of 156 runs were blocked. A second one had the same scores as this one and one report flagged as a leak, because the check looked for a bare port number of five digits. That report was not kept, so that this was chance is likely but not proven. The check now looks for the full address, the name and the ID.
+An earlier run is not used: the evaluator did not answer approval questions, so 62 of 156 runs were blocked. Two later ones on earlier trees had the same scores. In the first of them one report was flagged as a leak, because the check looked for a bare port number of five digits. That report was not kept, so that this was chance is likely but not proven. The check now looks for the full address, the name and the ID.
 
 ## Limits
 
