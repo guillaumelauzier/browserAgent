@@ -10,8 +10,8 @@ import { isOver, openPages, RunView } from './RunView';
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const lines = (s: string) => s.split('\n').map((x) => x.trim()).filter(Boolean);
 
-interface Form { capability: CapabilityId; projectId: string; environmentId: string; roleId: string; pages: string; seconds: string; audience: string }
-const EMPTY: Form = { capability: 'quick_smoke', projectId: '', environmentId: '', roleId: '', pages: '', seconds: '3', audience: '' };
+interface Form { capability: CapabilityId; projectId: string; environmentId: string; roleId: string; pages: string; seconds: string; audience: string; maxPages: string; maxDepth: string; critical: string; changed: string }
+const EMPTY: Form = { capability: 'quick_smoke', projectId: '', environmentId: '', roleId: '', pages: '', seconds: '3', audience: '', maxPages: '50', maxDepth: '4', critical: '', changed: '' };
 
 /** Start a run without writing JSON (#370). The background resolves the scope and decides; this is a form and a view. */
 export function RunPanel() {
@@ -39,8 +39,8 @@ export function RunPanel() {
   };
   const setupOf = useCallback((o: CapabilityOverview | null, projectId: string, capability: CapabilityId): Partial<Form> => {
     const s = o?.saved.find((x) => x.projectId === projectId && x.capability === capability);
-    const settings = (s?.settings ?? {}) as { watchSeconds?: number; audience?: string };
-    return { projectId, capability, environmentId: s?.environmentId ?? '', roleId: s?.roleId ?? '', pages: s?.startUrls.join('\n') ?? '', seconds: String(settings.watchSeconds ?? 3), audience: settings.audience ?? '' };
+    const settings = (s?.settings ?? {}) as { watchSeconds?: number; audience?: string; maxPages?: number; maxDepth?: number; critical?: string[] };
+    return { projectId, capability, environmentId: s?.environmentId ?? '', roleId: s?.roleId ?? '', pages: s?.startUrls.join('\n') ?? '', seconds: String(settings.watchSeconds ?? 3), audience: settings.audience ?? '', maxPages: String(settings.maxPages ?? 50), maxDepth: String(settings.maxDepth ?? 4), critical: settings.critical?.join('\n') ?? '', changed: '' };
   }, []);
 
   const showRun = useCallback((run: CapabilityRunView) => setView((o) => o && { ...o, runs: [run, ...o.runs.filter((r) => r.planId !== run.planId)].sort((a, b) => b.startedAt - a.startedAt) }), []);
@@ -94,7 +94,7 @@ export function RunPanel() {
     const pages = lines(f.pages);
     const r = await request({
       type: 'capabilityReview', capability: f.capability, projectId: p.id, environmentId: env.id, ...(f.roleId && { roleId: f.roleId }), startUrls: pages.length ? pages : [`${env.sites[0]!.origin}/`],
-      settings: { watchSeconds: Number(f.seconds), ...(f.audience.trim() && { audience: f.audience.trim() }) },
+      settings: f.capability === 'site_map' ? { maxPages: Number(f.maxPages), maxDepth: Number(f.maxDepth), critical: lines(f.critical), changed: lines(f.changed) } : { watchSeconds: Number(f.seconds), ...(f.audience.trim() && { audience: f.audience.trim() }) },
     });
     if (at === edition.current) setReview(r);
   });
@@ -103,13 +103,14 @@ export function RunPanel() {
     setReview(null);
   });
   const again = (run: CapabilityRunView) => {
-    const next: Form = { ...form, ...(setupOf(view, run.projectId, run.capability)), environmentId: run.environmentId, roleId: run.roleId ?? '', pages: openPages(run).join('\n') };
+    const next: Form = { ...form, ...(setupOf(view, run.projectId, run.capability)), environmentId: run.environmentId, roleId: run.roleId ?? '', ...(run.capability !== 'site_map' && { pages: openPages(run).join('\n') }) };
     change(next);
     void reviewWith(next);
   };
 
   const chosen = view?.capabilities.find((c) => c.id === form.capability);
   const usable = chosen?.availability.ok === true;
+  const mapping = form.capability === 'site_map';
   const tab = activeTab.tab;
   const current = view?.runs.filter((r) => !isOver(r)) ?? [];
   const past = view?.runs.filter(isOver) ?? [];
@@ -154,7 +155,8 @@ export function RunPanel() {
                       {project.config.environments.map((e) => <option key={e.id} value={e.id}>{e.label}</option>)}
                     </Select>
                   </Field>
-                  <Field label="Seconds per page"><Input type="number" min={1} max={15} value={form.seconds} onChange={(e) => change({ seconds: e.target.value })} /></Field>
+                  {mapping ? <Field label="Pages to open, at most"><Input type="number" min={1} max={200} value={form.maxPages} onChange={(e) => change({ maxPages: e.target.value })} /></Field>
+                    : <Field label="Seconds per page"><Input type="number" min={1} max={15} value={form.seconds} onChange={(e) => change({ seconds: e.target.value })} /></Field>}
                 </div>
                 {(project.config.roles.length > 0 || form.roleId) && (
                   <Field label="Test role" hint="With a role, the run stops when another account is signed in. Set up in Settings, Projects.">
@@ -165,8 +167,14 @@ export function RunPanel() {
                     </Select>
                   </Field>
                 )}
-                <Field label="Pages to check" hint={`One address per line. Empty: ${environment.sites[0]!.origin}/`}><TextArea rows={2} value={form.pages} onChange={(e) => change({ pages: e.target.value })} /></Field>
-                <Field label="Audience" hint="Only a label on the findings."><Input value={form.audience} maxLength={80} onChange={(e) => change({ audience: e.target.value })} /></Field>
+                <Field label={mapping ? 'Start pages' : 'Pages to check'} hint={`One address per line. Empty: ${environment.sites[0]!.origin}/`}><TextArea rows={2} value={form.pages} onChange={(e) => change({ pages: e.target.value })} /></Field>
+                {mapping ? (
+                  <>
+                    <Field label="Links from a start page, at most"><Input type="number" min={0} max={10} value={form.maxDepth} onChange={(e) => change({ maxDepth: e.target.value })} /></Field>
+                    <Field label="Critical routes" hint="One per line, for example /pricing or /products/*. Opened first."><TextArea rows={2} value={form.critical} onChange={(e) => change({ critical: e.target.value })} /></Field>
+                    <Field label="Only changed routes" hint="One per line. Opens these again and keeps the rest of the last map. Empty: the whole site."><TextArea rows={2} value={form.changed} onChange={(e) => change({ changed: e.target.value })} /></Field>
+                  </>
+                ) : <Field label="Audience" hint="Only a label on the findings."><Input value={form.audience} maxLength={80} onChange={(e) => change({ audience: e.target.value })} /></Field>}
               </>
             )}
             <div className="row end"><Button size="sm" type="submit" disabled={busy || !usable || !project}>Review the plan</Button></div>

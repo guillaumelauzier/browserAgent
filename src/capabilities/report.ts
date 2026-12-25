@@ -3,14 +3,14 @@ import type { FindingSnapshot } from '../qa/findings/group';
 import type { CoverageItem, RawRunFacts } from '../qa/report/contract';
 import type { RunMeta } from './store';
 import type { Capability } from './types';
-import { itemView, type StoredRun } from './view';
+import { itemView, type ItemResult, type StoredRun } from './view';
 
 export function reportFacts(meta: RunMeta, stored: StoredRun, snapshot: FindingSnapshot, report: NonNullable<Capability['report']>): RawRunFacts {
-  const routes = stored.items.map((r): CoverageItem => {
+  const routes = stored.items.flatMap((r): CoverageItem[] => {
     const { url: name, state, message } = itemView(r);
-    if (state === 'completed') return { area: 'route', name, outcome: 'tested' };
-    if (state === 'blocked' || state === 'failed') return { area: 'route', name, outcome: 'blocked', reason: message ?? 'The page could not be checked.' };
-    return { area: 'route', name, outcome: 'not-run' };
+    if (state === 'completed') return (r.result as ItemResult | undefined)?.coverage ?? [{ area: 'route', name, outcome: 'tested' }];
+    if (state === 'blocked' || state === 'failed') return [{ area: 'route', name, outcome: 'blocked', reason: message ?? 'The page could not be checked.' }];
+    return [{ area: 'route', name, outcome: 'not-run' }];
   });
   const sizes = [...new Set(snapshot.observations.map((o) => `${o.viewport.width}x${o.viewport.height}`))];
   return {
