@@ -1,6 +1,6 @@
 # Candidate profile and application drafts
 
-Issue #342. The **Applications** page keeps the owner's CV facts on this device and builds a tailored CV or cover letter from them. It opens no job site and submits nothing, and no model is involved. It fills in an employer's form only after the owner approved the step ([how](JOB-SEARCH.md#on-the-applications-page)). Synthetic tests only; there is no live service to certify.
+Issue #342. The **Applications** page keeps the owner's CV facts on this device and builds a tailored CV or cover letter from them. It opens no job site, and no model is involved. It fills in or submits an employer's form only after the owner approved exactly that ([how](JOB-SEARCH.md#on-the-applications-page)). Synthetic tests only; there is no live service to certify.
 
 ## Facts
 
@@ -46,4 +46,5 @@ Like other local data, it is not encrypted: anyone using this Chrome profile can
 
 - Model-assisted wording. It would need an authorization per draft showing exactly what is sent, and a check of every returned claim.
 - Reading facts out of a PDF or Word CV; formatted output (only plain text).
-- Submitting a form: #364. Matching jobs, listing approved answers and filling in a form are described in [JOB-SEARCH.md](JOB-SEARCH.md#on-the-applications-page).
+
+Matching jobs, listing approved answers, and filling in and submitting a form are described in [JOB-SEARCH.md](JOB-SEARCH.md#on-the-applications-page).

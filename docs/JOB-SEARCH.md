@@ -1,6 +1,6 @@
 # Job search and applications
 
-Status: **implemented and tested with synthetic fixtures**. Importing, matching, the list of approved answers and filling in a form are on the **Applications** page. Submitting is a module without a page yet. No live job board, employer site or Sheet has been used. Code: [`src/jobsearch/`](../src/jobsearch).
+Status: **implemented and tested with synthetic fixtures**. Importing, matching, the list of approved answers, filling in a form and submitting it are on the **Applications** page. No live job board, employer site or Sheet has been used. Code: [`src/jobsearch/`](../src/jobsearch).
 
 The modules never open a page, contact an employer or submit anything on their own. Listing text is untrusted data: it is searched for facts and warnings and is never followed as an instruction.
 
@@ -17,9 +17,14 @@ The modules never open a page, contact an employer or submit anything on their o
    2. Confirm that this address is the employer's and that it allows forms to be filled in with a tool. That holds for this job until you close the form card or the panel.
    3. **Read the form** lists every answer with the fact behind it. Clear a field to leave it out. Nothing has been typed yet.
    4. **Approve and fill in** covers exactly that list. If a fact, a file or the page changed since, nothing is typed. **Stop** ends it after the current field.
-   5. Complete the rest, attach files and press **Next** yourself, then select **Read the next step**. The page never presses Next or Submit.
+   5. Complete the rest, attach files and press **Next** yourself, then select **Read the next step**. The page never presses Next.
+6. **Last page: review and send** submits the application ([rules below](#submitting-once-364)):
+   1. The whole last page is listed: address, answers, files, declarations. Earlier steps are not on it, so you confirm separately that you checked them.
+   2. Tick **Send exactly this application** and select **Submit application**. The browser asks once more, then the button is pressed once.
+   3. The result is confirmed, submitted, uncertain or not sent, with the site's own words. **I sent it myself** records an application you sent by hand, also on a manual site.
+7. **My applications** ([`ApplicationsCard.tsx`](../src/ui/components/jobs/ApplicationsCard.tsx)) lists them. **Check the open page** reads a confirmation page on the confirmed site; a page on another site is not read. **Record what you know** needs a word on how you know it. A job you applied to leaves the job list. Removing an entry also removes the warning about applying twice.
 
-Nothing about the form is saved. The activity timeline, the audit log and the log keep that a field was filled in and on which site, never the answer or the page's content (`confidential` in [`BrowserController.ts`](../src/browser/BrowserController.ts)). If the policy asks for approval of a sensitive field, that prompt does show the answer.
+Of the form itself nothing is saved except the application record described below. The activity timeline, the audit log and the log keep that a field was filled in and on which site, never the answer or the page's content (`confidential` in [`BrowserController.ts`](../src/browser/BrowserController.ts)). If the policy asks for approval of a sensitive field, that prompt does show the answer.
 
 Jobs stay in the open page. They are not saved, and closing the page forgets them. Preferences (place, pay, excluded employers) have no fields yet, so they do not affect the order.
 
@@ -80,7 +85,7 @@ Every change runs through the existing browser actions, so site access, policy, 
 
 ## Submitting once (#364)
 
-Code: [`application/submission.ts`](../src/jobsearch/application/submission.ts), [`ApplicationReview.tsx`](../src/ui/components/jobs/ApplicationReview.tsx).
+Code: [`application/submission.ts`](../src/jobsearch/application/submission.ts), [`FormFillCard.tsx`](../src/ui/components/candidate/FormFillCard.tsx), [`ApplicationReview.tsx`](../src/ui/components/jobs/ApplicationReview.tsx).
 
 1. **Review.** The payload is read from the page itself: destination, answers, attached files with version, declarations. Missing required fields and unapproved files block it.
 2. **Approve.** The approval covers that payload's SHA-256 and works once. An edited answer, another account, employer or site, a sign-in, a human check or a passed deadline pauses the submission before anything is sent.
@@ -98,7 +103,7 @@ An uncertain application is **never sent again automatically**. The owner opens 
 | uncertain | May have arrived |
 | rejected, withdrawn | Recorded by the owner; nothing is withdrawn automatically |
 
-The record is kept in `chrome.storage.local` under `jobApplications`: job, status, dates, evidence, document versions and a fingerprint, **not the answers**. `exportStatuses` writes only chosen rows the owner approved, through a Sheets writer the caller supplies.
+The record is kept in `chrome.storage.local` under `jobApplications`: job, status, dates, evidence, document versions and a fingerprint, **not the answers**. It is shared by all profiles and stays when a profile is deleted; remove entries one by one. Side panels of several windows take turns through a browser lock. No page offers an export yet: `exportStatuses` writes only chosen rows the owner approved, through a Sheets writer the caller supplies.
 
 Limits: a file is recognized by its name, because a page does not reveal the content of a file the owner attached. Receipts are recognized in five languages by fixed phrases, so an unusual wording stays uncertain. E-mail confirmations are not read.
 

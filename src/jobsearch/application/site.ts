@@ -1,5 +1,5 @@
 /**
- * Whether a form may be filled in on a site (#363). Job boards follow the
+ * Whether a form may be filled in (#363) or submitted (#364) on a site. Job boards follow the
  * registry (#341) and stay manual. An employer's own site is not in the
  * registry: the owner confirms it for one job.
  */
@@ -15,7 +15,7 @@ export type FormSite =
 
 const LOOPBACK = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])$/;
 
-export function formSite(url: string | undefined, employer: string, now: number): FormSite {
+export function formSite(url: string | undefined, employer: string, now: number, action: 'draft_form' | 'submit_application' = 'draft_form'): FormSite {
   let u: URL;
   try {
     u = new URL(url ?? '');
@@ -24,11 +24,11 @@ export function formSite(url: string | undefined, employer: string, now: number)
   }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return { mode: 'manual', reason: 'Open the application form in a tab first.' };
   if (u.protocol === 'http:' && !LOOPBACK.test(u.hostname)) return { mode: 'manual', reason: 'This site is not encrypted (http), so your answers could be read on the way. Look for its https address.' };
-  if (isManualOnlyDomain(u.href)) return { mode: 'manual', reason: `${u.hostname} is manual-only. ${MANUAL_PATH.draft_form}` };
+  if (isManualOnlyDomain(u.href)) return { mode: 'manual', reason: `${u.hostname} is manual-only. ${MANUAL_PATH[action]}` };
   const board = sourceOf(u.href, JOB_SOURCES);
   if (board) {
-    const allowed = REGISTERED.filter((p) => p.provider === board.id).some((p) => p.sites.some((s) => decideJobAction({ market: p.market, provider: p.provider, locale: s.locale, action: 'draft_form', url: u.href, expectedEmployer: employer, landedEmployer: employer }, now).allowed));
-    if (!allowed) return { mode: 'manual', reason: `${board.name} is a job board without a reviewed permission for this. ${MANUAL_PATH.draft_form}` };
+    const allowed = REGISTERED.filter((p) => p.provider === board.id).some((p) => p.sites.some((s) => decideJobAction({ market: p.market, provider: p.provider, locale: s.locale, action, url: u.href, expectedEmployer: employer, landedEmployer: employer }, now).allowed));
+    if (!allowed) return { mode: 'manual', reason: `${board.name} is a job board without a reviewed permission for this. ${MANUAL_PATH[action]}` };
   }
   return { mode: 'confirm', origin: u.origin };
 }

@@ -256,3 +256,54 @@ describe('tracking', () => {
     await expect(new ApplicationLedger(area).open(ctx())).rejects.toThrow(/another version/);
   });
 });
+
+describe('several windows and the owner’s own word', () => {
+  it('two ledgers over one storage let one submission through', async () => {
+    const area = memoryArea();
+    // Storage answers late, as chrome.storage does; the lock is shared, as navigator.locks is.
+    const slow = { data: area.data, get: async (k: string) => { await new Promise((r) => setTimeout(r, 1)); return area.get(k); }, set: async (v: Record<string, unknown>) => { await new Promise((r) => setTimeout(r, 1)); return area.set(v); } };
+    let tail: Promise<unknown> = Promise.resolve();
+    const lock = <T,>(fn: () => Promise<T>): Promise<T> => {
+      const run = tail.then(fn);
+      tail = run.catch(() => undefined);
+      return run;
+    };
+    const w = world();
+    const a = new ApplicationLedger(slow, undefined, undefined, lock);
+    const b = new ApplicationLedger(slow, undefined, undefined, lock);
+    const { id } = await a.open(ctx());
+    const review = await reviewPayload(await w.port.read(), ctx());
+    await a.awaitApproval(id, review);
+    await b.list();
+    const ok = (n: string) => ({ id: n, fingerprint: review.fingerprint, approvedAt: 0 });
+    const both = await Promise.allSettled([a.begin(id, review, ok('1')), b.begin(id, review, ok('2'))]);
+    expect(both.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+  });
+  it('a click refused while another window opened is still known as not sent', async () => {
+    const w = world();
+    const { id, approval } = await w.prepare();
+    const port = { read: w.port.read, click: async () => { await new ApplicationLedger(w.area).list(); throw new AgentError('APPROVAL_REJECTED', 'No.', false); } };
+    expect(settled(await submitApproved(id, ctx(), approval, { ...w.deps, port }))?.status).toBe('draft');
+    expect(sends()).toEqual([]);
+  });
+  it('an application the owner sent counts, until it is removed', async () => {
+    const w = world();
+    const { id } = await w.ledger.open(ctx());
+    expect((await w.ledger.ownerDecision(id, 'submitted', 'I pressed Submit myself.')).status).toBe('submitted');
+    await expect(w.ledger.open(ctx())).rejects.toThrow('already have an application');
+    await expect(w.ledger.ownerDecision(id, 'submitted', 'Again.')).rejects.toThrow();
+    await w.ledger.remove(id);
+    expect(await w.ledger.list()).toEqual([]);
+  });
+  it('a reopened draft looks for its receipt only on the sites confirmed this time', async () => {
+    const w = world();
+    await w.ledger.open(ctx({ target: { ...target(), origins: ['https://old.example.test'] } }));
+    expect((await w.ledger.open(ctx())).origins).toEqual(target().origins);
+  });
+  it('one that is being sent cannot be removed', async () => {
+    const w = world();
+    const { id, approval } = await w.prepare();
+    await w.ledger.begin(id, await reviewPayload(await w.port.read(), ctx()), approval);
+    await expect(w.ledger.remove(id)).rejects.toThrow('being sent');
+  });
+});

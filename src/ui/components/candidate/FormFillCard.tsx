@@ -2,11 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { localDay } from '../../../candidate/facts';
 import type { CandidateView } from '../../../candidate/service';
 import { DRAFT_LANGUAGES, type DraftLanguage } from '../../../candidate/types';
-import { browserForm } from '../../../jobsearch/application/browserForm';
-import { fillStep, planStep, withoutFields, type ApplicationTarget, type FormPort, type PlanEntry, type StepPlan, type StepResult } from '../../../jobsearch/application/draft';
+import { checkPage, fillStep, planStep, withoutFields, type ApplicationTarget, type FormPort, type PlanEntry, type StepPlan, type StepResult } from '../../../jobsearch/application/draft';
 import { formSite, type FormSite } from '../../../jobsearch/application/site';
+import { reviewPayload, submitApproved, type ApplicationRecord, type JobContext, type PayloadReview, type SubmitResult } from '../../../jobsearch/application/submission';
 import { AgentError } from '../../../shared/types/results';
 import { request } from '../../api/client';
+import { ApplicationReview } from '../jobs/ApplicationReview';
+import { applicationLedger, pageInTab } from '../jobs/applications';
 import { Badge, Button, Card, Field, Select } from '../primitives';
 import { formAnswers } from './jobFacts';
 import { errText, LANGUAGE_LABEL } from './labels';
@@ -15,24 +17,48 @@ export interface JobToApply {
   title: string;
   employer: string;
   requisitionId?: string;
+  /** What identifies the job on any board: no second application is sent. */
+  jobKeys: string[];
+  /** Last day the listing accepts applications. */
+  deadline?: string;
 }
 
 /** Stops between two fields; the field being typed is finished first. */
 export function stoppable(port: FormPort, stopped: () => boolean): FormPort {
   const guard = <A extends unknown[], R>(fn: (...a: A) => Promise<R>) => (...a: A): Promise<R> =>
     stopped() ? Promise.reject(new AgentError('INVALID_STATE', 'You stopped it. What was already filled in stays in the form.', false)) : fn(...a);
-  return { read: port.read, type: guard(port.type), select: guard(port.select), check: guard(port.check), click: () => Promise.reject(new AgentError('INVALID_ACTION', 'This page never presses a button in a form.', false)) };
+  return { read: port.read, type: guard(port.type), select: guard(port.select), check: guard(port.check), click: () => Promise.reject(new AgentError('INVALID_ACTION', 'Filling in never presses a button in a form.', false)) };
 }
 
+type Busy = 'reading' | 'filling' | 'sending';
+const BUSY: Record<Busy, string> = { reading: 'Reading…', filling: 'Filling in…', sending: 'Sending. The browser asks you once more before it presses Submit…' };
+const today = () => localDay(Date.now());
+
 const label = (e: PlanEntry) => (e.section ? `${e.section}: ${e.label || 'unnamed field'}` : e.label || 'Unnamed field');
+
+function Sent({ result }: { result: SubmitResult }) {
+  if (result.outcome === 'paused') return <div className="result-error small" role="alert" data-testid="form-sent">Nothing was sent. {result.reason}</div>;
+  const { status, reference, history } = result.record;
+  const evidence = history[history.length - 1]?.evidence;
+  return (
+    <div className="small" role="status" data-testid="form-sent">
+      {status === 'confirmed' && <><Badge tone="success">Confirmed</Badge> The employer’s site confirmed this application{reference && `, reference ${reference}`}.</>}
+      {status === 'submitted' && <><Badge>Submitted</Badge> Keep an eye out for a confirmation that names this job.</>}
+      {status === 'uncertain' && <><Badge tone="warning">Uncertain</Badge> It may have arrived. Do not send it again: look for a confirmation on the site or in your e-mail, then use “My applications”.</>}
+      {status === 'draft' && <><Badge tone="warning">Not sent</Badge> Review it again to try once more.</>}
+      <div className="muted">{evidence}</div>
+    </div>
+  );
+}
 
 /**
  * Fills in one step of an employer's form after the owner reviewed it (#363).
  * The owner opens the form, confirms the site for this job, approves the step,
- * and presses Next and Submit. Nothing is saved, and answers stay out of the
- * timeline and the logs (`confidential`).
+ * and presses Next. On the last page the whole application is reviewed, and
+ * Submit is pressed once for exactly what the owner approved (#364). Answers
+ * are not saved and stay out of the timeline and the logs (`confidential`).
  */
-export function FormFillCard({ view, job, onClose }: { view: CandidateView; job: JobToApply; onClose: () => void }) {
+export function FormFillCard({ view, job, onChanged, onClose }: { view: CandidateView; job: JobToApply; /** An application was recorded. */ onChanged: () => Promise<void>; onClose: () => void }) {
   const [language, setLanguage] = useState<DraftLanguage>('en');
   const [tab, setTab] = useState<{ id: number; site: FormSite } | null>(null);
   const [origins, setOrigins] = useState<readonly string[]>([]);
@@ -40,7 +66,9 @@ export function FormFillCard({ view, job, onClose }: { view: CandidateView; job:
   const [skip, setSkip] = useState<ReadonlySet<string>>(new Set());
   const [autosave, setAutosave] = useState(false);
   const [result, setResult] = useState<StepResult | null>(null);
-  const [busy, setBusy] = useState<'reading' | 'filling' | null>(null);
+  const [busy, setBusy] = useState<Busy | null>(null);
+  const [review, setReview] = useState<{ id: string; tabId: number; ctx: JobContext; page: PayloadReview; similar: ApplicationRecord[] } | null>(null);
+  const [sent, setSent] = useState<SubmitResult | null>(null);
   const [error, setError] = useState('');
   const stop = useRef(false);
   // Leaving the page also stops filling.
@@ -51,26 +79,28 @@ export function FormFillCard({ view, job, onClose }: { view: CandidateView; job:
     };
   }, []);
 
-  const answers = useMemo(() => formAnswers(view, language, localDay(Date.now())), [view, language]);
+  const answers = useMemo(() => formAnswers(view, language, today()), [view, language]);
   const emails = [...new Set(answers.facts.filter((f) => f.key === 'email').map((f) => f.value))];
   const target: ApplicationTarget = { employer: job.employer, title: job.title, ...(job.requisitionId && { requisitionId: job.requisitionId }), origins, applicantEmail: emails.length === 1 ? emails[0]! : '', mode: 'assisted' };
   // A corrected fact or another language makes the reviewed answers void.
   useEffect(() => {
+    setReview(null);
     setPlan(null);
     setSkip(new Set());
   }, [answers]);
 
   const confirmed = tab?.site.mode === 'confirm' && origins.includes(tab.site.origin);
   const final = useMemo(() => plan && withoutFields(plan, skip), [plan, skip]);
-  const port = (tabId: number) => browserForm((action) => request({ type: 'executeAction', action, initiator: 'user', confidential: true }), tabId);
   const show = (next: StepPlan | null) => {
+    setReview(null);
     setPlan(next);
     setSkip(new Set());
     setAutosave(false);
   };
-  const run = async (what: 'reading' | 'filling', fn: () => Promise<void>) => {
+  const run = async (what: Busy, fn: () => Promise<void>) => {
     setBusy(what);
     setError('');
+    setSent(null);
     try {
       await fn();
     } catch (e) {
@@ -91,17 +121,61 @@ export function FormFillCard({ view, job, onClose }: { view: CandidateView; job:
   const read = () =>
     run('reading', async () => {
       setResult(null);
-      show(planStep(await port(tab!.id).read(), target, answers.facts, answers.documents));
+      show(planStep(await pageInTab(tab!.id).read(), target, answers.facts, answers.documents));
     });
+  /** The profile may have changed elsewhere since the review. */
+  const unchanged = async () => {
+    const now = formAnswers(await request({ type: 'candidateProfileGet', profileId: view.profile.id }), language, today());
+    if (JSON.stringify(now) !== JSON.stringify(answers)) throw new AgentError('INVALID_STATE', 'Your facts or files changed since the review. Reopen this profile and read the form again.', false);
+  };
   const fill = () =>
     run('filling', async () => {
       stop.current = false;
-      // The profile may have changed elsewhere since the review.
-      const now = formAnswers(await request({ type: 'candidateProfileGet', profileId: view.profile.id }), language, localDay(Date.now()));
-      if (JSON.stringify(now) !== JSON.stringify(answers)) throw new AgentError('INVALID_STATE', 'Your facts or files changed since the review. Reopen this profile and read the form again.', false);
-      const r = await fillStep(stoppable(port(tab!.id), () => stop.current), target, answers.facts, answers.documents, final!, { planId: final!.id, allow: autosave ? ['autosave'] : [] });
+      await unchanged();
+      const r = await fillStep(stoppable(pageInTab(tab!.id), () => stop.current), target, answers.facts, answers.documents, final!, { planId: final!.id, allow: autosave ? ['autosave'] : [] });
       setResult(r);
       show(r.next ?? null);
+    });
+
+  const look = () =>
+    run('reading', async () => {
+      show(null);
+      setResult(null);
+      const { id: tabId } = tab!;
+      const allowed = formSite((tab!.site as { origin?: string }).origin, job.employer, Date.now(), 'submit_application');
+      if (allowed.mode === 'manual') throw new AgentError('POLICY_BLOCKED', allowed.reason, false);
+      const page = await pageInTab(tabId).read();
+      const problem = checkPage(page, target);
+      if (problem) throw new AgentError('INVALID_STATE', problem.detail, false);
+      const ctx: JobContext = { target, jobKeys: job.jobKeys, documents: answers.documents, ...(job.deadline && { deadline: job.deadline }) };
+      const read = await reviewPayload(page, ctx);
+      if (job.deadline && job.deadline < today()) read.problems.push(`The listing closed on ${job.deadline}.`);
+      const ledger = applicationLedger();
+      const { id } = await ledger.open(ctx);
+      if (!read.problems.length) await ledger.awaitApproval(id, read);
+      setReview({ id, tabId, ctx, page: read, similar: await ledger.similarTo(id) });
+      await onChanged();
+    });
+  const send = (fingerprint: string, notDuplicates: string[]) => {
+    const { id, tabId, ctx } = review!;
+    return run('sending', async () => {
+      await unchanged();
+      try {
+        setSent(await submitApproved(id, ctx, { id: crypto.randomUUID(), fingerprint, approvedAt: Date.now(), notDuplicates }, { ledger: applicationLedger(), port: pageInTab(tabId), today: today(), wait: () => new Promise((r) => setTimeout(r, 1_500)) }));
+      } finally {
+        show(null);
+        await onChanged();
+      }
+    });
+  };
+  const sentByHand = () =>
+    run('reading', async () => {
+      const ledger = applicationLedger();
+      const { id } = await ledger.open({ target, jobKeys: job.jobKeys });
+      await ledger.ownerDecision(id, 'submitted', 'I pressed Submit myself.');
+      show(null);
+      setSent({ outcome: 'settled', record: (await ledger.list()).find((r) => r.id === id)! });
+      await onChanged();
     });
 
   const fills = final?.entries.filter((e) => e.action === 'fill') ?? [];
@@ -109,9 +183,10 @@ export function FormFillCard({ view, job, onClose }: { view: CandidateView; job:
   const yours = (final?.entries ?? result?.owner ?? []).filter((e) => e.action === 'owner' && !skip.has(e.field)).sort((a, b) => Number(b.required) - Number(a.required));
 
   return (
+    <>
     <Card title="Fill in an application form">
       <div className="small"><strong>{job.title}</strong> at <strong>{job.employer}</strong></div>
-      <div className="muted small">Open the employer’s form in a tab. You see every answer before it is typed. This page never presses Next or Submit.</div>
+      <div className="muted small">Open the employer’s form in a tab. You see every answer before it is typed. You press Next yourself. Submit is pressed once, and only after you approved the whole application.</div>
       {emails.length !== 1 && <div className="muted small">{emails.length ? 'You approved several e-mail addresses' : 'No e-mail address is approved for forms'}, so a site that shows an account cannot be checked and is refused.</div>}
       <Field label="Language of the form">
         <Select value={language} disabled={busy !== null} onChange={(e) => setLanguage(e.target.value as DraftLanguage)}>
@@ -135,18 +210,20 @@ export function FormFillCard({ view, job, onClose }: { view: CandidateView; job:
                 show(null);
               }}
             />
-            <span>I checked that <strong>{tab.site.origin}</strong> is where {job.employer} takes applications, and that it allows forms to be filled in with a tool. For this job only.</span>
+            <span>I checked that <strong>{tab.site.origin}</strong> is where {job.employer} takes applications, and that it allows forms to be filled in and sent with a tool. For this job only.</span>
           </label>
           <Button disabled={!confirmed || busy !== null} onClick={() => void read()}>{result ? 'Read the next step' : 'Read the form'}</Button>
+          <Button disabled={!confirmed || busy !== null} onClick={() => void look()}>Last page: review and send</Button>
         </>
       )}
       {busy && (
         <div className="row small" role="status">
-          {busy === 'reading' ? 'Reading…' : 'Filling in…'}
+          {BUSY[busy]}
           {busy === 'filling' && <Button size="sm" variant="danger" onClick={() => { stop.current = true; }}>Stop</Button>}
         </div>
       )}
       {error && <div className="result-error small" role="alert">{error}</div>}
+      {sent && !busy && <Sent result={sent} />}
       {result && !busy && (
         <div className="small" role="status" data-testid="form-result">
           {result.stopped
@@ -202,7 +279,12 @@ export function FormFillCard({ view, job, onClose }: { view: CandidateView; job:
           </ul>
         </details>
       )}
-      <Button size="sm" variant="ghost" disabled={busy !== null} onClick={onClose}>Close</Button>
+      <div className="row wrap">
+        <Button size="sm" variant="ghost" disabled={busy !== null || sent?.outcome === 'settled'} onClick={() => void sentByHand()}>I sent it myself</Button>
+        <Button size="sm" variant="ghost" disabled={busy !== null} onClick={onClose}>Close</Button>
+      </div>
     </Card>
+    {review && !busy && <ApplicationReview review={review.page} busy={false} similar={review.similar} earlierSteps onApprove={(f, others) => void send(f, others)} />}
+    </>
   );
 }
