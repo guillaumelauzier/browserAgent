@@ -30,7 +30,7 @@ describe('overview and review', () => {
     expect(r.preview.plan.startUrls).toEqual([w.site('alpha'), w.site('alpha', '/shop')]);
     expect(r.preview.skipped).toHaveLength(1);
     expect(r.preview.plan.actions).toEqual(['observe', 'navigate']);
-    expect(r.plan).toMatchObject({ localDrafts: [expect.any(String)], externalWrites: [] });
+    expect(r.plan).toMatchObject({ localDrafts: [expect.stringContaining('Findings'), expect.stringContaining('A report on the QA page')], externalWrites: [] });
     expect(w.visits).toEqual([]);
     expect((await w.runs.overview()).runs).toEqual([]);
   });

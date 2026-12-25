@@ -229,7 +229,7 @@ export function QaReportsPage() {
       <Card title="QA reports">
         <div className="stack">
           {runs?.length === 0 && (
-            <Empty title="No runs yet">A finished QA test run will appear here. This version cannot start one yet. You can import a report that was exported as JSON.</Empty>
+            <Empty title="No runs yet">Reports of the quick smoke check and the full UX audit appear here. You can also import a report that was exported as JSON.</Empty>
           )}
           {runs && runs.length > 0 && (
             <ul className="task-list" aria-label="Runs">

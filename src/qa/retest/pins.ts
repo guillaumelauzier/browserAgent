@@ -24,7 +24,7 @@ const COMMIT_RE = /^(?=.*[a-f])[0-9a-f]{7,40}$/;
 export const isBuildName = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/.test(v) && isKnownBuild(v) && (COMMIT_RE.test(v) || redactText(v, 200) === v);
 
 /** Words that name no particular build are the same as none. */
-export const isKnownBuild = (b: string): boolean => !!b.trim() && !/^(?:unknown|none|n\/?a|latest|current|dev|\W+|\[.*\])$/i.test(b.trim());
+export const isKnownBuild = (b: string): boolean => !!b.trim() && !/^(?:unknown|not (?:stated|known|set)|none|n\/?a|latest|current|dev|\W+|\[.*\])$/i.test(b.trim());
 
 /** A short commit hash names the same build as the long one. */
 export function sameBuild(a: string, b: string): boolean {

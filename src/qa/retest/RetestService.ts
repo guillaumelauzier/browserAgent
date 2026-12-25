@@ -11,15 +11,16 @@
  */
 import { sha256Hex } from '../../research/orchestration/promptLibrary';
 import { AgentError } from '../../shared/types/results';
+import type { QaRun } from '../report/run';
 import type { QaReportStore } from '../store/QaReportStore';
 import { compareRuns, projectOf, type ComparedRun, type Comparison } from './compare';
 import { NOTE_STATUS, judgeFinding, newestFirst, retestedBuild, type HistoryEntry, type Measured } from './history';
 import { isOnOrigin } from './origin';
 import { OUTCOME_LABELS, passesNeeded } from './outcome';
-import { audiencePin, isBuildName, pinProblems, pinText, sameBuild, type PinName, type Pins, type RunConditions } from './pins';
+import { audiencePin, isBuildName, isKnownBuild, pinProblems, pinText, sameBuild, type PinName, type Pins, type RunConditions } from './pins';
 import { digestRun, portfolio, type PortfolioRow, type RunDigest } from './portfolio';
 import { checkConditions, checkProject, type ProjectInput, type RetestProject } from './project';
-import { PROBLEMS, REPORTABLE, type Problem, type ReplayAttempt, type ReplayItem, type ReplayRequest, type ReplayResult, type ReplayRunner } from './runner';
+import { PROBLEMS, REPORTABLE, RUNTIME_TEST_VERSION, type Problem, type ReplayAttempt, type ReplayItem, type ReplayRequest, type ReplayResult, type ReplayRunner } from './runner';
 import { failingItems, itemId, selectChecks, type LeftOut } from './selection';
 import type { RetestRun, RetestStore, Trigger } from './RetestStore';
 
@@ -224,6 +225,25 @@ export class RetestService {
   async saveConditions(runId: string, conditions: RunConditions): Promise<void> {
     await this.load(runId);
     await this.d.store.saveConditions(runId, checkConditions(conditions));
+  }
+
+  /** Name of the tag that shows the build on this page, if the owner set up retests for its site. */
+  async markerFor(projectKey: string, url: string): Promise<string | undefined> {
+    const p = await this.d.store.project(projectKey);
+    return p && isOnOrigin(url, p.origin) ? p.marker : undefined;
+  }
+  /**
+   * Conditions of a run the extension made itself. Every page has to have shown
+   * its build: {@link markerFor} finds one only on the site of the setup, so the
+   * setup says the rest. What the owner recorded stays.
+   */
+  async recordOwn(run: QaRun): Promise<void> {
+    const ran = run.snapshot.observations.filter((o) => o.attempts > 0);
+    const projectKey = projectOf(run);
+    const p = projectKey && (await this.d.store.project(projectKey));
+    if (!p || p.testVersion !== RUNTIME_TEST_VERSION || !ran.length || !ran.every((o) => isKnownBuild(o.build)) || (await this.d.store.conditions(run.facts.id))) return;
+    const { environment, origin, audienceId, audienceVersion, testVersion } = p;
+    await this.d.store.saveConditions(run.facts.id, { environment, origin, audienceId, audienceVersion, testVersion, locale: '', buildConfirmed: true });
   }
 
   private pinsFor(item: ReplayItem, p: RetestProject, build: string): Pins {

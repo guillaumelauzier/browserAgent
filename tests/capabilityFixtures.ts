@@ -24,8 +24,8 @@ export function memoryArea() {
   };
 }
 
-const sample = (failed: string[], observedAt: number): RuntimeSample => ({
-  label: 'lab observation', build: 'not stated', route: '/', profile: { name: 'warm', how: 'synthetic' }, viewport: { width: 800, height: 600 }, window: { fromMs: 0, toMs: 3_000 },
+const sample = (failed: string[], observedAt: number, build: string): RuntimeSample => ({
+  label: 'lab observation', build, route: '/', profile: { name: 'warm', how: 'synthetic' }, viewport: { width: 800, height: 600 }, window: { fromMs: 0, toMs: 3_000 },
   observedAt, hidden: false, reducedMotion: false, sources: [], values: [], missing: [], steps: [], contributors: [],
   assets: { seen: 5, cached: 0, failed: failed.map((path) => ({ kind: 'script', path, external: false })) },
   errors: [], targets: [], images: [], videos: [], contextEvents: [], fonts: [],
@@ -83,13 +83,16 @@ export async function world(options: Partial<CapabilityRunsDeps> = {}) {
     authorize: (req) => base.service.authorize(req),
     tabUrl: async (id) => base.tabs.tabs.get(id)!.url,
     pageStatus: async (id) => ({ kind: 'ok', status: page(id).status ?? 200 }),
-    check: async ({ tabId, signal }): Promise<RuntimeCheckResult> => {
+    check: async ({ tabId, build, signal }): Promise<RuntimeCheckResult> => {
       const p = page(tabId);
       if (p.gate) await Promise.race([p.gate, new Promise((r) => signal?.addEventListener('abort', r))]);
       base.clock.now += 4_000;
-      return { status: 'complete', sample: sample(p.failed ?? [], base.clock.now), agent: { totalMs: 4_000 } };
+      return { status: 'complete', sample: sample(p.failed ?? [], base.clock.now, build), agent: { totalMs: 4_000 } };
     },
   };
+  /** What is read next to each page. Unset: the owner did not say where the build is shown. */
+  const shows: Pick<SmokeDeps, 'conditions'> = {};
+  smoke.conditions = async (at) => shows.conditions?.(at);
   const url = (id: number) => base.tabs.tabs.get(id)!.url;
   const scanned: { url: string; frames: string[] }[] = [];
   const domains = { blocked: new Set<string>() };
@@ -162,6 +165,6 @@ export async function world(options: Partial<CapabilityRunsDeps> = {}) {
     }
     throw new Error(`The run did not get there: ${JSON.stringify(await get(planId, on))}`);
   };
-  return Object.assign(w, { ...base, pages, visits, views, alarms, area, recovery: repo, runs, create, smoke, scanned, domains, account, rememberEditor, reviewAs, reports, site, review, get, until });
+  return Object.assign(w, { ...base, pages, visits, views, alarms, area, recovery: repo, runs, create, smoke, shows, scanned, domains, account, rememberEditor, reviewAs, reports, site, review, get, until });
 }
 export const over = (v: CapabilityRunView): boolean => v.status === 'finished' || v.status === 'stopped';

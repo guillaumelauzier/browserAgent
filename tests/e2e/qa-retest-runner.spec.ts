@@ -180,3 +180,57 @@ test('bad, fixed and regressed builds from the panel, and nothing green without 
   expect(site.requests).toEqual(['/gallery', '/assets/photo.svg']);
   await expect(panel.getByTestId('qa-retest-switch')).toContainText('Stopped');
 });
+
+/** The extension's own check as the start of a retest: no import, and no conditions typed twice. */
+test('a smoke check saves a report, and once the setup names the build its finding can be retested', async ({ panel, send, context }) => {
+  test.setTimeout(90_000);
+  Object.assign(site, { build: 'build-51', broken: true, redirect: '' });
+  const saved = await send<ProjectProfile>({ type: 'projectSave', active: true, config: config(['observe', 'navigate']) });
+  if (!saved.ok) throw new Error(saved.error.message);
+  const own = await context.newPage();
+  await own.goto(`${site.origin}/gallery?own`);
+  const tabId = await panel.evaluate(async (url) => (await chrome.tabs.query({})).find((t) => t.url === url)!.id!, own.url());
+  const smoke = async (n: number) => {
+    const r = await send<{ preview: { plan: { id: string; digest: string } } }>({ type: 'capabilityReview', capability: 'quick_smoke', projectId: saved.data.id, environmentId: 'staging', startUrls: [`${site.origin}/gallery`], settings: { watchSeconds: 2 } });
+    if (!r.ok) throw new Error(r.error.message);
+    const begun = await send({ type: 'capabilityStart', planId: r.data.preview.plan.id, digest: r.data.preview.plan.digest, tabId });
+    if (!begun.ok) throw new Error(begun.error.message);
+    await expect.poll(async () => {
+      const o = await send<CapabilityOverview>({ type: 'capabilityOverview' });
+      return o.ok && o.data.runs.filter((x) => x.status === 'finished' && x.report?.saved).length;
+    }, { timeout: 20_000 }).toBe(n);
+    await panel.reload();
+    await panel.getByRole('tab', { name: 'QA' }).click();
+    await expect(panel.getByTestId('qa-run')).toHaveCount(n);
+    await panel.getByTestId('qa-run').getByRole('button', { pressed: false }).first().click();
+  };
+  const retest = panel.getByTestId('qa-retest');
+  const plan = panel.getByTestId('qa-retest-plan');
+  const review = async () => {
+    await retest.getByLabel(/^Finding/).selectOption({ label: 'Image is broken' });
+    await retest.getByLabel(/^Build to retest/).fill('build-52');
+    await retest.getByRole('button', { name: 'Plan for this finding' }).click();
+  };
+
+  await smoke(1);
+  await retest.getByText('Retest setup of this project (not set up)').click();
+  const setup = panel.getByRole('form', { name: 'Retest setup' });
+  await setup.getByLabel('Project name').fill('Synthetic gallery');
+  await shared(setup);
+  await setup.getByLabel(/^Meta tag/).fill('build');
+  await setup.getByRole('button', { name: 'Save setup' }).click();
+  await expect(panel.getByText('Retest setup of this project (not set up)')).toHaveCount(0);
+  // Nobody had said where the build is shown.
+  await review();
+  await expect(plan).toContainText('The build is not known.');
+  await expect(panel.getByRole('button', { name: 'Start retest' })).toBeDisabled();
+
+  await smoke(2);
+  await expect(retest.getByText('Conditions of this run (not recorded)')).toHaveCount(0);
+  Object.assign(site, { build: 'build-52', broken: false });
+  await review();
+  await panel.getByRole('button', { name: 'Start retest' }).click();
+  const last = panel.getByTestId('qa-retest-history').getByRole('listitem').first();
+  await expect(last).toContainText('Fixed', { timeout: 20_000 });
+  await expect(last).toContainText('Build build-52');
+});

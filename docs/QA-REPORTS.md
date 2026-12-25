@@ -1,6 +1,6 @@
 # QA reports
 
-Status: implemented (#355). Tested on synthetic runs only; not live-certified. The full UX audit of the [run panel](RUN-PANEL.md) saves its runs here; a JSON report can also be imported. Publishing to Drive is not implemented.
+Status: implemented (#355). Tested on synthetic runs only; not live-certified. The quick smoke check and the full UX audit of the [run panel](RUN-PANEL.md) save their runs here; a JSON report can also be imported. Publishing to Drive is not implemented.
 
 A report is made from one finished test run. The run holds the [findings snapshot](QA-FINDINGS.md) and the facts of the run: what was planned, what became of each planned item, and when it started and ended. A run never changes after it is made.
 

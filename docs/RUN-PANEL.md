@@ -21,7 +21,7 @@ the pages that have no result. It needs its own approval.
 
 | Kind | State |
 |---|---|
-| Quick smoke check | Available: does the page answer, and do its files, images, fonts and videos load. Uses the [runtime check](QA-RUNTIME-CHECKS.md) and stores [findings](QA-FINDINGS.md). Reads only |
+| Quick smoke check | Available: does the page answer, and do its files, images, fonts and videos load. Uses the [runtime check](QA-RUNTIME-CHECKS.md) and stores [findings](QA-FINDINGS.md). Reads only. Saves a [QA report](QA-REPORTS.md) |
 | Full UX audit | Available: the smoke check, plus [layout](QA-VISUAL.md) at the current window size and an [accessibility scan](QA-ACCESSIBILITY.md). Reads only. Saves a [QA report](QA-REPORTS.md) |
 | Retest, CRM review, job shortlist, business research | Listed as unavailable. They need their own adapters |
 
@@ -50,6 +50,9 @@ findings; it changes no check.
   loading problems can be checked again by the extension, for layout and
   accessibility you enter the result yourself. A run without any
   result saves none. The QA page keeps the last 20 reports.
+* A report names the build of the site only when the [retest setup](QA-RETESTS.md#own-reports)
+  of the project says where the page shows it. Without a build its findings
+  cannot be retested.
 * Deleting a project deletes its runs here, but not its reports. Delete those on
   the QA page.
 

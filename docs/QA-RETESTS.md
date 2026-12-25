@@ -45,7 +45,13 @@ The numbers 2 and 5 are our choice. A problem that shows in half of the attempts
 
 Build, environment, site address, locale, viewport, audience with its version, user state and test version. A report does not hold the environment, address, audience version and test version, so the owner enters them once per run, and says whether the build was seen on the site itself. Without that nothing counts as fixed.
 
-A short commit hash is the same build as the long one that starts with it. Words such as `latest` or `unknown` are no build.
+A short commit hash is the same build as the long one that starts with it. Words such as `latest`, `unknown` or `not stated` are no build.
+
+### Own reports
+
+The checks of the run panel read the build, and the language of the browser, from the page: the build from the `<meta>` tag that the retest setup names, on the site of that setup only. The first report of a project has no build, because the setup is made from a saved report: save the setup, then run the check again.
+
+If every page of such a run showed its build, and the test version of the setup is `runtime-1`, the conditions of the run are recorded from the setup. What the owner recorded is never replaced.
 
 ## Using it
 
@@ -70,7 +76,7 @@ The runner repeats the check that made the finding, chosen from what the finding
 | Journeys, content review and all others | No, the report does not keep their definition |
 | Any of them on a page kept as a pattern (`/product/:id`), or with a user state other than "sign-in state not checked" | No, the page or the user is not known |
 
-A finding is only reached if it is in a saved run. The full UX audit of the [run panel](RUN-PANEL.md) saves one; the quick smoke check and journeys do not. Other findings come from an imported report.
+A finding is only reached if it is in a saved run. The quick smoke check and the full UX audit of the [run panel](RUN-PANEL.md) save one; journeys do not. Other findings come from an imported report.
 
 A finding that cannot be replayed is never opened and never counts as passed. If one of the conditions in which it failed cannot be replayed, it cannot count as fixed.
 
@@ -135,7 +141,7 @@ A result is not offered when something newer is known about the finding.
 ## Open
 
 - Journeys (#349): a finding has to name its stored definition, with its teardown, before one can be run again.
-- Saving runtime checks as a run, with the selectors of named parts.
+- Selectors of named parts in the reports of the run panel.
 - The browser's cache is used as it is. A file that is cached under the same name can hide a change. Query strings are not kept in findings, so the page is opened without one.
 - Setting the window size and locale of a finding.
 - If the extension's worker stops during a run, the run is closed as *Not verified*, but its tab can stay open.

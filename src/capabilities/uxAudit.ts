@@ -12,7 +12,7 @@ import type { VisualBrowserPort } from '../qa/visual/types';
 import type { ProjectRunRef } from '../projects/types';
 import { AgentError } from '../shared/types/results';
 import { checkObservations } from './checkResults';
-import { keep, openAndWatch, parseSmokeSettings, type SmokeDeps, type SmokeSettings } from './quickSmoke';
+import { keep, LOCALE_RE, NOT_COVERED, openAndWatch, REPORT_DRAFT, parseSmokeSettings, type SmokeDeps, type SmokeSettings } from './quickSmoke';
 import type { Capability } from './types';
 
 export interface AuditDeps extends SmokeDeps {
@@ -46,15 +46,10 @@ export function uxAudit(d: AuditDeps): Capability<SmokeSettings> {
         'Follows no links, scrolls nothing, presses nothing, fills in nothing and takes no picture.',
         'Not covered: other window sizes, real key presses, user journeys, wording.',
       ],
-      localDrafts: ['Findings, with private data removed', 'A report on the QA page. The last 20 reports are kept, so an older one can be removed'],
+      localDrafts: ['Findings, with private data removed', REPORT_DRAFT],
       externalWrites: [],
     }),
-    report: {
-      notCovered: [
-        { area: 'device', name: 'Phone and tablet sizes', reason: 'The extension does not resize your window.' },
-        { area: 'journey', name: 'User journeys', reason: 'The run panel cannot run journeys yet.' },
-      ],
-    },
+    report: { notCovered: NOT_COVERED },
     async runItem(item, settings, context) {
       const { run, tabId, signal } = context;
       const { raw, sample, ctx } = await openAndWatch(d, item, settings, context);
@@ -79,7 +74,7 @@ export function uxAudit(d: AuditDeps): Capability<SmokeSettings> {
       if (bare(await d.tabUrl(tabId)) !== opened) throw new AgentError('INVALID_STATE', 'The page moved to another address while it was checked.');
       const locale = access.environment.locale;
       const facts = { build: sample.build, viewport: sample.viewport };
-      const known = locale && /^[a-z]{2,3}(?:-[A-Za-z]{4})?(?:-[A-Z]{2})?$/.test(locale) ? { ...ctx, locale } : ctx;
+      const known = locale && LOCALE_RE.test(locale) ? { ...ctx, locale } : ctx;
       return keep([...raw, ...checkObservations([...layout.results, ...access.results], facts, known)]);
     },
   };

@@ -109,6 +109,7 @@ import { IssueStore, openQaIssuesDatabase } from '../../src/qa/issues/IssueStore
 import { LocalProjectRepositories } from '../../src/qa/issues/projectRepository';
 import { RetestService } from '../../src/qa/retest/RetestService';
 import { RetestStore, openQaRetestsDatabase } from '../../src/qa/retest/RetestStore';
+import { isBuildName } from '../../src/qa/retest/pins';
 import { RuntimeReplay, readPageFacts } from '../../src/qa/retest/runtimeReplay';
 import { runRuntimeCheck } from '../../src/qa/runtime/runCheck';
 import { QaReportStore, openQaDatabase } from '../../src/qa/store/QaReportStore';
@@ -226,12 +227,18 @@ const agentOrWorkflow = (): string | undefined => (orchestrator.busy() ? 'An age
 // Runs of registered features (#370). A new feature adds its capability to this list.
 const CAPABILITY_ALARM = 'bia-capability-runs';
 let itemRunsDb: Promise<IDBDatabase> | undefined;
+const pageFacts = async (tabId: number, origin: string, marker: string) => (await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: readPageFacts, args: [origin, marker] }))[0]?.result;
 const pageChecks: SmokeDeps = {
   execute: (action, projectRun) => controller.executeAction(action, { initiator: 'workflow', projectRun }),
   authorize: (req) => projects.authorize(req),
   tabUrl: async (tabId) => (await tabs.get(tabId)).url,
   pageStatus: chromePageStatus,
   check: (input) => runRuntimeCheck(input),
+  conditions: async ({ projectKey, tabId, url }) => {
+    const marker = await qaRetests.markerFor(projectKey, url);
+    const seen = marker === undefined ? undefined : await pageFacts(tabId, new URL(url).origin, marker);
+    return seen ? { locale: seen.locale, ...(isBuildName(seen.build) && { build: seen.build }) } : undefined;
+  },
 };
 const capabilityRuns = new CapabilityRuns({
   otherWork: () => agentOrWorkflow() ?? qaRetests.activeLabel(),
@@ -255,6 +262,7 @@ const capabilityRuns = new CapabilityRuns({
     const made = createRun(facts, snapshot, leftOut);
     if (!made.ok) throw new Error(made.reason);
     await qaReportStore.saveRun(made.value);
+    await qaRetests.recordOwn(made.value).catch((e: unknown) => log.warn('the conditions of a QA run were not recorded', { error: String(e) }));
   },
   store: new CapabilityStore(chromeLocalArea()),
   repo: new IndexedDbRecoveryRepository(() => (itemRunsDb ??= openRecoveryDatabase().catch((e: unknown) => {
@@ -319,7 +327,7 @@ const qaRetests = new RetestService({
     closeTab: (tabId) => tabs.close(tabId),
     tabUrl: async (tabId) => (await tabs.get(tabId)).url,
     pageStatus: chromePageStatus,
-    facts: async (tabId, origin, marker) => (await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: readPageFacts, args: [origin, marker] }))[0]?.result,
+    facts: pageFacts,
     challenged: async (tabId) => (await content.request(tabId, { type: 'challengeCheck' }, 5_000))?.blocking === true,
     check: (input) => runRuntimeCheck(input),
     profiles: async () => (await projects.list()).projects,

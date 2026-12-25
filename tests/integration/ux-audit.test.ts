@@ -127,11 +127,27 @@ describe('report', () => {
     expect(await store.listRuns()).toHaveLength(1);
   });
 
-  it('a smoke check saves none', async () => {
-    const { ref } = await w.review(['/']);
+  it('a smoke check saves one too, and its plan says so', async () => {
+    w.pages['/'] = { failed: ['/app.js'] };
+    const { ref, plan } = await w.review(['/', '/shop']);
+    expect(plan.localDrafts.join(' ')).toContain('A report on the QA page');
     await w.runs.start(ref, 1);
     await w.until(ref.planId, done);
-    expect(w.reports).toEqual([]);
+    expect(w.reports).toHaveLength(1);
+    expect(w.reports[0]!.snapshot.defects.map((d) => d.rule)).toEqual(['files-load']);
+    expect(w.reports[0]!.facts.coverage.filter((c) => c.outcome === 'unsupported').map((c) => c.area)).toEqual(['device', 'journey']);
+  });
+
+  it('keeps the build each page shows, and names none when it cannot be read', async () => {
+    w.shows.conditions = async ({ url }) => {
+      if (url.endsWith('/shop')) throw new Error('synthetic');
+      return url.endsWith('/a') ? { locale: 'not a locale' } : { build: 'build-41', locale: 'fr-CH' };
+    };
+    await audit(['/', '/a', '/shop']);
+    const builds = Object.fromEntries(w.reports[0]!.snapshot.observations.map((o) => [o.route, o.build]));
+    expect(builds).toEqual({ '/': 'build-41', '/a': 'not stated', '/shop': 'not stated' });
+    const opened = w.reports[0]!.snapshot.observations.filter((o) => o.rule === 'page-opens');
+    expect(Object.fromEntries(opened.map((o) => [o.route, o.locale]))).toEqual({ '/': 'fr-CH', '/a': undefined, '/shop': undefined });
   });
 });
 
