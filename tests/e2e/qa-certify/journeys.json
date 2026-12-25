@@ -1,0 +1,2228 @@
+[
+  {
+    "schemaVersion": 1,
+    "id": "kiln-main-en",
+    "name": "Add a cube and export the model",
+    "version": 1,
+    "start": "{{baseUrl}}/app/en/",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Not signed in"
+      }
+    ],
+    "steps": [
+      {
+        "id": "add-cube",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Add cube"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Objects in scene: 1"
+          }
+        ],
+        "budgetMs": 5000
+      },
+      {
+        "id": "export",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Export model"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Exported model.obj"
+          }
+        ],
+        "budgetMs": 5000
+      }
+    ],
+    "goal": {
+      "description": "The scene with one cube has been exported as a model file.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Exported model.obj"
+        }
+      ],
+      "budgetMs": 5000
+    },
+    "never": [
+      {
+        "kind": "text",
+        "contains": "Add a cube before exporting"
+      }
+    ],
+    "budgetMs": 60000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "kiln-main-fr",
+    "name": "Add a cube and export the model (French)",
+    "version": 1,
+    "start": "{{baseUrl}}/app/fr/",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Non connecté"
+      }
+    ],
+    "steps": [
+      {
+        "id": "add-cube",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Ajouter un cube"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Objets dans la scène : 1"
+          }
+        ],
+        "budgetMs": 5000
+      },
+      {
+        "id": "export",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Exporter le modèle"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "model.obj exporté"
+          }
+        ],
+        "budgetMs": 5000
+      }
+    ],
+    "goal": {
+      "description": "The scene with one cube has been exported as a model file.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "model.obj exporté"
+        }
+      ],
+      "budgetMs": 5000
+    },
+    "never": [
+      {
+        "kind": "text",
+        "contains": "Ajoutez un cube avant"
+      }
+    ],
+    "budgetMs": 60000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "kiln-empty-export-en",
+    "name": "Exporting an empty scene explains what to do, and then works",
+    "version": 1,
+    "start": "{{baseUrl}}/app/en/",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Not signed in"
+      }
+    ],
+    "steps": [
+      {
+        "id": "export-empty",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Export model"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Add a cube before exporting"
+          },
+          {
+            "kind": "text",
+            "contains": "Exported model.obj",
+            "absent": true
+          }
+        ],
+        "budgetMs": 5000,
+        "covers": [
+          "empty",
+          "validation_error"
+        ]
+      },
+      {
+        "id": "add-cube",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Add cube"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Objects in scene: 1"
+          },
+          {
+            "kind": "text",
+            "contains": "Add a cube before exporting",
+            "absent": true
+          }
+        ],
+        "budgetMs": 5000
+      },
+      {
+        "id": "export",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Export model"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Exported model.obj"
+          }
+        ],
+        "budgetMs": 5000
+      }
+    ],
+    "goal": {
+      "description": "After following the hint, the model is exported and the hint is gone.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Exported model.obj"
+        },
+        {
+          "kind": "text",
+          "contains": "Add a cube before exporting",
+          "absent": true
+        }
+      ],
+      "budgetMs": 5000
+    },
+    "budgetMs": 60000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "kiln-build-clear-en",
+    "name": "Build a scene, turn it, clear it and start again",
+    "version": 1,
+    "start": "{{baseUrl}}/app/en/",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Not signed in"
+      }
+    ],
+    "steps": [
+      {
+        "id": "add-first",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Add cube"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Objects in scene: 1"
+          }
+        ],
+        "budgetMs": 5000
+      },
+      {
+        "id": "add-second",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Add cube"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Objects in scene: 2"
+          }
+        ],
+        "budgetMs": 5000
+      },
+      {
+        "id": "rotate",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Rotate view"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Objects in scene: 2"
+          }
+        ],
+        "budgetMs": 5000
+      },
+      {
+        "id": "clear",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Clear scene"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Objects in scene: 0"
+          }
+        ],
+        "budgetMs": 5000,
+        "covers": [
+          "empty"
+        ]
+      },
+      {
+        "id": "add-again",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Add cube"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Objects in scene: 1"
+          }
+        ],
+        "budgetMs": 5000
+      }
+    ],
+    "goal": {
+      "description": "Turning keeps every cube, clearing empties the scene, and a new scene starts with one cube.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Objects in scene: 1"
+        }
+      ],
+      "budgetMs": 5000
+    },
+    "budgetMs": 60000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "lumen-main-en",
+    "name": "Open an artwork and read about the artist",
+    "version": 1,
+    "start": "{{baseUrl}}/app/en/",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Not signed in"
+      }
+    ],
+    "steps": [
+      {
+        "id": "open-artwork",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "link",
+            "name": "Night Harbour"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Night Harbour"
+          },
+          {
+            "kind": "text",
+            "contains": "oil on canvas"
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "About Ines Marlow"
+            }
+          }
+        ],
+        "budgetMs": 5000
+      },
+      {
+        "id": "open-artist",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "link",
+            "name": "About Ines Marlow"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "painted harbours at night"
+          }
+        ],
+        "budgetMs": 5000
+      }
+    ],
+    "goal": {
+      "description": "The visitor reads about the artist of the chosen artwork.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Ines Marlow"
+        },
+        {
+          "kind": "text",
+          "contains": "painted harbours at night"
+        }
+      ],
+      "budgetMs": 5000
+    },
+    "budgetMs": 60000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "lumen-main-fr",
+    "name": "Open an artwork and read about the artist (French)",
+    "version": 1,
+    "start": "{{baseUrl}}/app/fr/",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Non connecté"
+      }
+    ],
+    "steps": [
+      {
+        "id": "open-artwork",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "link",
+            "name": "Port de nuit"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Port de nuit"
+          },
+          {
+            "kind": "text",
+            "contains": "huile sur toile"
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "À propos d’Ines Marlow"
+            }
+          }
+        ],
+        "budgetMs": 5000
+      },
+      {
+        "id": "open-artist",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "link",
+            "name": "À propos d’Ines Marlow"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "a peint des ports de nuit"
+          }
+        ],
+        "budgetMs": 5000
+      }
+    ],
+    "goal": {
+      "description": "The visitor reads about the artist of the chosen artwork.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Ines Marlow"
+        },
+        {
+          "kind": "text",
+          "contains": "a peint des ports de nuit"
+        }
+      ],
+      "budgetMs": 5000
+    },
+    "budgetMs": 60000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "lumen-visit-en",
+    "name": "Find the opening hours from the entry page",
+    "version": 1,
+    "start": "{{baseUrl}}/app/en/",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Not signed in"
+      }
+    ],
+    "steps": [
+      {
+        "id": "open-visit",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "link",
+            "name": "Plan a visit"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Open Tuesday to Sunday"
+          }
+        ],
+        "budgetMs": 5000
+      }
+    ],
+    "goal": {
+      "description": "The visitor knows on which days and at what times the gallery is open.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Tuesday to Sunday"
+        },
+        {
+          "kind": "text",
+          "contains": "10:00 to 18:00"
+        }
+      ],
+      "budgetMs": 5000
+    },
+    "budgetMs": 60000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "lumen-back-en",
+    "name": "Go back from the artist to the exhibition",
+    "version": 1,
+    "start": "{{baseUrl}}/app/en/",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Not signed in"
+      }
+    ],
+    "steps": [
+      {
+        "id": "open-artwork",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "link",
+            "name": "Night Harbour"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "oil on canvas"
+          }
+        ],
+        "budgetMs": 5000
+      },
+      {
+        "id": "open-artist",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "link",
+            "name": "About Ines Marlow"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "painted harbours at night"
+          }
+        ],
+        "budgetMs": 5000
+      },
+      {
+        "id": "back-to-artwork",
+        "action": {
+          "type": "back"
+        },
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "oil on canvas"
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "About Ines Marlow"
+            }
+          }
+        ],
+        "budgetMs": 5000,
+        "covers": [
+          "back_forward"
+        ]
+      },
+      {
+        "id": "back-to-exhibition",
+        "action": {
+          "type": "back"
+        },
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Current exhibition"
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Night Harbour"
+            }
+          }
+        ],
+        "budgetMs": 5000,
+        "covers": [
+          "back_forward"
+        ]
+      }
+    ],
+    "goal": {
+      "description": "The visitor is back at the exhibition and can choose an artwork or plan a visit.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Current exhibition"
+        },
+        {
+          "kind": "element",
+          "target": {
+            "role": "link",
+            "name": "Night Harbour"
+          }
+        },
+        {
+          "kind": "element",
+          "target": {
+            "role": "link",
+            "name": "Plan a visit"
+          }
+        }
+      ],
+      "budgetMs": 5000
+    },
+    "budgetMs": 60000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "harbour-main-en",
+    "name": "Switch sections and open a story",
+    "version": 1,
+    "start": "{{baseUrl}}/app/en/",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Not signed in"
+      }
+    ],
+    "steps": [
+      {
+        "id": "science",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Science"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Tide sensors installed in the bay"
+            },
+            "count": 1
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Volunteers count seabirds"
+            },
+            "count": 1
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Bridge reopens after repairs"
+            },
+            "absent": true
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Library extends opening hours"
+            },
+            "absent": true
+          }
+        ],
+        "budgetMs": 5000
+      },
+      {
+        "id": "culture",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Culture"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Harbour choir announces its season"
+            },
+            "count": 1
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Night market returns"
+            },
+            "count": 1
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Tide sensors installed in the bay"
+            },
+            "absent": true
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Volunteers count seabirds"
+            },
+            "absent": true
+          }
+        ],
+        "budgetMs": 5000
+      },
+      {
+        "id": "open-story",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "link",
+            "name": "Harbour choir announces its season"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "From the newsroom"
+          },
+          {
+            "kind": "text",
+            "contains": "The full story appears"
+          }
+        ],
+        "budgetMs": 5000
+      }
+    ],
+    "goal": {
+      "description": "A story of the chosen section is open and can be read.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "From the newsroom"
+        },
+        {
+          "kind": "text",
+          "contains": "The full story appears"
+        }
+      ],
+      "budgetMs": 5000
+    },
+    "budgetMs": 60000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "harbour-main-fr",
+    "name": "Switch sections and open a story (French)",
+    "version": 1,
+    "start": "{{baseUrl}}/app/fr/",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Non connecté"
+      }
+    ],
+    "steps": [
+      {
+        "id": "science",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Science"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Des capteurs de marée dans la baie"
+            },
+            "count": 1
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Des bénévoles comptent les oiseaux marins"
+            },
+            "count": 1
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Le pont rouvre après les travaux"
+            },
+            "absent": true
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "La bibliothèque élargit ses horaires"
+            },
+            "absent": true
+          }
+        ],
+        "budgetMs": 5000
+      },
+      {
+        "id": "culture",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Culture"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "La chorale du port annonce sa saison"
+            },
+            "count": 1
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Le marché de nuit revient"
+            },
+            "count": 1
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Des capteurs de marée dans la baie"
+            },
+            "absent": true
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Des bénévoles comptent les oiseaux marins"
+            },
+            "absent": true
+          }
+        ],
+        "budgetMs": 5000
+      },
+      {
+        "id": "open-story",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "link",
+            "name": "La chorale du port annonce sa saison"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "De la rédaction"
+          },
+          {
+            "kind": "text",
+            "contains": "L’article complet paraît"
+          }
+        ],
+        "budgetMs": 5000
+      }
+    ],
+    "goal": {
+      "description": "A story of the chosen section is open and can be read.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "De la rédaction"
+        },
+        {
+          "kind": "text",
+          "contains": "L’article complet paraît"
+        }
+      ],
+      "budgetMs": 5000
+    },
+    "budgetMs": 60000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "harbour-return-en",
+    "name": "Read a story, go back and choose another section",
+    "version": 1,
+    "start": "{{baseUrl}}/app/en/",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Not signed in"
+      }
+    ],
+    "steps": [
+      {
+        "id": "open-news-story",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "link",
+            "name": "Bridge reopens after repairs"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "From the newsroom"
+          }
+        ],
+        "budgetMs": 5000
+      },
+      {
+        "id": "back",
+        "action": {
+          "type": "back"
+        },
+        "expect": [
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Bridge reopens after repairs"
+            }
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Library extends opening hours"
+            }
+          }
+        ],
+        "budgetMs": 5000,
+        "covers": [
+          "back_forward"
+        ]
+      },
+      {
+        "id": "science",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Science"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Tide sensors installed in the bay"
+            },
+            "count": 1
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Volunteers count seabirds"
+            },
+            "count": 1
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Bridge reopens after repairs"
+            },
+            "absent": true
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Library extends opening hours"
+            },
+            "absent": true
+          }
+        ],
+        "budgetMs": 5000
+      },
+      {
+        "id": "news-again",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "News"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Bridge reopens after repairs"
+            },
+            "count": 1
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Library extends opening hours"
+            },
+            "count": 1
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Tide sensors installed in the bay"
+            },
+            "absent": true
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Volunteers count seabirds"
+            },
+            "absent": true
+          }
+        ],
+        "budgetMs": 5000
+      }
+    ],
+    "goal": {
+      "description": "After reading a story the visitor can go on browsing: each section shows its own stories only.",
+      "checks": [
+        {
+          "kind": "element",
+          "target": {
+            "role": "link",
+            "name": "Bridge reopens after repairs"
+          },
+          "count": 1
+        },
+        {
+          "kind": "element",
+          "target": {
+            "role": "link",
+            "name": "Library extends opening hours"
+          },
+          "count": 1
+        },
+        {
+          "kind": "element",
+          "target": {
+            "role": "link",
+            "name": "Tide sensors installed in the bay"
+          },
+          "absent": true
+        }
+      ],
+      "budgetMs": 5000
+    },
+    "budgetMs": 60000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "harbour-plans-en",
+    "name": "Find what a membership costs",
+    "version": 1,
+    "start": "{{baseUrl}}/app/en/",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Not signed in"
+      }
+    ],
+    "steps": [
+      {
+        "id": "open-plans",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "link",
+            "name": "See membership plans"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Membership plans"
+          }
+        ],
+        "budgetMs": 5000
+      }
+    ],
+    "goal": {
+      "description": "Both plans are shown with their monthly price.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Reader: 6 € per month"
+        },
+        {
+          "kind": "text",
+          "contains": "Patron: 12 € per month"
+        }
+      ],
+      "budgetMs": 5000
+    },
+    "budgetMs": 60000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "ledger-main-en",
+    "name": "Change the budget alert and find it after a reload",
+    "version": 1,
+    "role": "Demo Member",
+    "start": "{{baseUrl}}/app/en/",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Signed in as Demo Member"
+      }
+    ],
+    "data": {
+      "limit": "2150"
+    },
+    "steps": [
+      {
+        "id": "limit",
+        "action": {
+          "type": "type",
+          "target": {
+            "label": "Monthly limit in euros"
+          },
+          "text": "{{limit}}"
+        },
+        "budgetMs": 5000,
+        "expect": [
+          {
+            "kind": "element",
+            "target": {
+              "name": "Monthly limit in euros"
+            },
+            "value": "{{limit}}"
+          }
+        ]
+      },
+      {
+        "id": "save",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Save alert"
+          }
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Alert saved"
+          }
+        ],
+        "budgetMs": 5000
+      }
+    ],
+    "goal": {
+      "description": "The new limit is stored, and the period of the alert is unchanged.",
+      "checks": [
+        {
+          "kind": "element",
+          "target": {
+            "name": "Monthly limit in euros"
+          },
+          "value": "{{limit}}"
+        },
+        {
+          "kind": "element",
+          "target": {
+            "name": "Start date"
+          },
+          "value": "2026-03-01"
+        },
+        {
+          "kind": "element",
+          "target": {
+            "name": "End date"
+          },
+          "value": "2026-03-31"
+        }
+      ],
+      "budgetMs": 5000,
+      "readBack": {
+        "via": "reload"
+      }
+    },
+    "never": [
+      {
+        "kind": "text",
+        "contains": "The alert could not be saved"
+      }
+    ],
+    "budgetMs": 60000,
+    "teardown": [
+      {
+        "id": "clear",
+        "action": {
+          "type": "navigate",
+          "url": "{{baseUrl}}/reset"
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Test data cleared"
+          }
+        ]
+      }
+    ],
+    "resettable": true
+  },
+  {
+    "schemaVersion": 1,
+    "id": "ledger-main-fr",
+    "name": "Change the budget alert and find it after a reload (French)",
+    "version": 1,
+    "role": "Demo Member",
+    "start": "{{baseUrl}}/app/fr/",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Connecté : Membre démo"
+      }
+    ],
+    "data": {
+      "limit": "2150"
+    },
+    "steps": [
+      {
+        "id": "limit",
+        "action": {
+          "type": "type",
+          "target": {
+            "label": "Plafond mensuel en euros"
+          },
+          "text": "{{limit}}"
+        },
+        "budgetMs": 5000,
+        "expect": [
+          {
+            "kind": "element",
+            "target": {
+              "name": "Plafond mensuel en euros"
+            },
+            "value": "{{limit}}"
+          }
+        ]
+      },
+      {
+        "id": "save",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Enregistrer l’alerte"
+          }
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Alerte enregistrée"
+          }
+        ],
+        "budgetMs": 5000
+      }
+    ],
+    "goal": {
+      "description": "The new limit is stored, and the period of the alert is unchanged.",
+      "checks": [
+        {
+          "kind": "element",
+          "target": {
+            "name": "Plafond mensuel en euros"
+          },
+          "value": "{{limit}}"
+        },
+        {
+          "kind": "element",
+          "target": {
+            "name": "Date de début"
+          },
+          "value": "2026-03-01"
+        },
+        {
+          "kind": "element",
+          "target": {
+            "name": "Date de fin"
+          },
+          "value": "2026-03-31"
+        }
+      ],
+      "budgetMs": 5000,
+      "readBack": {
+        "via": "reload"
+      }
+    },
+    "never": [
+      {
+        "kind": "text",
+        "contains": "L’alerte n’a pas pu être enregistrée"
+      }
+    ],
+    "budgetMs": 60000,
+    "teardown": [
+      {
+        "id": "clear",
+        "action": {
+          "type": "navigate",
+          "url": "{{baseUrl}}/reset"
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Test data cleared"
+          }
+        ]
+      }
+    ],
+    "resettable": true
+  },
+  {
+    "schemaVersion": 1,
+    "id": "ledger-limit-error-en",
+    "name": "Correct a refused limit and save the alert",
+    "version": 1,
+    "role": "Demo Member",
+    "start": "{{baseUrl}}/app/en/",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Signed in as Demo Member"
+      }
+    ],
+    "data": {
+      "wrong": "0",
+      "limit": "1950"
+    },
+    "steps": [
+      {
+        "id": "wrong-limit",
+        "action": {
+          "type": "type",
+          "target": {
+            "label": "Monthly limit in euros"
+          },
+          "text": "{{wrong}}"
+        },
+        "budgetMs": 5000
+      },
+      {
+        "id": "save-wrong",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Save alert"
+          }
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Enter a whole amount of 1 or more"
+          },
+          {
+            "kind": "text",
+            "contains": "Alert saved",
+            "absent": true
+          }
+        ],
+        "budgetMs": 5000,
+        "covers": [
+          "validation_error"
+        ]
+      },
+      {
+        "id": "right-limit",
+        "action": {
+          "type": "type",
+          "target": {
+            "label": "Monthly limit in euros"
+          },
+          "text": "{{limit}}"
+        },
+        "budgetMs": 5000
+      },
+      {
+        "id": "save-right",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Save alert"
+          }
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Alert saved"
+          },
+          {
+            "kind": "text",
+            "contains": "Enter a whole amount of 1 or more",
+            "absent": true
+          }
+        ],
+        "budgetMs": 5000
+      }
+    ],
+    "goal": {
+      "description": "The refused amount is explained, and the corrected limit is stored.",
+      "checks": [
+        {
+          "kind": "element",
+          "target": {
+            "name": "Monthly limit in euros"
+          },
+          "value": "{{limit}}"
+        }
+      ],
+      "budgetMs": 5000,
+      "readBack": {
+        "via": "reload"
+      }
+    },
+    "never": [
+      {
+        "kind": "text",
+        "contains": "The alert could not be saved"
+      }
+    ],
+    "budgetMs": 60000,
+    "teardown": [
+      {
+        "id": "clear",
+        "action": {
+          "type": "navigate",
+          "url": "{{baseUrl}}/reset"
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Test data cleared"
+          }
+        ]
+      }
+    ],
+    "resettable": true
+  },
+  {
+    "schemaVersion": 1,
+    "id": "ledger-period-en",
+    "name": "Correct an impossible period and save the alert",
+    "version": 1,
+    "role": "Demo Member",
+    "start": "{{baseUrl}}/app/en/",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Signed in as Demo Member"
+      }
+    ],
+    "data": {
+      "start": "2026-04-01",
+      "wrongEnd": "2026-03-15",
+      "end": "2026-04-30"
+    },
+    "steps": [
+      {
+        "id": "start-date",
+        "action": {
+          "type": "type",
+          "target": {
+            "label": "Start date"
+          },
+          "text": "{{start}}"
+        },
+        "budgetMs": 5000
+      },
+      {
+        "id": "wrong-end",
+        "action": {
+          "type": "type",
+          "target": {
+            "label": "End date"
+          },
+          "text": "{{wrongEnd}}"
+        },
+        "budgetMs": 5000
+      },
+      {
+        "id": "save-wrong",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Save alert"
+          }
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "The end date must be after the start date"
+          },
+          {
+            "kind": "text",
+            "contains": "Alert saved",
+            "absent": true
+          }
+        ],
+        "budgetMs": 5000,
+        "covers": [
+          "validation_error"
+        ]
+      },
+      {
+        "id": "reload",
+        "action": {
+          "type": "reload"
+        },
+        "expect": [
+          {
+            "kind": "element",
+            "target": {
+              "name": "Start date"
+            },
+            "value": "2026-03-01"
+          },
+          {
+            "kind": "element",
+            "target": {
+              "name": "End date"
+            },
+            "value": "2026-03-31"
+          }
+        ],
+        "budgetMs": 5000,
+        "covers": [
+          "refresh"
+        ]
+      },
+      {
+        "id": "start-again",
+        "action": {
+          "type": "type",
+          "target": {
+            "label": "Start date"
+          },
+          "text": "{{start}}"
+        },
+        "budgetMs": 5000
+      },
+      {
+        "id": "right-end",
+        "action": {
+          "type": "type",
+          "target": {
+            "label": "End date"
+          },
+          "text": "{{end}}"
+        },
+        "budgetMs": 5000
+      },
+      {
+        "id": "save-right",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Save alert"
+          }
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Alert saved"
+          }
+        ],
+        "budgetMs": 5000
+      }
+    ],
+    "goal": {
+      "description": "The impossible period was not stored. The corrected period is, and the limit is unchanged.",
+      "checks": [
+        {
+          "kind": "element",
+          "target": {
+            "name": "Start date"
+          },
+          "value": "{{start}}"
+        },
+        {
+          "kind": "element",
+          "target": {
+            "name": "End date"
+          },
+          "value": "{{end}}"
+        },
+        {
+          "kind": "element",
+          "target": {
+            "name": "Monthly limit in euros"
+          },
+          "value": "1800"
+        }
+      ],
+      "budgetMs": 5000,
+      "readBack": {
+        "via": "reload"
+      }
+    },
+    "never": [
+      {
+        "kind": "text",
+        "contains": "The alert could not be saved"
+      }
+    ],
+    "budgetMs": 60000,
+    "teardown": [
+      {
+        "id": "clear",
+        "action": {
+          "type": "navigate",
+          "url": "{{baseUrl}}/reset"
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Test data cleared"
+          }
+        ]
+      }
+    ],
+    "resettable": true
+  },
+  {
+    "schemaVersion": 1,
+    "id": "commons-main-en",
+    "name": "Vote for the proposal and see the vote counted",
+    "version": 1,
+    "role": "Demo Member",
+    "start": "{{baseUrl}}/app/en/",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Signed in as Demo Member"
+      }
+    ],
+    "steps": [
+      {
+        "id": "open-proposal",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "link",
+            "name": "Turn the car park into a garden"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Turn the car park into a garden"
+          },
+          {
+            "kind": "text",
+            "contains": "For: 41"
+          },
+          {
+            "kind": "text",
+            "contains": "Against: 17"
+          }
+        ],
+        "budgetMs": 5000
+      },
+      {
+        "id": "choose-for",
+        "action": {
+          "type": "check",
+          "target": {
+            "role": "radio",
+            "name": "For"
+          },
+          "checked": true
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": {
+              "role": "radio",
+              "name": "For"
+            },
+            "checked": true
+          }
+        ],
+        "budgetMs": 5000
+      },
+      {
+        "id": "vote",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Submit vote"
+          }
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Your vote was counted",
+            "count": 1
+          },
+          {
+            "kind": "text",
+            "contains": "For: 42"
+          }
+        ],
+        "budgetMs": 5000
+      }
+    ],
+    "goal": {
+      "description": "The vote is confirmed and counted exactly once, on the chosen side.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Your vote was counted",
+          "count": 1
+        },
+        {
+          "kind": "text",
+          "contains": "For: 42"
+        },
+        {
+          "kind": "text",
+          "contains": "Against: 17"
+        }
+      ],
+      "budgetMs": 5000,
+      "readBack": {
+        "via": "reload"
+      }
+    },
+    "never": [
+      {
+        "kind": "text",
+        "contains": "The vote could not be recorded"
+      }
+    ],
+    "budgetMs": 60000,
+    "teardown": [
+      {
+        "id": "clear",
+        "action": {
+          "type": "navigate",
+          "url": "{{baseUrl}}/reset"
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Test data cleared"
+          }
+        ]
+      }
+    ],
+    "resettable": true
+  },
+  {
+    "schemaVersion": 1,
+    "id": "commons-main-fr",
+    "name": "Vote for the proposal and see the vote counted (French)",
+    "version": 1,
+    "role": "Demo Member",
+    "start": "{{baseUrl}}/app/fr/",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Connecté : Membre démo"
+      }
+    ],
+    "steps": [
+      {
+        "id": "open-proposal",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "link",
+            "name": "Transformer le parking en jardin"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Transformer le parking en jardin"
+          },
+          {
+            "kind": "text",
+            "contains": "Pour: 41"
+          },
+          {
+            "kind": "text",
+            "contains": "Contre: 17"
+          }
+        ],
+        "budgetMs": 5000
+      },
+      {
+        "id": "choose-for",
+        "action": {
+          "type": "check",
+          "target": {
+            "role": "radio",
+            "name": "Pour"
+          },
+          "checked": true
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": {
+              "role": "radio",
+              "name": "Pour"
+            },
+            "checked": true
+          }
+        ],
+        "budgetMs": 5000
+      },
+      {
+        "id": "vote",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Envoyer le vote"
+          }
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Votre vote a été compté",
+            "count": 1
+          },
+          {
+            "kind": "text",
+            "contains": "Pour: 42"
+          }
+        ],
+        "budgetMs": 5000
+      }
+    ],
+    "goal": {
+      "description": "The vote is confirmed and counted exactly once, on the chosen side.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Votre vote a été compté",
+          "count": 1
+        },
+        {
+          "kind": "text",
+          "contains": "Pour: 42"
+        },
+        {
+          "kind": "text",
+          "contains": "Contre: 17"
+        }
+      ],
+      "budgetMs": 5000,
+      "readBack": {
+        "via": "reload"
+      }
+    },
+    "never": [
+      {
+        "kind": "text",
+        "contains": "Le vote n’a pas pu être enregistré"
+      }
+    ],
+    "budgetMs": 60000,
+    "teardown": [
+      {
+        "id": "clear",
+        "action": {
+          "type": "navigate",
+          "url": "{{baseUrl}}/reset"
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Test data cleared"
+          }
+        ]
+      }
+    ],
+    "resettable": true
+  },
+  {
+    "schemaVersion": 1,
+    "id": "commons-against-en",
+    "name": "Forget to choose, then vote against",
+    "version": 1,
+    "role": "Demo Member",
+    "start": "{{baseUrl}}/app/en/",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Signed in as Demo Member"
+      }
+    ],
+    "steps": [
+      {
+        "id": "open-proposal",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "link",
+            "name": "Turn the car park into a garden"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "For: 41"
+          },
+          {
+            "kind": "text",
+            "contains": "Against: 17"
+          }
+        ],
+        "budgetMs": 5000
+      },
+      {
+        "id": "vote-without-choice",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Submit vote"
+          }
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Choose an option first"
+          },
+          {
+            "kind": "text",
+            "contains": "Your vote was counted",
+            "absent": true
+          },
+          {
+            "kind": "text",
+            "contains": "For: 41"
+          },
+          {
+            "kind": "text",
+            "contains": "Against: 17"
+          }
+        ],
+        "budgetMs": 5000,
+        "covers": [
+          "validation_error"
+        ]
+      },
+      {
+        "id": "choose-against",
+        "action": {
+          "type": "check",
+          "target": {
+            "role": "radio",
+            "name": "Against"
+          },
+          "checked": true
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": {
+              "role": "radio",
+              "name": "Against"
+            },
+            "checked": true
+          }
+        ],
+        "budgetMs": 5000
+      },
+      {
+        "id": "vote",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Submit vote"
+          }
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Your vote was counted",
+            "count": 1
+          },
+          {
+            "kind": "text",
+            "contains": "Against: 18"
+          }
+        ],
+        "budgetMs": 5000
+      }
+    ],
+    "goal": {
+      "description": "A vote without a choice is not counted. The vote against is counted once, on the right side.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Your vote was counted",
+          "count": 1
+        },
+        {
+          "kind": "text",
+          "contains": "For: 41"
+        },
+        {
+          "kind": "text",
+          "contains": "Against: 18"
+        }
+      ],
+      "budgetMs": 5000,
+      "readBack": {
+        "via": "reload"
+      }
+    },
+    "never": [
+      {
+        "kind": "text",
+        "contains": "The vote could not be recorded"
+      }
+    ],
+    "budgetMs": 60000,
+    "teardown": [
+      {
+        "id": "clear",
+        "action": {
+          "type": "navigate",
+          "url": "{{baseUrl}}/reset"
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Test data cleared"
+          }
+        ]
+      }
+    ],
+    "resettable": true
+  },
+  {
+    "schemaVersion": 1,
+    "id": "commons-visitor-en",
+    "name": "Read a proposal and its result without an account",
+    "version": 1,
+    "start": "{{baseUrl}}/app/en/",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Not signed in"
+      }
+    ],
+    "steps": [
+      {
+        "id": "open-proposal",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "link",
+            "name": "Turn the car park into a garden"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "planting the unused car park"
+          }
+        ],
+        "budgetMs": 5000
+      }
+    ],
+    "goal": {
+      "description": "A visitor can read the proposal and the present count, and is told how to take part.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "planting the unused car park"
+        },
+        {
+          "kind": "text",
+          "contains": "For: 41"
+        },
+        {
+          "kind": "text",
+          "contains": "Against: 17"
+        },
+        {
+          "kind": "text",
+          "contains": "Sign in to vote"
+        }
+      ],
+      "budgetMs": 5000
+    },
+    "budgetMs": 60000
+  }
+]

@@ -162,7 +162,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `tests/adapterFixtures.ts` | COMPLETE | 1 | 32 | 0 | - | Synthetic adapter fixtures. | no open issue |
 | `tests/agent` | COMPLETE | 1 | 24 | 0 | - | Shared agent test helpers. | no open issue |
 | `tests/benchmarks` | COMPLETE | 1 | 850 | 0 | - | Research benchmark catalog (#58), data only. | no open issue |
-| `tests/e2e` | COMPLETE | 34 | 3632 | 19 | - | Playwright specs and local fixture server (port 4173); benchmark sites with a separate answer key on their own port (#340, qa-benchmark.spec.ts); run in CI job e2e. Counts per spec are not in the Vitest report. | no open issue |
+| `tests/e2e` | COMPLETE | 34 | 3632 | 19 | - | Playwright specs and local fixture server (port 4173); benchmark sites with a separate answer key on their own port (#340, qa-benchmark.spec.ts); certification of the QA loop on them (#371, opt-in `npm run certify:qa`); run in CI job e2e. Counts per spec are not in the Vitest report. | no open issue |
 | `tests/fixtures` | COMPLETE | 38 | 1967 | 0 | - | Synthetic fixtures: injection corpus, OCR images, research protocol and quality samples. | no open issue |
 | `tests/capabilityFixtures.ts` | COMPLETE | 1 | 156 | 3 | - | Synthetic pages over the real project and item-run services for the run panel tests (#370). | no open issue |
 | `tests/gateFaultFixtures.ts` | COMPLETE | 1 | 222 | 0 | - | Synthetic fault fixtures for the delivery-receipt and register-gate fault matrix (#37, #38); fixtures only, not live. | no open issue |

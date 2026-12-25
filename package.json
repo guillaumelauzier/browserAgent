@@ -39,6 +39,7 @@
     "bench:reads": "vitest run -c vitest.perf.config.ts --silent=false tests/perf/read-scheduler",
     "bench:observation": "vitest run -c vitest.perf.config.ts --silent=false tests/perf/page-observation",
     "bench:bridge": "vitest run -c vitest.perf.config.ts tests/perf/content-bridge",
+    "certify:qa": "npm run build:e2e && CERTIFY_QA_OUT=qa-certification playwright test tests/e2e/qa-certify/collect.spec.ts --trace off --workers=2 && node tests/e2e/qa-truth/score.mjs qa-certification qa-certification/report.json",
     "bench:qa-retests": "vitest run -c vitest.perf.config.ts --silent=false tests/perf/qa-retests",
     "bench:connections": "vitest run -c vitest.perf.config.ts --silent=false tests/perf/connections-import",
     "bench:telemetry": "vitest run -c vitest.perf.config.ts --silent=false tests/perf/telemetry-consistency",

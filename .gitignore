@@ -37,3 +37,5 @@ bench-builds/
 live-evidence/
 ocr-calibration-report.json
 business-website-report.json
+# Results of npm run certify:qa.
+qa-certification/
