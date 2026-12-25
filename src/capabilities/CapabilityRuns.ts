@@ -11,6 +11,8 @@ import type { ProjectRunRef } from '../projects/types';
 import { ItemRun, type ItemContext as RecoveryContext, type ItemRecord, type RecoveryItem, type RecoveryPlan, type RecoveryRepository } from '../recovery';
 import { buildSnapshot, type FindingSnapshot } from '../qa/findings/group';
 import type { RawRunFacts } from '../qa/report/contract';
+import { driveRun, ReadScheduler, scheduledPorts, type Pressure, type RunAccess, type ScheduledPorts } from '../scheduling';
+import type { SessionArea } from '../browser/tabs/TabManager';
 import { promptFingerprint } from '../research/loop/dispatch';
 import { AgentError } from '../shared/types/results';
 import { MAX_GOAL, parseGoal } from './goal';
@@ -20,7 +22,7 @@ import { reportFacts } from './report';
 import { observationsOf, runView, type ItemResult } from './view';
 
 export interface CapabilityRunsDeps {
-  projects: Pick<ProjectService, 'list' | 'resolveActive' | 'preview' | 'approve' | 'start' | 'end' | 'plans'>;
+  projects: Pick<ProjectService, 'list' | 'resolveActive' | 'preview' | 'approve' | 'start' | 'end' | 'plans' | 'covers'>;
   /** Features with a working adapter. Any other id is shown as unavailable. */
   capabilities: readonly Capability[];
   store: CapabilityStore;
@@ -33,11 +35,22 @@ export interface CapabilityRunsDeps {
   saveReport?: (facts: RawRunFacts, snapshot: FindingSnapshot, leftOut: number) => Promise<void>;
   /** Other work that holds the browser, as a sentence; undefined when free. */
   otherWork?: () => string | undefined;
+  /** Opens and closes the background tabs of runs that check several pages at once (#347). Without it such a run is refused. */
+  background?: BackgroundTabs;
   /** Wakes the worker at this time, or never. Then call `wake`. */
   wakeAt?: (at: number | undefined) => void;
   now?: () => number;
   /** Tests only. */
   runOptions?: { sleep?: (ms: number, signal: AbortSignal) => Promise<void>; random?: () => number; maxInlineWaitMs?: number };
+}
+
+export interface BackgroundTabs {
+  /** An empty tab in the background. */
+  open(): Promise<number>;
+  close(tabId: number): Promise<void>;
+  /** Survives a restarted worker, not a restarted browser. */
+  ledger?: SessionArea;
+  pressure?: () => Pressure;
 }
 
 export interface ReviewInput {
@@ -54,11 +67,16 @@ const NOT_INSTALLED: Availability = { ok: false, reason: 'not_installed', messag
 const ACCOUNT = 'not-checked';
 /** While a run works: brings the worker back if Chrome stopped it. */
 const WATCHDOG_MS = 60_000;
+/** Longer than a page load and the longest watch time together. */
+const READ_MS = 90_000;
 /** Refusals that hold for every page of the run, so trying the next one is pointless. */
 const RUN_IS_OVER = new Set(['PLAN_NOT_FOUND', 'PLAN_NOT_APPROVED', 'PLAN_STALE', 'PLAN_ENDED', 'PLAN_EXPIRED', 'LIMIT_REACHED', 'ACCOUNT_CHANGED', 'TAB_NOT_IN_RUN']);
 
 const invalid = (message: string) => new AgentError('INVALID_ACTION', message, false);
 const state = (message: string) => new AgentError('INVALID_STATE', message, false);
+
+/** Tabs and results stay inside one run: the project guard ties a tab to it. */
+const accessOf = (m: RunMeta): RunAccess<CapabilityItem> => ({ scope: { projectId: m.projectId, environmentId: m.environmentId, account: m.roleId ?? '', run: m.planId }, grant: m.planId });
 
 interface Live {
   run: ItemRun<CapabilityItem>;
@@ -78,9 +96,42 @@ export class CapabilityRuns {
   private readonly yielding = new Map<string, string>();
   /** A run is being started or resumed. */
   private taking = false;
+  /** Shared by all background runs, so their limits hold together. */
+  private readonly scheduler: ReadScheduler | undefined;
+  private readonly refs = new Map<string, ProjectRunRef>();
 
   constructor(private readonly d: CapabilityRunsDeps) {
     this.now = d.now ?? Date.now;
+    const { background } = d;
+    this.scheduler = background && new ReadScheduler({
+      now: this.now, timeoutMs: READ_MS, ...(background.ledger && { tabLedger: background.ledger }), ...(background.pressure && { pressure: background.pressure }), ...(d.runOptions?.random && { random: d.runOptions.random }),
+      authorize: ({ grant, url }) => this.covered(grant, url),
+      tabs: {
+        open: async ({ run }) => {
+          const ref = this.refs.get(run ?? '');
+          if (!ref) throw state('This run has ended.');
+          const tabId = await background.open();
+          try {
+            // The project guard holds the tab to this run before it shows anything.
+            await d.projects.start(ref, tabId);
+          } catch (e) {
+            await background.close(tabId).catch(() => undefined);
+            throw e;
+          }
+          return tabId;
+        },
+        close: (tabId) => background.close(tabId),
+      },
+    });
+  }
+
+  /** The answer for the scheduler, from the stored plan. A run that is over is stopped, whichever page noticed it. */
+  private async covered(planId: string, url: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+    const ref = this.refs.get(planId);
+    const a = ref ? await this.d.projects.covers(ref, url) : undefined;
+    if (a?.ok) return a;
+    if (a && RUN_IS_OVER.has(a.code)) void this.stop(planId, a.reason).catch(() => undefined);
+    return { ok: false, reason: a?.reason ?? 'This run has ended.' };
   }
 
   /** What other work in the browser is told while a run works. A paused or waiting run holds nothing. */
@@ -122,20 +173,22 @@ export class CapabilityRuns {
   async review(input: ReviewInput): Promise<CapabilityReview> {
     const c = await this.usable(input.capability);
     const settings = this.settings(c, input.settings);
+    const background = c.background?.(settings) === true;
+    if (background && !this.scheduler) throw state('Background tabs are not available.');
     const preview = await this.d.projects.preview({ projectId: input.projectId, environmentId: input.environmentId, ...(input.roleId !== undefined && { roleId: input.roleId }), startUrls: input.startUrls, actions: [...c.actions], useModel: false });
     const { plan } = preview;
     const projectKey = await this.d.store.projectKey(plan.projectId);
     await this.d.store.update((s) => {
       s.runs.push({
         planId: plan.id, digest: plan.digest, projectId: plan.projectId, projectName: preview.projectName, environmentId: plan.environmentId, environmentLabel: preview.environment.label, ...(plan.roleId !== undefined && { roleId: plan.roleId }),
-        capability: c.id, settings, startUrls: plan.startUrls, evidenceRunId: crypto.randomUUID(), projectKey, createdAt: this.now(), activeMs: 0,
+        capability: c.id, settings, startUrls: plan.startUrls, evidenceRunId: crypto.randomUUID(), projectKey, createdAt: this.now(), activeMs: 0, ...(background && { background }),
       });
       s.saved[plan.projectId] = [...(s.saved[plan.projectId] ?? []).filter((x) => x.capability !== c.id), { projectId: plan.projectId, capability: c.id, environmentId: plan.environmentId, ...(plan.roleId !== undefined && { roleId: plan.roleId }), startUrls: input.startUrls as string[], settings }];
     });
     return { preview, capability: c.id, plan: c.plan(settings) };
   }
 
-  /** Approves and starts what was reviewed, on this tab. Returns as soon as the run is recorded. */
+  /** Approves and starts what was reviewed, on this tab; a background run leaves that tab alone. Returns as soon as the run is recorded. */
   start(ref: ProjectRunRef, tabId: number): Promise<CapabilityRunView> {
     return this.exclusive(async () => {
       const meta = (await this.d.store.read()).runs.find((r) => r.planId === ref.planId);
@@ -148,8 +201,9 @@ export class CapabilityRuns {
         const plan = (await this.d.projects.plans(meta.projectId)).find((p) => p.id === ref.planId);
         // Approved but not started: an earlier try on a wrong tab.
         if (plan?.status !== 'approved') await this.d.projects.approve(ref, false);
-        await this.d.projects.start(ref, tabId);
-        const started = (await this.d.store.patch(ref.planId, (m) => Object.assign(m, { startedAt: this.now(), tabId })))!;
+        await this.d.projects.start(ref, meta.background ? undefined : tabId);
+        const where = meta.background ? { browserSession: await this.d.browserSession() } : { tabId };
+        const started = (await this.d.store.patch(ref.planId, (m) => Object.assign(m, { startedAt: this.now(), ...where })))!;
         try {
           await this.proceed(started);
         } catch (e) {
@@ -216,6 +270,8 @@ export class CapabilityRuns {
   }
 
   private async scan(): Promise<void> {
+    // Tabs that an earlier worker left open.
+    await this.scheduler?.recoverTabs().catch(() => undefined);
     for (const meta of (await this.d.store.read()).runs) {
       if (meta.startedAt === undefined || meta.endedAt !== undefined) continue;
       if (this.live.has(meta.planId)) {
@@ -239,6 +295,10 @@ export class CapabilityRuns {
       // Only reads, and the project run is checked again for every page, so work that was cut off continues by itself.
       // Without a record the worker stopped before the first step.
       if (before && before.status !== 'running' && !(before.status === 'paused' && before.pauseReason === 'restart')) continue;
+      if (meta.browserSession !== undefined && meta.browserSession !== (await this.d.browserSession())) {
+        await this.stop(meta.planId, 'The browser was restarted. Review the run again.');
+        continue;
+      }
       const busy = this.d.otherWork?.();
       if (busy) {
         // Nobody asked for this now, so it is not refused: it looks again later.
@@ -269,23 +329,27 @@ export class CapabilityRuns {
     if (run.status === 'paused' || run.status === 'handoff') await run.resume();
     const live: Live = { run, driving: Promise.resolve() };
     this.live.set(meta.planId, live);
-    live.driving = this.drive(meta.planId, run);
+    live.driving = this.drive(meta, run);
   }
 
   private async open(meta: RunMeta): Promise<ItemRun<CapabilityItem>> {
     const c = await this.usable(meta.capability);
     const settings = this.settings(c, meta.settings);
     const ref = { planId: meta.planId, digest: meta.digest };
+    const read = (item: RecoveryItem<CapabilityItem>, ctx: RecoveryContext, tab: () => Promise<number>) => this.item(c, settings, meta, ref, item, ctx, tab);
+    const rest: Omit<ScheduledPorts<CapabilityItem>, 'read'> = {
+      account: async () => ACCOUNT,
+      write: () => Promise.reject(state('This run only reads.')),
+      reconcile: async () => ({ landed: 'unknown', reason: 'This run only reads.' }),
+      release: async () => undefined,
+    };
+    if (meta.background && !this.scheduler) throw state('Background tabs are not available.');
     const opened = await ItemRun.open<CapabilityItem>(
       {
         repo: this.watched(), holder: this.d.holder, browserSession: await this.d.browserSession(), now: this.now, ...this.d.runOptions,
-        ports: {
-          account: async () => ACCOUNT,
-          read: (item, ctx) => this.item(c, settings, meta, ref, item, ctx),
-          write: () => Promise.reject(state('This run only reads.')),
-          reconcile: async () => ({ landed: 'unknown', reason: 'This run only reads.' }),
-          release: async () => undefined,
-        },
+        ports: meta.background
+          ? scheduledPorts<CapabilityItem>({ ...rest, read: (item, ctx) => read(item, ctx, ctx.tab) }, this.scheduler!, accessOf(meta))
+          : { ...rest, read: (item, ctx) => read(item, ctx, async () => meta.tabId!) },
       },
       this.plan(meta, settings),
       // Chrome runs one worker of an extension, so a lease that is still there belongs to one that is gone.
@@ -295,24 +359,33 @@ export class CapabilityRuns {
     return opened.run;
   }
 
-  private async item(c: Capability, settings: unknown, meta: RunMeta, run: ProjectRunRef, item: RecoveryItem<CapabilityItem>, ctx: RecoveryContext): Promise<ItemResult> {
+  private async item(c: Capability, settings: unknown, meta: RunMeta, run: ProjectRunRef, item: RecoveryItem<CapabilityItem>, ctx: RecoveryContext, tab: () => Promise<number>): Promise<ItemResult> {
     try {
-      return await c.runItem(item.payload, settings, { run, evidence: { projectKey: meta.projectKey, runId: meta.evidenceRunId }, tabId: meta.tabId!, signal: ctx.signal });
+      const tabId = await tab();
+      return await c.runItem(item.payload, settings, { run, evidence: { projectKey: meta.projectKey, runId: meta.evidenceRunId }, tabId, background: meta.background === true, signal: ctx.signal });
     } catch (e) {
-      const over = e instanceof AgentError && (e.code === 'TAB_NOT_FOUND' || RUN_IS_OVER.has(String(e.details?.['scopeCode'])));
+      // A background tab that was closed costs only its own page, which is tried again in another one.
+      if (meta.background && e instanceof AgentError && e.details?.['scopeCode'] === 'TAB_NOT_IN_RUN') throw new AgentError('TAB_NOT_FOUND', 'The background tab was closed.', true);
+      const tabGone = !meta.background && e instanceof AgentError && e.code === 'TAB_NOT_FOUND';
+      const over = e instanceof AgentError && (tabGone || RUN_IS_OVER.has(String(e.details?.['scopeCode'])));
       // Not awaited: stopping waits for this item to end.
-      if (over) void this.stop(meta.planId, e.code === 'TAB_NOT_FOUND' ? 'The tab of this run was closed.' : e.message).catch(() => undefined);
+      if (over) void this.stop(meta.planId, tabGone ? 'The tab of this run was closed.' : e.message).catch(() => undefined);
       throw e;
     }
   }
 
   /** Never rejects. */
-  private async drive(planId: string, run: ItemRun<CapabilityItem>): Promise<void> {
+  private async drive(meta: RunMeta, run: ItemRun<CapabilityItem>): Promise<void> {
+    const { planId } = meta;
     let next: number | undefined;
     try {
       await this.d.store.patch(planId, (m) => (m.activeSince ??= this.now()));
       this.wakeFor(planId, this.now() + WATCHDOG_MS);
-      const report = await run.drive();
+      if (meta.background) this.refs.set(planId, { planId, digest: meta.digest });
+      const { sleep, maxInlineWaitMs } = this.d.runOptions ?? {};
+      const report = meta.background
+        ? await driveRun(run, this.scheduler!, accessOf(meta), { now: this.now, ...(sleep && { sleep: (ms: number) => sleep(ms, new AbortController().signal) }), ...(maxInlineWaitMs !== undefined && { maxInlineWaitMs }) })
+        : await run.drive();
       next = report.nextAttemptAt;
       if (report.status === 'completed') await this.finish(planId, 'finished');
     } catch {
@@ -327,6 +400,7 @@ export class CapabilityRuns {
       })
       .catch(() => undefined);
     this.live.delete(planId);
+    this.refs.delete(planId);
     this.wakeFor(planId, next);
     this.show(planId);
   }
@@ -419,7 +493,7 @@ export class CapabilityRuns {
   private async view(meta: RunMeta, all?: readonly RunMeta[]): Promise<CapabilityRunView> {
     const runs = all ?? (await this.d.store.read()).runs;
     const before = runs
-      .filter((r) => r.planId !== meta.planId && r.projectId === meta.projectId && r.environmentId === meta.environmentId && r.roleId === meta.roleId && r.capability === meta.capability && r.endedAt !== undefined && r.startedAt! < meta.startedAt!)
+      .filter((r) => r.planId !== meta.planId && r.projectId === meta.projectId && r.environmentId === meta.environmentId && r.roleId === meta.roleId && r.background === meta.background && r.capability === meta.capability && r.endedAt !== undefined && r.startedAt! < meta.startedAt!)
       .sort((a, b) => b.startedAt! - a.startedAt!);
     let previous: { meta: RunMeta; items: readonly ItemRecord[] } | undefined;
     for (const m of before) {

@@ -74,6 +74,7 @@ export function RunView({ run, onChange, onError, onAgain, onReport }: { run: Ca
       </div>
       <div className="small muted">
         Working time {duration(run.activeMs)}.{run.remainingMs !== undefined && ` About ${duration(run.remainingMs)} of work left (estimate).`}
+        {run.background && ` ${run.background.running} pages open in background tabs, ${run.background.waiting} waiting.`}
         {run.nextAttemptAt !== undefined && ` Next try in ${duration(Math.max(0, run.nextAttemptAt - Date.now()))}.`}
       </div>
       {run.message && <div className="small" role="alert">{run.message}</div>}

@@ -3,6 +3,7 @@ import { buildSnapshot, type FindingData, type FindingSnapshot } from '../qa/fin
 import { restoreObservation, type RedactedObservation } from '../qa/findings/redact';
 import { identityText } from '../qa/findings/fingerprint';
 import type { ItemRecord, RunRecord } from '../recovery';
+import { READ_LIMITS } from '../scheduling/types';
 import type { RunMeta } from './store';
 import { CAPABILITY_LABELS, type CapabilityRunView, type FindingView, type ItemView, type RunChanges, type RunViewStatus } from './types';
 
@@ -72,10 +73,12 @@ function statusOf(meta: RunMeta, run: RunRecord | undefined, nextAttemptAt: numb
 export async function runView(meta: RunMeta, stored: StoredRun | undefined, itemMs: number, now: number, previous?: { meta: RunMeta; items: readonly ItemRecord[] }): Promise<CapabilityRunView> {
   const items = stored?.items ?? [];
   const open = items.filter((i) => i.state === 'pending');
-  const runningNow = open.some((i) => i.attempts.at(-1)?.outcome === 'running');
+  const running = open.filter((i) => i.attempts.at(-1)?.outcome === 'running').length;
+  const runningNow = running > 0;
   const starts = Math.max(stored?.run.notBefore ?? 0, Math.min(...open.map((i) => i.notBefore ?? 0)));
   const nextAttemptAt = open.length && !runningNow && stored?.run.status === 'running' && starts > now ? starts : undefined;
   const status = statusOf(meta, stored?.run, nextAttemptAt);
+  const left = items.length ? open.length : meta.startUrls.length;
 
   const times = items.flatMap((i) => i.attempts.filter((a) => a.outcome === 'done').map((a) => a.endedAt! - a.startedAt));
   const each = times.length ? times.reduce((a, b) => a + b, 0) / times.length : itemMs;
@@ -92,7 +95,8 @@ export async function runView(meta: RunMeta, stored: StoredRun | undefined, item
     items: items.length ? items.map(itemView) : meta.startUrls.map((url, i) => ({ id: `page-${i + 1}`, url, state: 'waiting' })),
     // Just after the last page the time is not saved yet; it ended with that page.
     activeMs: meta.activeMs + (meta.activeSince !== undefined ? Math.max(0, (ended ? (stored?.run.updatedAt ?? now) : now) - meta.activeSince) : 0),
-    ...(!ended && { remainingMs: Math.round((items.length ? open.length : meta.startUrls.length) * each) }),
+    ...(!ended && { remainingMs: Math.round((left / (meta.background ? Math.max(1, Math.min(left, READ_LIMITS.perOrigin)) : 1)) * each) }),
+    ...(meta.background && !ended && { background: { running, waiting: left - running } }),
     ...(nextAttemptAt !== undefined && { nextAttemptAt }),
     defects: snapshot.defects.map(findingView), hypotheses: snapshot.hypotheses.map(findingView), untested: snapshot.untested.map(findingView),
     leftOut, ...(changes && { changes }), ...(meta.report && { report: meta.report }),

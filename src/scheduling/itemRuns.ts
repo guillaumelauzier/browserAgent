@@ -50,6 +50,9 @@ export function scheduledPorts<P>(ports: ScheduledPorts<P>, scheduler: ReadSched
   };
 }
 
+/** The longest one sleep, so that a pause or a stop is not held up by a retry that is due later. */
+const SLEEP_MS = 250;
+
 export interface DriveOptions {
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
@@ -106,7 +109,7 @@ export async function driveRun<P>(run: ItemRun<P>, scheduler: ReadScheduler, acc
       }
       const wait = at - now();
       if (wait > (opts.maxInlineWaitMs ?? 20_000)) break;
-      await sleep(Math.max(0, wait));
+      await sleep(Math.min(SLEEP_MS, Math.max(0, wait)));
     }
   } finally {
     await Promise.allSettled([...active.values()].map((a) => a.done));
