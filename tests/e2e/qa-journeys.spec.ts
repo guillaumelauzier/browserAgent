@@ -7,8 +7,9 @@ import type { JourneyDefinition, JourneyReport } from '../../src/qa/journeys/typ
 import { billingDenied, communityPost, communityPreview, dashboardReset, editorDraft, editorSave, editorUndo, gallerySearch, playerCaptions } from '../fixtures/qaJourneys';
 
 /**
- * QA journeys through the real extension (#349). No panel or background route exists yet (#370), so the journey module
- * is evaluated in an extension page and drives the real background controller: policy, approvals, content script,
+ * QA journeys through the real extension (#349). Running one from the panel is in
+ * qa-journey-panel.spec.ts. Here the journey module is evaluated in an extension page, for many journeys and answers of
+ * the scope, and drives the real background controller: policy, approvals, content script,
  * audit and the IndexedDB store are the extension's own. The scope is a fake that allows the loopback fixtures.
  */
 let bundle = '';

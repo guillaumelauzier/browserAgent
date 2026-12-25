@@ -1,10 +1,24 @@
 # QA user journeys
 
-**Status: Implemented (engine only).** Tested on synthetic pages in headless Chromium. There is no button for it yet (#370 adds one), the project scope that authorizes a site is #344, and nothing here has been certified on a live site.
+**Status: Implemented.** Tested on synthetic pages in headless Chromium. Nothing here has been certified on a live site.
 
 A journey is a user goal written as data: where to start, what to do, what must show, and what "done" means. It answers a different question from "did the click work?". **A journey passes only when its goal was read from the page. If the journey may change data, the goal must also be read again after a fresh load or on a second page.**
 
-Code: [src/qa/journeys](../src/qa/journeys/JourneyRunner.ts). Examples for five kinds of site: [tests/fixtures/qaJourneys.ts](../tests/fixtures/qaJourneys.ts).
+## Running one
+
+On the **QA** page, under **User journeys**:
+
+1. Choose the [project](PROJECTS.md) and open **Add a journey**. Paste the definition and save it. A saved version never changes, because findings refer to it: raise `version` for every change.
+2. Choose the environment and enter the address of the site, with the path if the site lives below one. **Review this journey** shows what the run may do. The project has to allow the pages and actions the journey needs.
+3. Confirm that data may change, if the journey does that, and choose **Run the journey**. It runs in a new tab, which is closed at the end. Sensitive actions still ask for approval.
+
+If the project has a test role with the name of `role`, the run is also held to the account that role remembers.
+
+The result becomes a [QA report](QA-REPORTS.md). A failure is one finding, which names the journey, its version and the step. What only a person can judge is listed as a hypothesis, and an unmet precondition as not tested. The report names the build only when the [retest setup](QA-RETESTS.md#own-reports) says where the site shows it and it was the same at the start and at the end.
+
+**Cancel** stops after the step in progress and still clears the test data. If Chrome stops the extension in the middle, the run is closed and nothing is repeated. The page then says whether test data was left behind; clear it on the site or run the journey again.
+
+Code: [src/qa/journeys](../src/qa/journeys/JourneyService.ts). Examples for five kinds of site: [tests/fixtures/qaJourneys.ts](../tests/fixtures/qaJourneys.ts).
 
 ## A definition
 

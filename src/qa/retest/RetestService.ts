@@ -241,7 +241,7 @@ export class RetestService {
     const ran = run.snapshot.observations.filter((o) => o.attempts > 0);
     const projectKey = projectOf(run);
     const p = projectKey && (await this.d.store.project(projectKey));
-    if (!p || p.testVersion !== RUNTIME_TEST_VERSION || !ran.length || !ran.every((o) => isKnownBuild(o.build)) || (await this.d.store.conditions(run.facts.id))) return;
+    if (!p || (p.testVersion !== RUNTIME_TEST_VERSION && ran.some((o) => !o.journey)) || !ran.length || !ran.every((o) => isKnownBuild(o.build)) || (await this.d.store.conditions(run.facts.id))) return;
     const { environment, origin, audienceId, audienceVersion, testVersion } = p;
     await this.d.store.saveConditions(run.facts.id, { environment, origin, audienceId, audienceVersion, testVersion, locale: '', buildConfirmed: true });
   }

@@ -107,6 +107,8 @@ import { GitHubTokenStore } from '../../src/integrations/github/GitHubTokenStore
 import { IssuePublisher } from '../../src/qa/issues/IssuePublisher';
 import { IssueStore, openQaIssuesDatabase } from '../../src/qa/issues/IssueStore';
 import { LocalProjectRepositories } from '../../src/qa/issues/projectRepository';
+import { JourneyService } from '../../src/qa/journeys/JourneyService';
+import { IndexedDbJourneyLibrary, IndexedDbJourneyStore, openJourneyDatabase } from '../../src/qa/journeys/store';
 import { RetestService } from '../../src/qa/retest/RetestService';
 import { RetestStore, openQaRetestsDatabase } from '../../src/qa/retest/RetestStore';
 import { isBuildName } from '../../src/qa/retest/pins';
@@ -123,6 +125,8 @@ import { CapabilityStore } from '../../src/capabilities/store';
 import { quickSmoke, type SmokeDeps } from '../../src/capabilities/quickSmoke';
 import { uxAudit } from '../../src/capabilities/uxAudit';
 import { chromeA11yPort } from '../../src/qa/a11y/chromePort';
+import type { FindingSnapshot } from '../../src/qa/findings/group';
+import type { RawRunFacts } from '../../src/qa/report/contract';
 import { createRun } from '../../src/qa/report/run';
 import { extensionVisualPort } from '../../src/qa/visual/extensionPort';
 import { IndexedDbRecoveryRepository, openRecoveryDatabase } from '../../src/recovery';
@@ -240,8 +244,17 @@ const pageChecks: SmokeDeps = {
     return seen ? { locale: seen.locale, ...(isBuildName(seen.build) && { build: seen.build }) } : undefined;
   },
 };
+const capabilityStore = new CapabilityStore(chromeLocalArea());
+const saveOwnReport = async (facts: RawRunFacts, snapshot: FindingSnapshot, leftOut: number): Promise<void> => {
+  // The redaction also masks the owner's own private addresses.
+  await researchSessions.list();
+  const made = createRun(facts, snapshot, leftOut);
+  if (!made.ok) throw new Error(made.reason);
+  await qaReportStore.saveRun(made.value);
+  await qaRetests.recordOwn(made.value).catch((e: unknown) => log.warn('the conditions of a QA run were not recorded', { error: String(e) }));
+};
 const capabilityRuns = new CapabilityRuns({
-  otherWork: () => agentOrWorkflow() ?? qaRetests.activeLabel(),
+  otherWork: () => agentOrWorkflow() ?? qaRetests.activeLabel() ?? qaJourneys.activeLabel(),
   projects,
   capabilities: [
     quickSmoke(pageChecks),
@@ -256,15 +269,8 @@ const capabilityRuns = new CapabilityRuns({
       a11y: chromeA11yPort(),
     }),
   ],
-  saveReport: async (facts, snapshot, leftOut) => {
-    // The redaction also masks the owner's own private addresses.
-    await researchSessions.list();
-    const made = createRun(facts, snapshot, leftOut);
-    if (!made.ok) throw new Error(made.reason);
-    await qaReportStore.saveRun(made.value);
-    await qaRetests.recordOwn(made.value).catch((e: unknown) => log.warn('the conditions of a QA run were not recorded', { error: String(e) }));
-  },
-  store: new CapabilityStore(chromeLocalArea()),
+  saveReport: saveOwnReport,
+  store: capabilityStore,
   repo: new IndexedDbRecoveryRepository(() => (itemRunsDb ??= openRecoveryDatabase().catch((e: unknown) => {
     itemRunsDb = undefined;
     throw e;
@@ -308,6 +314,12 @@ const qaReportStore = new QaReportStore({
     throw e;
   })),
 });
+const openEmptyTab = async (active: boolean): Promise<number> => {
+  const { id } = await tabs.open('about:blank', active, { makeWorking: false });
+  // Chrome can lose a tab that is sent to a page while it is still being made.
+  await navigation.waitForLoad(id, 5_000).catch(() => undefined);
+  return id;
+};
 // Retests of QA findings (#357). Pages open only in tabs of their own, inside the owner's project scope (#344).
 let qaRetestsDbPromise: Promise<IDBDatabase> | null = null;
 const qaRetests = new RetestService({
@@ -318,12 +330,7 @@ const qaRetests = new RetestService({
   }))),
   runner: new RuntimeReplay({
     execute: (action) => controller.executeAction(action, { initiator: 'workflow' }),
-    openTab: async (active) => {
-      const { id } = await tabs.open('about:blank', active, { makeWorking: false });
-      // Chrome can lose a tab that is sent to a page while it is still being made.
-      await navigation.waitForLoad(id, 5_000).catch(() => undefined);
-      return id;
-    },
+    openTab: openEmptyTab,
     closeTab: (tabId) => tabs.close(tabId),
     tabUrl: async (tabId) => (await tabs.get(tabId)).url,
     pageStatus: chromePageStatus,
@@ -332,13 +339,40 @@ const qaRetests = new RetestService({
     check: (input) => runRuntimeCheck(input),
     profiles: async () => (await projects.list()).projects,
     hasAccess: (origin) => chrome.permissions.contains({ origins: [`${new URL(origin).protocol}//${new URL(origin).hostname}/*`] }),
-    otherWork: () => agentOrWorkflow() ?? capabilityRuns.activeLabel(),
+    otherWork: () => agentOrWorkflow() ?? capabilityRuns.activeLabel() ?? qaJourneys.activeLabel(),
     cancelApprovals: () => approvals.cancelAll(),
   }),
   loadPrivateAddresses: () => researchSessions.list(),
 });
 // A retest that a stopped worker left open is closed as not verified, never started again.
 void qaRetests.recover().catch((e: unknown) => log.warn('QA retest recovery failed', { error: String(e) }));
+// User journeys the owner saved (#349), run inside an approved project run (#344).
+let journeyDbPromise: Promise<IDBDatabase> | null = null;
+const getJourneyDb = () => (journeyDbPromise ??= openJourneyDatabase().catch((e: unknown) => {
+  journeyDbPromise = null;
+  throw e;
+}));
+const qaJourneys = new JourneyService({
+  projects,
+  projectKey: (projectId) => capabilityStore.projectKey(projectId),
+  library: new IndexedDbJourneyLibrary(getJourneyDb),
+  store: new IndexedDbJourneyStore(getJourneyDb),
+  area: chromeLocalArea(),
+  execute: (action, options) => controller.executeAction(action, { ...options, initiator: 'workflow' }),
+  getTab: (tabId) => tabs.get(tabId).catch(() => undefined),
+  openTab: () => openEmptyTab(true),
+  closeTab: (tabId) => tabs.close(tabId),
+  readPage: async ({ projectKey, tabId, url }) => {
+    const marker = await qaRetests.markerFor(projectKey, url);
+    const seen = await pageFacts(tabId, new URL(url).origin, marker ?? '');
+    return seen ? { viewport: seen.viewport, locale: seen.locale, ...(isBuildName(seen.build) && { build: seen.build }) } : undefined;
+  },
+  saveReport: saveOwnReport,
+  otherWork: () => agentOrWorkflow() ?? capabilityRuns.activeLabel() ?? qaRetests.activeLabel(),
+  cancelApprovals: () => approvals.cancelAll(),
+  keepAlive: () => startKeepAlive(),
+});
+void qaJourneys.recover().catch((e: unknown) => log.warn('QA journey recovery failed', { error: String(e) }));
 // GitHub issues for QA findings (#356). E2E builds use the mock in tests/e2e/mockGitHub.mjs; no test reaches GitHub.
 const githubBase = import.meta.env.MODE === 'e2e' ? `${E2E_ORIGIN}/mock-github` : GITHUB_API;
 const githubTokens = new GitHubTokenStore(chromeLocalArea(), githubBase);
@@ -436,7 +470,7 @@ const orchestrator = new ExecutionOrchestrator({
   onLook: (taskId, look) => looks.record(taskId, look),
   locateText: (tabId, text, signal) => ocrLocator.locate(tabId, text, signal),
   // The agent waits while a workflow run (its own steps excepted), a QA retest or a check of the run panel holds the browser.
-  browserBusy: () => workflowRunner.activeLabel() ?? qaRetests.activeLabel() ?? capabilityRuns.activeLabel(),
+  browserBusy: () => workflowRunner.activeLabel() ?? qaRetests.activeLabel() ?? capabilityRuns.activeLabel() ?? qaJourneys.activeLabel(),
   memory: new TaskMemory({ store: memoryStore, getSettings: () => settings.get() }),
   // M10 gate 4: used only by tasks started with agent.delegation.enabled; its own database, opened on first use.
   delegation: new DelegationService({
@@ -467,7 +501,7 @@ const workflowRunner = new WorkflowRunner({
   getSettings: () => settings.get(),
   getTab: (tabId) => tabs.get(tabId).catch(() => undefined),
   emit: (run) => hub.emit({ type: 'workflowRun', run }),
-  otherWork: () => qaRetests.activeLabel() ?? capabilityRuns.activeLabel(),
+  otherWork: () => qaRetests.activeLabel() ?? capabilityRuns.activeLabel() ?? qaJourneys.activeLabel(),
 });
 
 // Tasks that were running when the worker was last terminated become paused (never auto-restarted);
@@ -1043,7 +1077,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (!isExtensionPageSender(sender, chrome.runtime.id, chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: `${E2E_ORIGIN}/mock-google/oauth2/tokeninfo` }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, profiles: verificationProfiles, recoveryAccount: async () => { await google.getToken([SCOPES.driveFile], false); return google.currentAccountId([SCOPES.driveFile]); }, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, connections: crmConnections, sheets: crmSheets, readProfile: url => readSelectedProfile(tabs, url, async u => checkDomain(u, (await settings.get()).domainPolicy).allowed) }, memory: { store: memoryStore }, qa: { store: qaReportStore, loadPrivateAddresses: () => researchSessions.list() }, qaIssues: { publisher: qaIssuePublisher, targets: qaRepositories, tokens: githubTokens }, qaRetests, projects, capabilities: capabilityRuns, diagnostics, verification: humanVerification, build: BUILD_INFO, candidate: { service: candidate } }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: `${E2E_ORIGIN}/mock-google/oauth2/tokeninfo` }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, profiles: verificationProfiles, recoveryAccount: async () => { await google.getToken([SCOPES.driveFile], false); return google.currentAccountId([SCOPES.driveFile]); }, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, connections: crmConnections, sheets: crmSheets, readProfile: url => readSelectedProfile(tabs, url, async u => checkDomain(u, (await settings.get()).domainPolicy).allowed) }, memory: { store: memoryStore }, qa: { store: qaReportStore, loadPrivateAddresses: () => researchSessions.list() }, qaIssues: { publisher: qaIssuePublisher, targets: qaRepositories, tokens: githubTokens }, qaRetests, qaJourneys, projects, capabilities: capabilityRuns, diagnostics, verification: humanVerification, build: BUILD_INFO, candidate: { service: candidate } }).then(sendResponse);
   return true;
 });
 

@@ -4,7 +4,7 @@
  * uses the runtime check of #352. It presses nothing and sends nothing.
  */
 import type { RawObservation } from '../qa/findings/contract';
-import { redactObservation, type RedactedObservation } from '../qa/findings/redact';
+import { LOCALE_RE, redactObservation, type RedactedObservation } from '../qa/findings/redact';
 import { routeTemplate } from '../qa/findings/text';
 import { sampleObservations, type RunContext } from '../qa/runtime/observations';
 import type { RuntimeSample } from '../qa/runtime/contract';
@@ -40,7 +40,6 @@ const SECONDS = { min: 1, max: 15 };
 const LOAD_MS = 2_000;
 /** Names no build: such a finding cannot be compared with a later one. */
 const BUILD_NOT_STATED = 'not stated';
-export const LOCALE_RE = /^[a-z]{2,3}(?:-[A-Za-z]{4})?(?:-[A-Z]{2})?$/;
 export const REPORT_DRAFT = 'A report on the QA page. The last 20 reports are kept, so an older one can be removed';
 export const NOT_COVERED = [
   { area: 'device', name: 'Phone and tablet sizes', reason: 'The extension does not resize your window.' },

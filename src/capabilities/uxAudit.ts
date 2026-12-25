@@ -12,7 +12,8 @@ import type { VisualBrowserPort } from '../qa/visual/types';
 import type { ProjectRunRef } from '../projects/types';
 import { AgentError } from '../shared/types/results';
 import { checkObservations } from './checkResults';
-import { keep, LOCALE_RE, NOT_COVERED, openAndWatch, REPORT_DRAFT, parseSmokeSettings, type SmokeDeps, type SmokeSettings } from './quickSmoke';
+import { LOCALE_RE } from '../qa/findings/redact';
+import { keep, NOT_COVERED, openAndWatch, REPORT_DRAFT, parseSmokeSettings, type SmokeDeps, type SmokeSettings } from './quickSmoke';
 import type { Capability } from './types';
 
 export interface AuditDeps extends SmokeDeps {

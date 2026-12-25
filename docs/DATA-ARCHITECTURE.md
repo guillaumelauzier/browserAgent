@@ -19,7 +19,7 @@ Database opens close on versionchange; blocked opens reject. Await transaction c
 
 Settings and provider configuration use Chrome local storage; Google tokens are session-scoped according to existing security documentation. Pending approvals are volatile. Task inFlight and research sending records are durable recovery boundaries. Do not persist credentials in task logs or research artifacts.
 
-QA journey runs (#349) use a separate database, `browser-intelligence-agent-qa-journeys` v1 (`runs` store, keyed by run id): the definition with its test data, the step about to act, and the report ([store](../src/qa/journeys/store.ts)).
+QA journey runs (#349) use a separate database, `browser-intelligence-agent-qa-journeys` v2 ([store](../src/qa/journeys/store.ts)). `runs`, keyed by run id: the definition with its test data, the step about to act, and the report; the last 20 are kept. `definitions`, keyed by project, journey id and version: what the owner saved, removed with the project.
 
 ## Migration requirements
 

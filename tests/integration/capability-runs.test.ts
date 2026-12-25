@@ -455,9 +455,10 @@ it('connects every kind of work on the browser to the others', () => {
   const background = readFileSync('extension/background/index.ts', 'utf8');
   const labels = [...background.matchAll(/^\s*(?:otherWork|browserBusy): \(\) => (.*),$/gm)].map((m) => m[1]);
   expect(labels).toEqual([
-    'agentOrWorkflow() ?? qaRetests.activeLabel()',
-    'agentOrWorkflow() ?? capabilityRuns.activeLabel()',
-    'workflowRunner.activeLabel() ?? qaRetests.activeLabel() ?? capabilityRuns.activeLabel()',
-    'qaRetests.activeLabel() ?? capabilityRuns.activeLabel()',
+    'agentOrWorkflow() ?? qaRetests.activeLabel() ?? qaJourneys.activeLabel()',
+    'agentOrWorkflow() ?? capabilityRuns.activeLabel() ?? qaJourneys.activeLabel()',
+    'agentOrWorkflow() ?? capabilityRuns.activeLabel() ?? qaRetests.activeLabel()',
+    'workflowRunner.activeLabel() ?? qaRetests.activeLabel() ?? capabilityRuns.activeLabel() ?? qaJourneys.activeLabel()',
+    'qaRetests.activeLabel() ?? capabilityRuns.activeLabel() ?? qaJourneys.activeLabel()',
   ]);
 });

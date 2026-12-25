@@ -2,6 +2,7 @@
  * The conditions of a test result (#357). Two results can be compared only
  * when all of them except the build are known and equal.
  */
+import type { JourneyRef } from '../findings/contract';
 import type { ObservationData } from '../findings/redact';
 import { redactText } from '../findings/text';
 
@@ -64,6 +65,9 @@ export interface RunConditions {
 
 export const audiencePin = (c: Pick<RunConditions, 'audienceId' | 'audienceVersion'>, label: string): string => (c.audienceId && c.audienceVersion ? JSON.stringify([c.audienceId, c.audienceVersion, label]) : '');
 
+/** A journey is its own test: its version and content take the place of what the owner entered for the other checks. */
+export const journeyTestVersion = (j: Pick<JourneyRef, 'id' | 'version' | 'digest'>): string => `journey ${j.id} v${j.version} ${j.digest.slice(0, 12)}`;
+
 /** The conditions of one observation of a saved run. */
 export function pinsOf(o: ObservationData, c: RunConditions | undefined): Pins {
   return {
@@ -74,6 +78,6 @@ export function pinsOf(o: ObservationData, c: RunConditions | undefined): Pins {
     viewport: `${o.viewport.width}x${o.viewport.height}`,
     audience: c ? audiencePin(c, o.audience.label) : '',
     userState: o.userState,
-    testVersion: c?.testVersion ?? '',
+    testVersion: o.journey ? journeyTestVersion(o.journey) : (c?.testVersion ?? ''),
   };
 }

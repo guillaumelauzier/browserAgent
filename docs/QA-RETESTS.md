@@ -73,10 +73,11 @@ The runner repeats the check that made the finding, chosen from what the finding
 | Runtime check: an image, a video, the fonts or the other files of a page do not load | Yes |
 | Runtime check of a part that was named by a selector (canvas, component, captions, layout, one image or video) | No, the report does not keep the selector |
 | Script errors, lost WebGL context | No, what happened before the check started is not seen, so a pass would prove nothing |
-| Journeys, content review and all others | No, the report does not keep their definition |
+| [User journeys](QA-JOURNEYS.md) | Not yet. The finding names the saved definition. Two reports of the same version can be compared |
+| Content review and all others | No, the report does not keep their definition |
 | Any of them on a page kept as a pattern (`/product/:id`), or with a user state other than "sign-in state not checked" | No, the page or the user is not known |
 
-A finding is only reached if it is in a saved run. The quick smoke check and the full UX audit of the [run panel](RUN-PANEL.md) save one; journeys do not. Other findings come from an imported report.
+A finding is only reached if it is in a saved run. The quick smoke check and the full UX audit of the [run panel](RUN-PANEL.md) save one, and so does each [user journey](QA-JOURNEYS.md#running-one). Other findings come from an imported report.
 
 A finding that cannot be replayed is never opened and never counts as passed. If one of the conditions in which it failed cannot be replayed, it cannot count as fixed.
 
@@ -140,7 +141,7 @@ A result is not offered when something newer is known about the finding.
 
 ## Open
 
-- Journeys (#349): a finding has to name its stored definition, with its teardown, before one can be run again.
+- Running the saved journey of a finding again (#349).
 - Selectors of named parts in the reports of the run panel.
 - The browser's cache is used as it is. A file that is cached under the same name can hide a change. Query strings are not kept in findings, so the page is opened without one.
 - Setting the window size and locale of a finding.
