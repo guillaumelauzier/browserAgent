@@ -32,7 +32,8 @@ async function run(send: Send, projectId: string, tabId: number, settings: unkno
   let last: CapabilityRunView | undefined;
   await expect.poll(async () => {
     last = (await must<CapabilityOverview>(send, { type: 'capabilityOverview' })).runs.find((r) => r.planId === preview.plan.id);
-    return last?.status;
+    // The report is saved right after the run has ended.
+    return last?.status === 'finished' && !last.report ? 'saving the report' : last?.status;
   }, { timeout: 120_000, intervals: [500] }).toBe('finished');
   return last!;
 }
