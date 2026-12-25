@@ -7,7 +7,7 @@
  * Every failure is mapped to a stable kind with a fixed, actionable message:
  * Google's raw error text is never shown.
  */
-import type { AuthMethod, GoogleAuthStatus, RevokeOutcome } from '../../../integrations/google-sheets/GoogleAuth';
+import type { AuthMethod, GoogleAuthStatus, RevokeOutcome, SignInFailure } from '../../../integrations/google-sheets/GoogleAuth';
 import type { GoogleVerification } from '../../../integrations/google-sheets/googleVerify';
 import type { SheetsDiagnosticKind } from '../../../integrations/google-sheets/oauthVerification';
 
@@ -64,7 +64,7 @@ export function stepState(step: WizardStep, current: WizardStep, f: WizardFacts)
   return canOpen(step, f) ? 'open' : 'locked';
 }
 
-export type WizardErrorKind = SheetsDiagnosticKind | 'permission_refused' | 'invalid_client_id' | 'not_configured' | 'invalid_link';
+export type WizardErrorKind = SignInFailure | 'client_in_use' | SheetsDiagnosticKind | 'permission_refused' | 'invalid_client_id' | 'not_configured' | 'invalid_link';
 
 export interface WizardError {
   kind: WizardErrorKind;
@@ -74,6 +74,19 @@ export interface WizardError {
 }
 
 const ERRORS: Record<WizardErrorKind, Omit<WizardError, 'kind'>> = {
+  client_in_use: { title: 'Google client in use', fix: 'Finish the current sign-in and disconnect before changing clients.' },
+  oauth_chrome_profile: { title: 'Chrome profile unavailable', fix: 'Check that this Chrome profile is signed in to the authorized Google account and browser sign-in is enabled.' },
+  oauth_chrome_client: { title: 'Check the Chrome OAuth client', fix: 'Match the Chrome extension client to this installation’s extension ID. Web sign-in requires a separate Web application client ID.' },
+  oauth_chrome_unknown: { title: 'Chrome returned no authorization', fix: 'Check the signed-in Chrome profile and the extension ID registered in Google Cloud. Review Google setup to use a separate Web application client.' },
+  oauth_cancelled: { title: 'Sign-in cancelled', fix: 'Keep the Google window open until Chrome returns you to the extension. Click Connect Google to try again.' },
+  oauth_denied: { title: 'Access denied', fix: 'Choose an eligible Google account and review the requested permissions. If the app is in testing, check the test-user list in Google Cloud.' },
+  oauth_policy: { title: 'Account or app restricted', fix: 'Check the OAuth audience and Workspace administrator restrictions. Retrying cannot override a policy restriction.' },
+  oauth_client: { title: 'OAuth client rejected', fix: 'Return to Configure sign-in and check the client type, ID and project. Confirm the client is active.' },
+  oauth_redirect: { title: 'Redirect URI mismatch', fix: 'Register this installation’s exact redirect URI, including the trailing slash, on the Web application client in Google Cloud.' },
+  oauth_callback: { title: 'Invalid sign-in response', fix: 'Close other sign-in windows and start one new connection. The response could not be verified.' },
+  oauth_consent: { title: 'Google needs another sign-in', fix: 'Choose the intended account and review consent again. For Chrome sign-in, check the signed-in Chrome profile.' },
+  oauth_window: { title: 'Google window failed to load', fix: 'Check connectivity and the OAuth configuration. Retry once Google’s sign-in page is reachable.' },
+  oauth_unknown: { title: 'Sign-in incomplete', fix: 'Check any error code shown in the Google window and compare the configuration below. Do not share the callback URL.' },
   not_signed_in: { title: 'Not signed in', fix: 'Connect your Google account (step 4), then retry.' },
   auth_revoked: { title: 'Sign-in rejected', fix: 'Google did not complete or rejected the sign-in. Click Connect again. If it keeps failing, check the OAuth client ID, the redirect URI registered in Google Cloud and that your account is allowed on the OAuth consent screen (test users).' },
   scope_insufficient: { title: 'Missing scope', fix: 'Spreadsheet access was not granted. Disconnect, connect again and allow access to your Google Sheets on the consent screen.' },
@@ -96,7 +109,7 @@ export const WIZARD_ERROR_KINDS = Object.keys(ERRORS) as WizardErrorKind[];
 
 export const wizardErrorOf = (kind: WizardErrorKind): WizardError => ({ kind, ...ERRORS[kind] });
 
-const isKind = (k: unknown): k is WizardErrorKind => typeof k === 'string' && k in ERRORS;
+const isKind = (k: unknown): k is WizardErrorKind => typeof k === 'string' && Object.hasOwn(ERRORS, k);
 
 /**
  * Maps any failure of a wizard step to a stable kind. Only the error's code

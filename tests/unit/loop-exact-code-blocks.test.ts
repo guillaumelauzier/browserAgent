@@ -276,3 +276,57 @@ describe('ChatGPT role-less conversation with native turn actions (#422)', () =>
     expect(ins.readDiagnostic?.semanticState).toBe('not_applicable');
   });
 });
+
+describe('accessible speaker transcript without legacy selectors (#435)', () => {
+  const copy = '<button aria-label="Copy"></button>';
+  const ask = '<section><div>Question</div><div>' + copy + '<button aria-label="Edit message"></button></div></section>';
+  const speaker = '<h5 class="sr-only">ChatGPT said:</h5>';
+  const code = '<div data-testid="code-block"><button>Copy code</button><code>  synthetic task  </code></div>';
+  const answer = (text: string) => '<section>' + speaker + '<div>' + text + '</div><div>' + copy + '</div></section>';
+  const history = ask + answer('Old one') + ask + answer('Old two') + ask;
+  const inspect = (html: string, tail = '') => {
+    document.body.innerHTML = '<main><div>' + html + '</div>' + tail + '<form><textarea name="prompt-textarea"></textarea></form></main>';
+    return new ChatPage(document).inspect('chatgpt');
+  };
+  it('reads a leading accessibility speaker label and preserves a non-pre code container', () => {
+    const ins = inspect(history + answer('<h3>Gemini 01</h3>' + code));
+    expect(ins).toMatchObject({ userCount: 3, assistantCount: 3 });
+    expect(ins.codeBlocks).toEqual([{ before: 'Gemini 01', text: '  synthetic task  ' }]);
+    expect(ins.lastAssistantText).not.toMatch(/ChatGPT said|Old two/);
+    expect(inspect(history).lastAssistantText).toBe('');
+  });
+  it('handles nested layout shells around the answer and toolbar', () => {
+    const wrapped = answer(code).replace(speaker, speaker + '<div><div>').replace('</section>', '</div></div></section>');
+    expect(inspect(history + wrapped).codeBlocks?.[0]?.text).toBe('  synthetic task  ');
+    expect(inspect(history + wrapped.replace('<section>', '<section aria-busy="true">')).lastAssistantText).toBe('');
+  });
+  it('supports labeled regions and independent response actions with generic Copy', () => {
+    const region = answer('Latest').replace('<section>' + speaker, '<section aria-label="ChatGPT response">');
+    expect(inspect(ask + region).lastAssistantText).toBe('Latest');
+    const bar = answer('Latest').replace(speaker, '').replace(copy, copy + '<button aria-label="Share response"></button>');
+    expect(inspect(ask + bar).lastAssistantText).toBe('Latest');
+    expect(inspect(ask + bar.replace('Share response', 'Share')).assistantCount).toBe(0);
+  });
+  it.each([
+    answer(code).replace(speaker, '<h5>ChatGPT said:</h5>'),
+    answer(code).replace(speaker, '').replace(code, speaker + code),
+    answer(code).replace(speaker, speaker + speaker),
+    answer(code).replace(copy, copy + '<button aria-label="Edit message"></button>'),
+    answer(code).replace(copy, copy + '<button aria-label="Good response"></button>'),
+    answer(code).replace(copy, ''),
+    answer(code).replace('<section>', '<section hidden>'),
+    answer(code).replace('<section>', '<section style="display:none">'),
+    answer(code).replace(code, '<div aria-busy="true">' + code + '</div>'),
+    answer(code) + '<div>New, unknown tail</div>',
+    '<aside>' + answer(code) + '</aside>',
+  ])('refuses ambiguous authorship or an incomplete answer (%#)', fragment => {
+    const ins = inspect(history + fragment);
+    expect(ins.lastAssistantText).toBe('');
+    expect(ins.codeBlocks).toBeUndefined();
+    expect(JSON.stringify(ins.readDiagnostic)).not.toContain('synthetic task');
+  });
+  it('preserves the generation and unknown trailing panel guards', () => {
+    expect(inspect(history + answer(code), '<div>New question</div>').lastAssistantText).toBe('');
+    expect(inspect(history + answer(code), '<form><button data-testid="stop-button">Stop</button></form>').generating).toBe(true);
+  });
+});

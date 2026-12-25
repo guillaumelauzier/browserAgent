@@ -1,12 +1,20 @@
 import { MAX_INSPECTED_REPLY_CHARS } from '../orchestration/adapters/notices';
 import { dispatchOrder, extractExactPrompts, splitFences, type ExactRosterEntry } from './exactExtract';
 import { fullWaveProblem } from './poolLaunch';
-import type { LoopProjectDetail } from './types';
+import type { LoopProjectDetail, LoopProject, LoopRound } from './types';
 
 export interface ReplyImport {
   expectedUpdatedAt: number;
   registryRevision: number;
   reply: string;
+}
+
+// Older workers can consume pendingReply into a local adopt turn before Drive
+// listing succeeds. Request 1 then exists even though no assignment was sent.
+export function awaitingImportedDispatch(p: LoopProject, round?: LoopRound): boolean {
+  return p.exactPoolLaunch?.pendingReply !== undefined ||
+    (!!round && p.currentRoundId === round.id && round.exact?.source === 'import' &&
+      round.state === 'requesting' && round.exact.recordedAt === undefined);
 }
 
 /** A first-wave recovery must never replace a possibly submitted turn. */

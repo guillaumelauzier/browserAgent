@@ -166,6 +166,41 @@ describe('coordinator import feedback', () => {
     el.dispatchEvent(new Event('input', { bubbles: true }));
   });
 
+  it.each([false, true])('offers Drive recovery without starting or importing again (adopted=%s)', async adopted => {
+    const h = await showHeldImport();
+    const v = await h.engine.view(h.id);
+    await h.engine.importReply(h.id, { expectedUpdatedAt: v.project.updatedAt, registryRevision: v.importPoolRevision!, reply: waveReply(1) });
+    if (adopted) await h.until(p => p.phase === 'requesting_next');
+    h.drive.failures.set('*', 'auth');
+    await h.until(x => x.status === 'awaiting_user');
+    const status = { configured: true, metadata: false, content: false, method: 'webAuthFlow', redirectUrl: 'https://fixture.chromiumapp.org/' };
+    request.mockImplementation(async req => {
+      if (req.type === 'loopGet') return h.engine.view(h.id);
+      if (req.type === 'loopDriveStatus') return status;
+      if (req.type === 'loopDriveConnect') {
+        if (!req.freshConsent) throw new AgentError('AUTH_REQUIRED', 'Private fixture error', true, { kind: 'oauth_window' });
+        h.drive.failures.clear();
+        return { ...status, metadata: true, content: true };
+      }
+      if (req.type === 'loopVerifyDrive') return h.engine.verifyNow(h.id);
+      throw Error('Unexpected request ' + req.type);
+    });
+    await act(async () => root.render(<LoopDashboard key="pending" id={h.id} onEdit={() => undefined} onDeleted={() => undefined} />));
+    expect(button('Request Next manually')).toBeUndefined();
+    expect(host.textContent).toContain('Eight approved prompts are saved');
+    expect(host.textContent).not.toContain('Import unavailable');
+    await click('Reconnect Google Drive');
+    expect(host.textContent).toContain('Google window failed to load');
+    expect(host.textContent).not.toContain('Private fixture error');
+    expect(host.textContent).toContain(status.redirectUrl);
+    await click('Choose account and review Drive consent');
+    expect(request).toHaveBeenCalledWith({ type: 'loopDriveConnect', content: true, freshConsent: true });
+    expect(host.textContent).toContain('Resume the approved wave');
+    expect(h.typed()).toEqual([]);
+    const saved = await h.engine.view(h.id);
+    expect(adopted ? saved.turns.at(-1)?.reply : saved.project.exactPoolLaunch?.pendingReply).toBe(waveReply(1));
+  });
+
   it('distinguishes unapproved paste, validated preview, rejected approval, and accepted import', async () => {
     const h = await showHeldImport();
     expect(host.querySelector<HTMLDetailsElement>('[data-testid="loop-import-reply"]')?.open).toBe(true);
@@ -187,4 +222,27 @@ describe('coordinator import feedback', () => {
     expect(host.querySelector('[data-testid="loop-import-reply"]')).toBeNull();
     expect(h.typed()).toEqual([]);
   });
+});
+
+it('offers an explicit Web client and a way back when Chrome returns without a window', async () => {
+  const { GoogleSetupWizard } = await import('../../src/ui/components/google/GoogleSetupWizard');
+  permissions.contains.mockResolvedValue(true);
+  vi.stubGlobal('chrome', { permissions, runtime: { id: 'fixture' }, storage: { local: {
+    get: async () => ({ 'ui.googleSetupWizard': { acknowledged: true } }), set: async () => undefined,
+  } } });
+  request.mockClear();
+  request.mockImplementation(async req => {
+    if (req.type === 'googleStatus') return { method: 'chrome', configured: true, hasChromeClient: true, connected: false };
+    if (req.type === 'googleConnect') throw new AgentError('AUTH_REQUIRED', 'private fixture', true, { kind: 'oauth_chrome_unknown' });
+    throw Error('Unexpected request ' + req.type);
+  });
+  await act(async () => root.render(<GoogleSetupWizard />));
+  await click('Connect Google');
+  expect(host.textContent).toContain('Chrome returned no authorization');
+  expect(host.textContent).not.toMatch(/redirect URI|private fixture/);
+  await click('Use a Web application client instead');
+  expect(host.textContent).toContain('https://fixture.chromiumapp.org/');
+  await click('Use built-in Chrome client');
+  expect(host.querySelector('[data-testid="wizard-extension-id"]')?.textContent).toBe('fixture');
+  expect(request.mock.calls.map(([r]) => r.type)).toEqual(['googleStatus', 'googleConnect']);
 });

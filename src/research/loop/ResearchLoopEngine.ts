@@ -1,4 +1,4 @@
-import { canRetryFirstExactRead, firstReplyImportProblem, previewReply, type ReplyImport } from './replyImport';
+import { awaitingImportedDispatch, canRetryFirstExactRead, firstReplyImportProblem, previewReply, type ReplyImport } from './replyImport';
 import { poolLaunchProblem, proposalProblem, poolBriefing, launchIntentProblem, type PoolLaunchInput } from './poolLaunch';
 import { AgentError, toActionError } from '../../shared/types/results';
 import { createLogger } from '../../shared/logging/logger';
@@ -739,6 +739,7 @@ export class ResearchLoopEngine {
       if (open.length) throw new AgentError('INVALID_STATE', `Not yet: ${open.map((a) => `${SESSION_LABEL[a.agent]} (${a.researchId})`).join(', ')} still ${open.length === 1 ? 'has' : 'have'} no verified document.`);
       const round = p.currentRoundId ? await this.d.repo.getRound(p.currentRoundId) : undefined;
       if (round?.state === 'reconciling') throw new AgentError('INVALID_STATE', `Wave ${round.researchId ?? ''} waits for the master register to record its verified documents. Fix the register, then resume to check it again.`);
+      if (awaitingImportedDispatch(p, round)) throw new AgentError('INVALID_STATE', 'An approved reply is saved. Resume it before requesting another wave.');
       if (round && round.state !== 'completed') throw new AgentError('INVALID_STATE', 'The coordinator has already been asked; wait for its reply.');
       const gate = await this.deliveryGate(p);
       if (gate) throw new AgentError('INVALID_STATE', gate);
@@ -955,8 +956,10 @@ export class ResearchLoopEngine {
   verifyNow(id: string): Promise<LoopProject> {
     return this.locked(id, async () => {
       const p = await this.project(id);
-      // No round exists yet: verify destination only. Do not clear a hold or dispatch any prompts.
-      if (!p.currentRoundId && !(await this.d.repo.detail(id))?.rounds.length) {
+      // A rejected first round can also have a saved approval in preflight.
+      // Verify is read-only even then: never release the hold or dispatch.
+      const current = p.currentRoundId ? await this.d.repo.getRound(p.currentRoundId) : undefined;
+      if (awaitingImportedDispatch(p, current) || (!p.currentRoundId && !(await this.d.repo.detail(id))?.rounds.length)) {
         const check = await this.checkDriveDestination(p);
         if (!check.ok) throw new AgentError('DATA_SOURCE_ERROR', check.message);
         return p;
@@ -1613,7 +1616,16 @@ export class ResearchLoopEngine {
     const round = p.currentRoundId ? await this.d.repo.getRound(p.currentRoundId) : undefined;
     if (!round) return this.block(p, 'The current round is missing.');
     // EXACT MODE HOOK: prompts are extracted verbatim; an unusable reply pauses for the owner (no correction).
-    if (round.exact) return this.exactLoop().stepCoordinator(p, round);
+    if (round.exact) {
+      // An older worker could have adopted an import via manual Next before
+      // preflight finished. Recheck the account before any baseline reads.
+      if (p.orchestration && awaitingImportedDispatch(p, round)) {
+        const held = await this.accountHold(p, p.orchestration.registryProjectId);
+        if (held === 'busy') return;
+        if (held) return this.block(p, `Google Drive: ${held} Nothing was dispatched.`);
+      }
+      return this.exactLoop().stepCoordinator(p, round);
+    }
     const turn = await this.d.repo.getTurn(round.turnIds.at(-1)!);
     if (!turn) return this.block(p, 'The coordinator message is missing.');
     // The barrier, checked again at the last moment: "Next" never goes out while documents are unverified.

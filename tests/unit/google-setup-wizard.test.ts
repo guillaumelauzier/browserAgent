@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { GoogleAuth, SCOPES, type IdentityApi, type TokenGrant, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
 import { TOKENINFO_ENDPOINT, verifyGrant, type TokeninfoFetch } from '../../src/integrations/google-sheets/googleVerify';
+import { routeLoop, type LoopDeps } from '../../src/background/loopRoutes';
 import { routeData, type DataDeps } from '../../src/background/dataRoutes';
 import { AgentError } from '../../src/shared/types/results';
 import {
@@ -231,5 +232,116 @@ describe('CRM tab Google readiness', () => {
     expect(googleReadiness({ configured: true, connected: false, scopes: [] })).toBe('not_connected');
     expect(googleReadiness({ configured: true, connected: true, scopes: [SCOPES.driveFile] })).toBe('missing_scope');
     expect(googleReadiness({ configured: true, connected: true, scopes: [SCOPES.sheets] })).toBe('connected');
+  });
+});
+
+describe('Google Connect recovery (#435)', () => {
+  const setup = async (launchWebAuthFlow: IdentityApi['launchWebAuthFlow']) => {
+    const google = new GoogleAuth({ identity: { ...identity, launchWebAuthFlow }, session: new Area(), local: new Area() });
+    await google.setClientId('fixture.apps.googleusercontent.com');
+    return { google } as DataDeps;
+  };
+  it.each([
+    ['redirect_uri_mismatch', 'oauth_redirect'], ['invalid_client', 'oauth_client'],
+    ['admin_policy_enforced', 'oauth_policy'], ['access_denied', 'oauth_denied'],
+    ['Authorization page could not be loaded.', 'oauth_window'], ['The user canceled the dialog.', 'oauth_cancelled'],
+    ['unknown provider error', 'oauth_unknown'],
+  ])('preserves the safe classification of %s through the worker', async (message, kind) => {
+    const d = await setup(async () => { throw new Error(message + ' ' + GOOGLE_RAW); });
+    const err = await routeData({ type: 'googleConnect' }, d).catch(e => e as AgentError);
+    expect(err).toBeInstanceOf(AgentError);
+    expect(classifyWizardError(err, 'connect').kind).toBe(kind);
+    expect((err as AgentError).message).not.toContain(GOOGLE_RAW);
+    expect((await d.google.status()).connected).toBe(false);
+  });
+  it.each([
+    ['The user is not signed in.', 'oauth_chrome_profile'],
+    ['Invalid OAuth2 Client ID', 'oauth_chrome_client'],
+    ['OAuth2 request failed', 'oauth_chrome_unknown'],
+    ['', 'oauth_chrome_unknown'],
+    ['admin_policy_enforced', 'oauth_policy'],
+  ])('handles native Chrome failure without a window (%#)', async (reason, kind) => {
+    const google = new GoogleAuth({ identity: { ...identity, getAuthToken: async () => {
+      if (reason) throw new Error(reason + ' ' + GOOGLE_RAW);
+      return {};
+    } }, session: new Area(), local: new Area(), manifestClientId: 'native.apps.googleusercontent.com' });
+    const err = await routeData({ type: 'googleConnect' }, { google } as DataDeps).catch(e => e as AgentError);
+    const problem = classifyWizardError(err, 'connect');
+    expect(problem.kind).toBe(kind);
+    expect(problem.fix).not.toContain('redirect URI');
+    expect((err as AgentError).message).not.toContain(GOOGLE_RAW);
+  });
+
+  it('requires explicit Web selection on a Chrome build, survives restart and supports restoring Chrome', async () => {
+    const local = new Area();
+    const session = new Area();
+    const clientId = 'web.apps.googleusercontent.com';
+    const manifestClientId = 'native.apps.googleusercontent.com';
+    await local.set({ 'google.clientId': clientId });
+    const requests: URLSearchParams[] = [];
+    const restart = () => new GoogleAuth({ local, session, manifestClientId, revoke: async () => undefined, identity: {
+      ...identity, launchWebAuthFlow: async ({ url }) => {
+        const q = new URL(url).searchParams;
+        requests.push(q);
+        return identity.getRedirectURL() + '#access_token=fixture&state=' + q.get('state');
+      },
+    } });
+    let google = restart();
+    expect((await google.status()).method).toBe('chrome');
+    await expect(google.setClientId(manifestClientId)).rejects.toMatchObject({ code: 'INVALID_ACTION' });
+    await expect(routeData({ type: 'googleSetClientId', clientId }, { google } as DataDeps))
+      .resolves.toMatchObject({ hasChromeClient: true, method: 'webAuthFlow', clientId, redirectUrl: identity.getRedirectURL() });
+    google = restart();
+    await expect(google.getToken([SCOPES.driveReadonly])).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+    expect(requests).toHaveLength(0);
+    const status = await routeLoop({ type: 'loopDriveConnect', content: true }, { google, engine: {} as LoopDeps['engine'] });
+    expect(status).toMatchObject({ method: 'webAuthFlow', metadata: true, content: true });
+    expect(status).not.toHaveProperty('clientId');
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.get('client_id')).toBe(clientId);
+    expect(requests[0]!.get('scope')!.split(' ')).toEqual([SCOPES.driveMetadata, SCOPES.driveReadonly, 'openid', 'email']);
+    await expect(google.setClientId('')).rejects.toMatchObject({ details: { kind: 'client_in_use' } });
+    await google.disconnect();
+    await google.setClientId('');
+    expect(await restart().status()).toMatchObject({ method: 'chrome', connected: false });
+  });
+
+  it('bounds silent renewal and launches interactive Drive recovery only on request', async () => {
+    const calls: Parameters<IdentityApi['launchWebAuthFlow']>[0][] = [];
+    const d = await setup(async opts => {
+      calls.push(opts);
+      if (!opts.interactive) throw new Error('Sign-in required');
+      return identity.getRedirectURL() + '#access_token=fixture&state=' + new URL(opts.url).searchParams.get('state');
+    });
+    await expect(d.google.getToken([SCOPES.driveReadonly])).rejects.toMatchObject({ details: { kind: 'session_expired' } });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ interactive: false, abortOnLoadForNonInteractive: false, timeoutMsForNonInteractive: 8000 });
+    const result = await routeLoop({ type: 'loopDriveConnect', freshConsent: true, content: true }, { google: d.google, engine: {} as LoopDeps['engine'] });
+    expect(result).toMatchObject({ metadata: true, content: true, method: 'webAuthFlow' });
+    expect(calls[1]?.interactive).toBe(true);
+    const q = new URL(calls[1]!.url).searchParams;
+    expect(q.get('prompt')).toBe('select_account consent');
+    expect(q.get('scope')!.split(' ')).toEqual([SCOPES.driveMetadata, SCOPES.driveReadonly, 'openid', 'email']);
+    expect(result).not.toHaveProperty('clientId');
+  });
+  it('requires an explicit fresh-consent request after a declined attempt, keeps scopes and issues fresh state', async () => {
+    const requests: URLSearchParams[] = [];
+    const d = await setup(async ({ url }) => {
+      const params = new URL(url).searchParams;
+      requests.push(params);
+      const result = requests.length === 1 ? '?error=access_denied' : '#access_token=fixture';
+      return identity.getRedirectURL() + result + '&state=' + params.get('state');
+    });
+    await expect(routeData({ type: 'googleConnect' }, d)).rejects.toMatchObject({ details: { kind: 'oauth_denied' } });
+    expect(requests).toHaveLength(1);
+    await expect(routeData({ type: 'googleConnect', freshConsent: true }, d)).resolves.toMatchObject({ connected: true });
+    expect(requests.map(q => q.get('prompt'))).toEqual(['select_account', 'select_account consent']);
+    expect(requests[1]!.get('state')).not.toBe(requests[0]!.get('state'));
+    expect(requests[1]!.get('scope')).toBe(requests[0]!.get('scope'));
+  });
+  it.each(['wrong-path#access_token=a&state=S', '#access_token=a&state=S&state=S', '?access_token=a&state=S', '#access_token=a&state=S&expires_in=NaN', '?error=access_denied&state=S#access_token=a&state=S'])('rejects an invalid callback (%#)', async suffix => {
+    const d = await setup(async ({ url }) => identity.getRedirectURL() + suffix.replaceAll('=S', '=' + new URL(url).searchParams.get('state')));
+    await expect(routeData({ type: 'googleConnect' }, d)).rejects.toMatchObject({ details: { kind: 'oauth_callback' } });
+    expect((await d.google.status()).connected).toBe(false);
   });
 });

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { WriteRejected } from '../../src/recovery';
 import { driveRun, READ_LIMITS, ReadScheduler, scheduledPorts, type ScheduledPorts } from '../../src/scheduling';
 import { AgentError } from '../../src/shared/types/results';
@@ -37,10 +37,14 @@ describe('item runs through the read scheduler', () => {
     let reading = 0;
     let peak = 0;
     let writing = 0;
+    // Hold the first reads until all slots are observable. An IndexedDB turn
+    // on a busy runner can take longer than the old 2 ms mock response.
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
     const s = setup({
       read: async (i) => {
         peak = Math.max(peak, ++reading);
-        await wait(2);
+        await gate;
         reading--;
         log.push(i.id);
         return i.id;
@@ -55,7 +59,13 @@ describe('item runs through the read scheduler', () => {
     });
     const items = [...pages(6), sheetRow('row-1', { after: ['page-1', 'page-6'] }), sheetRow('row-2', { after: ['row-1'] }), page(7, { after: ['row-2'] }), sheetRow('row-3')];
     const { drive } = await s.worker(items);
-    const report = await drive();
+    const running = drive();
+    try {
+      await vi.waitFor(() => expect(reading).toBe(READ_LIMITS.perOrigin), { timeout: 2000, interval: 10 });
+    } finally {
+      release();
+    }
+    const report = await running;
     expect(report).toMatchObject({ status: 'completed', completedNow: 10, unresolved: [] });
     expect(peak).toBe(READ_LIMITS.perOrigin);
     const at = (id: string) => log.indexOf(id);

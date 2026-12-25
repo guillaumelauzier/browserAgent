@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { awaitingImportedDispatch } from '../../../research/loop/replyImport';
 import { PLATFORM_ORIGINS } from '../../../research/loop/identity';
 import { ASSIGNMENT_STATUS_LABEL, LOOP_AGENTS, SESSION_LABEL, type AssignmentStatus, type ChatTurn, type LoopAgent, type LoopAssignment, type LoopProjectView, type LoopSessionKey } from '../../../research/loop/types';
 import { requestGooglePermissions } from '../../api/googlePermissions';
@@ -15,6 +16,7 @@ import { RolloverPanel } from './RolloverPanel';
 import { DeliveryHoldNotice } from './DeliveryHoldNotice';
 import { PoolLinkCard } from './PoolLinkCard';
 import { SessionTabsPanel } from './SessionTabsPanel';
+import { classifyWizardError } from '../google/wizardModel';
 import { ReplyImportCard } from './ReplyImportCard';
 import { ExactWaveCard } from './ExactWaveCard';
 
@@ -70,8 +72,9 @@ async function hasSiteAccess(): Promise<boolean> {
 
 /** The Research Loop dashboard (Milestone 7): status, controls, agents, Drive and the timeline. */
 export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: () => void; onDeleted: () => void }) {
-  const { loopRev } = useBackground();
+  const { loopRev, setPage } = useBackground();
   const [view, setView] = useState<LoopProjectView | null>(null);
+  const [driveRecovery, setDriveRecovery] = useState<{ id: string; at: number; state: 'connecting' | 'checking' | 'verified' | 'failed'; text: string }>();
   const [drive, setDrive] = useState<LoopDriveStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -140,6 +143,9 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
   const { project: p, rounds, assignments, turns, events } = view;
   const round = rounds.find((r) => r.id === p.currentRoundId);
   const preWave = !p.currentRoundId && !rounds.length;
+  const pendingReply = awaitingImportedDispatch(p, round);
+  const driveHold = pendingReply && !!p.blockedReason?.includes('Google Drive:') && ['awaiting_user', 'paused'].includes(p.status);
+  const recovery = driveRecovery?.id === p.id && driveRecovery.at === p.updatedAt ? driveRecovery : undefined;
   const requiresDriveContent = !!p.orchestration || p.config.protocol === 'exact' || p.config.verification.mode === 'content';
   const current = assignments.filter((a) => a.roundId === p.currentRoundId);
   const coordTurns = turns.filter((t) => t.session === 'coordinator' &&
@@ -199,37 +205,54 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
     input: { projectName: p.config.projectName, coordinatorUrl: p.config.coordinatorUrl, protocol: 'exact' },
   });
 
-  const connectDrive = async () => {
+  const connectDrive = async (freshConsent = false) => {
+    const report = (state: 'connecting' | 'checking' | 'verified' | 'failed', text: string) =>
+      setDriveRecovery({ id, at: p.updatedAt, state, text });
+    report('connecting', 'Connecting to Google. Complete sign-in in the Google window if prompted.');
+    let checkingDestination = false;
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
       const ok = await requestGooglePermissions();
-      if (!ok) throw new Error('Access was not granted.');
-      const connected = await request({ type: 'loopDriveConnect', content: requiresDriveContent });
+      if (!ok) {
+        report('failed', 'Chrome permission was declined. Allow Google access to continue.');
+        return;
+      }
+      const connected = await request({ type: 'loopDriveConnect', content: requiresDriveContent, ...(freshConsent && { freshConsent: true }) });
       setDrive(connected);
       if (!connected.metadata || (requiresDriveContent && !connected.content)) {
-        setNotice('Google did not grant all required read permissions. Nothing was sent.');
-      } else if (preWave) {
+        report('failed', 'Google did not grant the required Drive read permissions. Nothing was sent.');
+      } else if (preWave || pendingReply) {
+        checkingDestination = true;
+        report('checking', 'Checking access to the saved Drive destination.');
         await request({ type: 'loopVerifyDrive', id });
+        report('verified', 'Google authorization and destination access verified. Resume when ready. Nothing was sent.');
         setNotice('Google authorization and destination access verified. Resume when ready. Nothing was sent.');
       } else {
+        setDriveRecovery(undefined);
         setNotice('Google authorization is connected. Verify Drive to check delivery access; reconnecting does not send prompts.');
       }
     } catch (e) {
-      setError(errText(e));
+      if (checkingDestination) report('failed', errText(e));
+      else {
+        const problem = classifyWizardError(e, 'connect');
+        report('failed', problem.kind === 'scope_insufficient' ? 'Allow the requested Drive read permissions to verify deliveries.' : problem.title + '. ' + problem.fix);
+      }
     } finally {
       setBusy(false);
     }
   };
 
   const verifyDrive = async () => {
-    if (!preWave) return act({ type: 'loopVerifyDrive', id });
+    if (!preWave && !pendingReply) return act({ type: 'loopVerifyDrive', id });
+    setDriveRecovery(undefined);
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
       await request({ type: 'loopVerifyDrive', id });
+      setDriveRecovery({ id, at: p.updatedAt, state: 'verified', text: 'Drive destination verified. Resume when ready.' });
       setNotice('Destination is readable with the required Drive authorization. Resume to rerun preflight. This check did not send prompts.');
     } catch (e) {
       setError(errText(e));
@@ -237,6 +260,18 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
       setBusy(false);
     }
   };
+
+  const recoveryPanel = (
+    <div className="stack small" data-testid="loop-drive-recovery">
+      {recovery && <div role={recovery.state === 'failed' ? 'alert' : 'status'}>{recovery.text}</div>}
+      {recovery?.state === 'failed' && <>
+        {drive?.method === 'webAuthFlow' && drive.redirectUrl && <div>Web client redirect URI <code className="redirect">{drive.redirectUrl}</code></div>}
+        {drive?.method === 'chrome' && <div>Chrome client extension ID <code>{chrome.runtime.id}</code></div>}
+        <Button size="sm" disabled={busy} onClick={() => setPage('googleSetup')}>Review Google setup</Button>
+        {drive?.method === 'webAuthFlow' && <Button size="sm" disabled={busy} onClick={() => void connectDrive(true)}>Choose account and review Drive consent</Button>}
+      </>}
+    </div>
+  );
 
   return (
     <div className="stack" data-testid="loop-dashboard">
@@ -269,7 +304,7 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
             {rounds.length > 0 && <span className="muted"> · request {rounds.length}</span>}
           </dd>
           <dt>Next action</dt>
-          <dd data-testid="loop-next-action">{view.importPoolRevision !== undefined ? 'Preview and approve the finished coordinator reply below, or use Resume to retry detection.' : view.nextAction}</dd>
+          <dd data-testid="loop-next-action">{driveHold ? (recovery?.state === 'verified' ? 'Resume the approved wave.' : 'Reconnect the authorized Google account to continue the saved wave.') : view.importPoolRevision !== undefined ? 'Preview and approve the finished coordinator reply below, or use Resume to retry detection.' : view.nextAction}</dd>
         </dl>
         {importFeedback?.id === p.id && (
           <div className={importFeedback.error ? 'pending' : 'confirm-box'} role={importFeedback.error ? 'alert' : 'status'} data-testid="loop-import-feedback">
@@ -279,8 +314,13 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
         {p.id === id && view.importPoolRevision !== undefined && (
           <ReplyImportCard key={`${p.id}:${view.importPoolRevision}`} view={view} busy={busy} act={approveImport} />
         )}
-        {view.importReplyProblem && <p className="small" data-testid="loop-import-unavailable">Import unavailable: {view.importReplyProblem}</p>}
-        {p.blockedReason && p.status !== 'completed' && (
+        {driveHold && <div className="confirm-box" data-testid="loop-pending-drive">
+          <p>Eight approved prompts are saved. Reconnecting checks access only. Resume starts the saved wave after all checks pass.</p>
+          {recovery?.state !== 'verified' && <Button size="sm" disabled={busy} onClick={() => void connectDrive()}>Reconnect Google Drive</Button>}
+          {recoveryPanel}
+        </div>}
+        {!driveHold && view.importReplyProblem && <p className="small" data-testid="loop-import-unavailable">Import unavailable: {view.importReplyProblem}</p>}
+        {p.blockedReason && p.status !== 'completed' && !(driveHold && recovery?.state === 'verified' && p.blockedReason.startsWith('Google Drive:')) && (
           <div className="pending" role="alert" data-testid="loop-blocked">
             {p.blockedReason}
           </div>
@@ -324,7 +364,7 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
               Stop
             </Button>
           )}
-          {p.initializedAt && !finished && (
+          {p.initializedAt && !finished && !pendingReply && (!round || round.state === 'completed') && (
             <Button size="sm" disabled={busy} onClick={() => void act({ type: 'loopRequestNext', id })}>
               Request Next manually
             </Button>
@@ -461,6 +501,7 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
             <Button size="sm" variant="secondary" disabled={busy} onClick={() => void connectDrive()}>
               {drive?.metadata ? 'Resolve Google Drive access' : 'Connect Google Drive'}
             </Button>
+            {!driveHold && recovery && recoveryPanel}
             {requiresDriveContent && !drive?.content && (
               <div>Document read access is required for this loop. Metadata access alone is not enough.</div>
             )}
