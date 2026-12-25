@@ -5,7 +5,7 @@ import { planSheet, planToCsv, type SheetBinding, type SheetPlan } from '../../s
 import { MANAGED, MANUAL_HEADERS, buildRows, headersOf, type Classification, type Company, type View } from '../../src/business/sheets/views';
 import type { BusinessRecord } from '../../src/business/types';
 import { AgentError } from '../../src/shared/types/results';
-import { DAY, NOW, PROVIDER, REG_A, ROLE, corroborated, record, registry, site, withObservation } from '../fixtures/business/records';
+import { DAY, NOW, PROVIDER, REG_A, REG_B, ROLE, corroborated, dissolved, record, registry, site, withObservation } from '../fixtures/business/records';
 import { FakeSheet } from '../fixtures/business/sheet';
 
 const headers = (view: View) => [...MANAGED.map((c) => headersOf(view)[c]), ...MANUAL_HEADERS];
@@ -98,6 +98,38 @@ describe('rows', () => {
     const { rows } = buildRows('partners', [{ record: r, classifications: [because('partners', 'p1')] }], NOW);
     expect(rows[0]!.cells.verification).toBe('Confirmed by register');
     expect(JSON.stringify(rows)).not.toMatch(new RegExp(`${PROVIDER}|case-ab|person-1|in_review|${ROLE}`));
+  });
+
+  describe('a registration that is not active', () => {
+    const verification = (r: BusinessRecord, now = NOW) => buildRows('partners', [{ record: r, classifications: [because('partners', 'p1')] }], now).rows[0]!.cells.verification;
+    const status = (id: string, state: 'active' | 'suspended' | 'in_liquidation' | 'dissolved', reg = REG_A, extra = {}) => registry(id, { state }, reg, extra);
+
+    it.each([['dissolved', 'Dissolved, per register'], ['in_liquidation', 'In liquidation, per register'], ['suspended', 'Suspended, per register']] as const)('%s reads "%s", never "Confirmed"', (state, text) => {
+      expect(verification({ ...corroborated(), fields: { ...corroborated().fields, registrationStatus: [status('s', state)] } })).toBe(text);
+    });
+    it('counts even when the website says the company is active, and a doubt about its identity stays', () => {
+      expect(verification(dissolved())).toBe('Dissolved, per register');
+      const r = withObservation(dissolved(), 'legalName', site('other', 'Another Example Ltd'));
+      expect(verification(r)).toBe('Sources disagree; Dissolved, per register');
+    });
+    it('still counts when the entry is old, until a newer entry says otherwise', () => {
+      expect(verification(dissolved(), NOW + 100 * DAY)).toBe('Unknown: company statement only; Dissolved, per register');
+      expect(verification(withObservation(dissolved(), 'registrationStatus', status('newer', 'active', REG_A, { observedAt: NOW })))).toBe('Confirmed by register');
+      expect(verification(withObservation(dissolved(), 'registrationStatus', status('older', 'active', REG_A, { observedAt: NOW - 5 * DAY })))).toBe('Dissolved, per register');
+    });
+    it('says nothing when only the website, or the entry of another company, says so', () => {
+      expect(verification({ ...corroborated(), fields: { ...corroborated().fields, registrationStatus: [site('w', { state: 'dissolved' as const })] } })).toBe('Confirmed by register');
+      expect(verification(withObservation(corroborated(), 'registrationStatus', status('foreign', 'dissolved', REG_B, { observedAt: NOW })))).toBe('Confirmed by register');
+    });
+    it('updates a row that an earlier version wrote as confirmed', async () => {
+      const s = FakeSheet.of(headers('partners'));
+      const list = (r: BusinessRecord): Company[] => [{ record: r, classifications: [because('partners', 'p1')] }];
+      await sync(s, 'partners', list(corroborated()));
+      const { plan } = await sync(s, 'partners', list(dissolved()));
+      expect(plan.held).toEqual([]);
+      expect(plan.changes.map((c) => c.changes)).toEqual([[{ column: 'verification', before: 'Confirmed by register', after: 'Dissolved, per register' }]]);
+      expect(s.values()[1]![col('verification')]).toBe('Dissolved, per register');
+    });
   });
 
   it('shows both sides of a disagreement', () => {

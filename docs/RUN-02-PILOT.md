@@ -23,7 +23,7 @@ npx vitest run tests/integration/run02
 | 20 market/source pairs: nothing automatic, LinkedIn always blocked, a copied listing imports | Pass | `run02-jobs.test.ts` |
 | Applications: approved and received are the same, never twice, also after a restart | Pass, 12 of 12 cases (simulated employer) | Same test |
 | Company website, register check and review list | Pass, 6 of 6 cases (synthetic site and register) | `run02-business.test.ts` |
-| Partner and competitor sheets, worker stopped during the write | Pass, 4 of 4 cases (fake sheet); one known gap below | Same test |
+| Partner and competitor sheets, worker stopped during the write | Pass, 4 of 4 cases (fake sheet) | Same test |
 | Launch from the panel in the installed extension | Blocked | #370: the [run panel](RUN-PANEL.md) lists CRM review, job shortlist and business research as unavailable |
 
 The marketing, application and business rows test the modules only. None of the three can be started in the extension yet, and nothing passes the result of a CRM review to the marketing plan: the test does that itself.
@@ -37,8 +37,6 @@ The expected results in `tests/fixtures/run02/` were written from the ticket tex
 ## Known gaps
 
 The background accepts a request to discard a sync while a value or colour write is still unconfirmed; only project writes are protected. The panel does not offer Discard in that state, and the sheet can still be reconciled afterwards.
-
-A dissolved company reads "Confirmed by register" in the partner and competitor sheets (#369), and no column says that its register entry is dissolved. The review list does keep it open. The test for this is an expected failure.
 
 Before applications can be started from the extension, something has to set a job's mode from the source rules (#341). Today the caller chooses `assisted` or `manual`, and the submission code trusts it.
 

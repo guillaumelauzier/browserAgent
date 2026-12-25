@@ -97,6 +97,17 @@ export function ownObservations<F extends BusinessField>(record: BusinessRecord,
   return observations(record, field).filter((o) => o.observedAt <= now && isJoined(o, own));
 }
 
+/**
+ * What the newest entry of the company's own registration says, when it is not
+ * "active". An old entry still counts: a dissolution does not end because
+ * nobody looked again. Only a newer entry replaces it.
+ */
+export function inactiveRegistration(record: BusinessRecord, now: number): Obs<'registrationStatus'>[] {
+  const entries = ownObservations(record, 'registrationStatus', now).filter((o) => o.sourceType === 'registry');
+  const newest = Math.max(...entries.map((o) => o.observedAt));
+  return entries.filter((o) => o.observedAt === newest && o.value.state !== 'active');
+}
+
 /** Weakest first: a set is reported at the level of its least supported member. */
 const STRENGTH = ['pending_review', 'stale', 'self_reported', 'registry_corroborated'] as const;
 
