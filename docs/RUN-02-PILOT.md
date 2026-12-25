@@ -8,32 +8,39 @@ Status of [#373](https://github.com/guillaumelauzier/browserAgent/issues/373): d
 npx vitest run tests/integration/run02
 ```
 
-| Acceptance item | Status on `main` @ `00a9b24` | Evidence or blocker |
+| Acceptance item | Status on `main` @ `ec0aaad5` | Evidence or blocker |
 |---|---|---|
 | 17 selected rows: every value and grey cell exact | Pass (fake sheet) | `run02-crm-restart.test.ts` |
-| Five project worksheets exact, holds respected | Pass over three runs (fake sheet) | One run takes at most two destinations until #360 |
+| Five project worksheets exact in one approved run, holds and unassigned contacts named | Pass (fake sheet) | `run02-crm-restart.test.ts` |
 | Second run writes nothing | Pass | Same test |
-| Worker stopped during a value, colour or project write, with the write applied or lost | Pass, 6 of 6 cases | Read back first, never resent, no cell written twice |
+| Worker stopped during a value, colour or project write, with the write applied or lost | Pass, 8 of 8 cases | Read back first, never resent, no cell written twice |
 | Different Google account after the restart | Pass | Nothing read or written until the first account is back |
 | Old approval or finished run replayed | Pass | Refused |
 | No personal data in the CRM audit trail | Pass | Same test |
 | Missing-profile red marking, slow and localized dialogs (en, fr, de) | Pass (synthetic pages, fake sheet) | `run02-profile-review.test.ts`; the labels were not checked on the live site |
 | Network export import: one disposition per row, exact cells, second import writes nothing | Pass (synthetic file, fake sheet) | `run02-connections-import.test.ts` |
-| Aggregate marketing plan | Blocked | #361 |
-| 20 market/source pairs | Blocked; expected modes ready | #341, #365, #366 |
-| Applications and employer receipts | Blocked; 12 cases and a simulated employer ready | #364 |
-| Business registry checks and two Sheet views | Blocked; six cases ready | #368, #369 |
-| Launch from the panel in the installed extension | Blocked | #370 |
+| Aggregate marketing plan per project, no personal data | Pass (synthetic cohort) | `run02-marketing.test.ts`; 17 contacts are too few for a plan, and the report says so |
+| 20 market/source pairs: nothing automatic, LinkedIn always blocked, a copied listing imports | Pass | `run02-jobs.test.ts` |
+| Applications: approved and received are the same, never twice, also after a restart | Pass, 12 of 12 cases (simulated employer) | Same test |
+| Company website, register check and review list | Pass, 6 of 6 cases (synthetic site and register) | `run02-business.test.ts` |
+| Partner and competitor sheets, worker stopped during the write | Pass, 4 of 4 cases (fake sheet); one known gap below | Same test |
+| Launch from the panel in the installed extension | Blocked | #370: the [run panel](RUN-PANEL.md) lists CRM review, job shortlist and business research as unavailable |
 
-Blocked items are `todo` tests, so each run counts them separately from passes. Throughput has not been measured: a fake sheet answers instantly, so its timing says nothing about real use.
+The marketing, application and business rows test the modules only. None of the three can be started in the extension yet, and nothing passes the result of a CRM review to the marketing plan: the test does that itself.
+
+The blocked item is a `todo` test, so each run counts it separately from passes. Throughput has not been measured: a fake sheet answers instantly, so its timing says nothing about real use.
 
 ## Using the fixtures
 
-The expected results in `tests/fixtures/run02/` were written from the ticket text, not from the code. When an adapter lands, replace its `todo` with a test that compares the adapter's output with the table. If they disagree, settle which one matches the ticket before changing either; do not regenerate the table from the output.
+The expected results in `tests/fixtures/run02/` were written from the ticket text, not from the code. If a test and its table disagree, settle which one matches the ticket before changing either; do not regenerate the table from the output.
 
-## Known gap
+## Known gaps
 
 The background accepts a request to discard a sync while a value or colour write is still unconfirmed; only project writes are protected. The panel does not offer Discard in that state, and the sheet can still be reconciled afterwards.
+
+A dissolved company reads "Confirmed by register" in the partner and competitor sheets (#369), and no column says that its register entry is dissolved. The review list does keep it open. The test for this is an expected failure.
+
+Before applications can be started from the extension, something has to set a job's mode from the source rules (#341). Today the caller chooses `assisted` or `manual`, and the submission code trusts it.
 
 ## Owner pilot checklist
 
@@ -54,4 +61,4 @@ Only the owner runs this. Use a new spreadsheet and test contacts who agreed to 
 | Interruption | | | | | |
 | Account change | | | | | |
 
-Mark marketing, applications and business research as **Blocked** until their tickets merge. Stop at the first wrong cell, duplicate row or unexpected write, and report it without the contact's details.
+Mark marketing, applications and business research as **Blocked** until they can be started in the extension. Stop at the first wrong cell, duplicate row or unexpected write, and report it without the contact's details.

@@ -1,7 +1,7 @@
 /**
- * RUN-02 (#373): checks of the fixtures themselves, and the acceptance items
- * that cannot run until their adapter is on `main` (as `todo`, so every run
- * counts them as not executed instead of passed).
+ * RUN-02 (#373): checks of the fixtures themselves, and the acceptance item
+ * that cannot run yet (as `todo`, so every run counts it as not executed
+ * instead of passed).
  */
 import { describe, expect, it } from 'vitest';
 import { BUSINESS_CASES, EXPECTED_COMPLETED_PERSONAL_KYC, KYC_CLAIM } from '../fixtures/run02/business';
@@ -58,12 +58,6 @@ describe('RUN-02 fixtures', () => {
   });
 });
 
-describe('RUN-02 acceptance blocked on open tickets', () => {
-  it.todo('reconciles all five project worksheets in one approved run (#360)');
-  it.todo('produces a marketing plan per project with no personal data in it (#361)');
-  it.todo('replays the 20 market/source pairs with the expected mode for each (#341, #365, #366)');
-  it.todo('matches every application case against the simulated employer, across a restart (#364)');
-  it.todo('keeps unresolved and conflicting businesses unresolved, with no completed personal KYC (#368)');
-  it.todo('writes the partner and competitor views once each, across a restart (#369)');
+describe('RUN-02 acceptance blocked on an open ticket', () => {
   it.todo('runs the workflows from the panel in the installed extension, across a restart (#370)');
 });
