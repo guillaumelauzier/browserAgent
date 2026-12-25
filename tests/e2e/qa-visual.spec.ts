@@ -144,7 +144,7 @@ test('approved pictures: noise and clocks pass, defects fail, a redesign is only
     return { report, port };
   };
   const first = await check('approved', '09:41:07', against);
-  expect(first.report.results.find((r) => r.checkId === 'visual.baseline')).toMatchObject({ outcome: 'untested', message: expect.stringContaining('waits for approval') });
+  expect(first.report.results.find((r) => r.checkId === 'visual.baseline')).toMatchObject({ outcome: 'untested', message: expect.stringContaining('waits for your approval') });
   expect(repo.baselines.size).toBe(0);
 
   // Private fields, the owner's area and the clock are black in the only picture that exists, and listed.
