@@ -157,15 +157,9 @@ describe('RUN-02 partner and competitor sheets', () => {
   });
 
   const confirmedIn = async (view: View) => buildRows(view, await companies(), NOW).rows.map((r) => [r.key, r.cells.verification === 'Confirmed by register'] as const);
-  const isDissolved = ([key]: readonly [string, boolean]) => key.endsWith('|EX-400');
 
   it('shows a company as confirmed only when it is resolved', async () => {
-    for (const view of VIEWS) expect((await confirmedIn(view)).filter((r) => !isDissolved(r)), view).toEqual(EXPECTED_VIEWS[view].filter((r) => !isDissolved(r)));
-  });
-
-  // Known gap, see docs/RUN-02-PILOT.md: the row reads "Confirmed by register" and does not say that the entry is dissolved. Change to `it` once fixed.
-  it.fails('does not show a dissolved company as confirmed', async () => {
-    expect((await confirmedIn('competitors')).filter(isDissolved)).toEqual(EXPECTED_VIEWS.competitors.filter(isDissolved));
+    for (const view of VIEWS) expect(await confirmedIn(view), view).toEqual(EXPECTED_VIEWS[view]);
   });
 
   it.each(VIEWS.flatMap((view) => [true, false].map((applied) => ({ view, applied }))))('worker stopped during the $view write (applied: $applied): reads back, never resends by itself, ends exact', async ({ view, applied }) => {
