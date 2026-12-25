@@ -1,6 +1,6 @@
 # QA retests
 
-Status: partly implemented (#357). Comparing two saved runs, entering a result, history, project overview and the retest comment work. **A retest can be started for four checks of the [runtime checks](QA-RUNTIME-CHECKS.md)**; every other finding, and every journey, is listed as not replayable with the reason. Tested in the real extension on one synthetic local page. Nothing is live-certified and nothing was posted to the real GitHub.
+Status: partly implemented (#357). Comparing two saved runs, entering a result, history, project overview and the retest comment work. **A retest can be started for four checks of the [runtime checks](QA-RUNTIME-CHECKS.md) and for findings of a saved [user journey](QA-JOURNEYS.md#running-one)**; every other finding is listed as not replayable with the reason. Tested in the real extension on synthetic local pages. Nothing is live-certified and nothing was posted to the real GitHub.
 
 A retest checks on a new build whether a [finding](QA-FINDINGS.md) of a saved [run](QA-REPORTS.md) still fails.
 
@@ -14,7 +14,10 @@ result entered by the owner ─────────────────�
 | File in `src/qa/retest/` | Contents |
 |---|---|
 | `runner.ts` | The port to a test runner |
-| `runtimeReplay.ts` | The runner for findings of the runtime checks |
+| `replays.ts` | Gives each check to one of the next two |
+| `runtimeReplay.ts` | The replay for findings of the runtime checks |
+| `journeyReplay.ts` | The replay for findings of saved journeys |
+| `pageGate.ts` | What both ask before they use a page: project scope, address, status, sign-in page, build |
 | `pins.ts` | The conditions of a result, and when two results can be compared |
 | `outcome.ts` | The decision, one pure function |
 | `history.ts` | Results, and what earlier ones mean for a new one |
@@ -51,7 +54,7 @@ A short commit hash is the same build as the long one that starts with it. Words
 
 The checks of the run panel read the build, and the language of the browser, from the page: the build from the `<meta>` tag that the retest setup names, on the site of that setup only. The first report of a project has no build, because the setup is made from a saved report: save the setup, then run the check again.
 
-If every page of such a run showed its build, and the test version of the setup is `runtime-1`, the conditions of the run are recorded from the setup. What the owner recorded is never replaced.
+If every page of such a run showed its build, and the test version of the setup is `runtime-1` or the run is of a journey, the conditions of the run are recorded from the setup. What the owner recorded is never replaced.
 
 ## Using it
 
@@ -73,9 +76,10 @@ The runner repeats the check that made the finding, chosen from what the finding
 | Runtime check: an image, a video, the fonts or the other files of a page do not load | Yes |
 | Runtime check of a part that was named by a selector (canvas, component, captions, layout, one image or video) | No, the report does not keep the selector |
 | Script errors, lost WebGL context | No, what happened before the check started is not seen, so a pass would prove nothing |
-| [User journeys](QA-JOURNEYS.md) | Not yet. The finding names the saved definition. Two reports of the same version can be compared |
+| Saved [user journey](QA-JOURNEYS.md) | Yes, if the project still holds the same version with the same content. A journey that may change data must be `resettable` |
 | Content review and all others | No, the report does not keep their definition |
-| Any of them on a page kept as a pattern (`/product/:id`), or with a user state other than "sign-in state not checked" | No, the page or the user is not known |
+| Any of them on a page kept as a pattern (`/product/:id`) | No, the page is not known |
+| A runtime check with a user state other than "sign-in state not checked" | No, the user is not known |
 
 A finding is only reached if it is in a saved run. The quick smoke check and the full UX audit of the [run panel](RUN-PANEL.md) save one, and so does each [user journey](QA-JOURNEYS.md#running-one). Other findings come from an imported report.
 
@@ -85,13 +89,27 @@ A finding that cannot be replayed is never opened and never counts as passed. If
 
 - An active [project](PROJECTS.md) must have the site address in one of its environments and allow *navigate* and *observe*. The retest setup and the project must both allow the page; neither widens the other. This is asked again before the page is opened and before each reading.
 - **Environment** in the retest setup must be the name, id or kind of that environment, and the audience with its version must be one of the project's customer profiles.
-- **Test version** must be `runtime-1`, also in the conditions of the run.
-- The project's limits for pages, actions and minutes apply to one run.
+- **Test version** must be `runtime-1` for runtime checks, also in the conditions of the run. A journey is its own test version: its id, version and content.
+- The project's limits for pages, actions and minutes apply to one run. A journey counts with every page it opens, for all attempts.
+- A journey also needs every action it takes to be allowed in that environment. If it may change data, the plan names it, the owner confirms that at each start, and no schedule or build message can start it.
 - Agent tasks, workflows and checks of the [run panel](RUN-PANEL.md) must not be working. They cannot start while a retest runs.
 
 ### What a replay does
 
-For each attempt it opens the page in a new tab in front, reads the build, watches the page for 3 seconds and closes the tab. It presses nothing and types nothing. The browser asks for approval of each page if the settings say so.
+For each attempt of a runtime check it opens the page in a new tab in front, reads the build, watches the page for 3 seconds and closes the tab. It presses nothing and types nothing.
+
+For each attempt of a journey it opens the start page in a new tab in front and checks it as below before the first step. Then it runs the whole journey with its read-back and teardown, opens the start page once more to read the build again, and closes the tab. Each attempt is a [project run](PROJECTS.md) of its own. It saves no report.
+
+| How the journey ended | Result |
+|---|---|
+| The goal was reached, and seen again in the read-back if there is one | Passed |
+| It failed at the step of the finding | Failed |
+| It failed at another step | Not verified. A new run of the journey shows that as a finding of its own |
+| A precondition was not met | Not verified |
+| A step or the goal could not be decided | Not verified |
+| The teardown did not clear the data | Not verified, and no further attempt is made |
+
+The browser asks for approval of each page or action if the settings say so. For both kinds:
 
 | What happened | Result |
 |---|---|
@@ -103,7 +121,7 @@ For each attempt it opens the page in a new tab in front, reads the build, watch
 | Another build, none, two markers, or a build that changed during the check | Not verified: build not confirmed |
 | Stopped, tab closed, other work took the browser | Not verified: stopped. The tab is closed at once |
 
-Locale and window size are measured on the page, not set. If they differ from the finding, the result is *Changed baseline* and names it, so give the browser window the size of the finding first. Environment and audience are what the owner declared in the project. Who is signed in is not checked.
+Locale and window size are measured on the page, not set. If they differ from the finding, the result is *Changed baseline* and names it, so give the browser window the size of the finding first. Environment and audience are what the owner declared in the project. Who is signed in is not checked; a journey with a role shows it in its preconditions.
 
 ## Triggers
 
@@ -141,7 +159,8 @@ A result is not offered when something newer is known about the finding.
 
 ## Open
 
-- Running the saved journey of a finding again (#349).
+- A journey whose start page shows a password field, or whose start address has the run ID in it, cannot be retested.
+- A new version of a journey does not retest findings of the old one. Two reports can be compared only for the same version.
 - Selectors of named parts in the reports of the run panel.
 - The browser's cache is used as it is. A file that is cached under the same name can hide a change. Query strings are not kept in findings, so the page is opened without one.
 - Setting the window size and locale of a finding.

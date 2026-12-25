@@ -457,6 +457,8 @@ it('connects every kind of work on the browser to the others', () => {
   expect(labels).toEqual([
     'agentOrWorkflow() ?? qaRetests.activeLabel() ?? qaJourneys.activeLabel()',
     'agentOrWorkflow() ?? capabilityRuns.activeLabel() ?? qaJourneys.activeLabel()',
+    // The replay of a journey, which is itself the journey at work. JourneyService refuses a second one.
+    'agentOrWorkflow() ?? capabilityRuns.activeLabel()',
     'agentOrWorkflow() ?? capabilityRuns.activeLabel() ?? qaRetests.activeLabel()',
     'workflowRunner.activeLabel() ?? qaRetests.activeLabel() ?? capabilityRuns.activeLabel() ?? qaJourneys.activeLabel()',
     'qaRetests.activeLabel() ?? capabilityRuns.activeLabel() ?? qaJourneys.activeLabel()',

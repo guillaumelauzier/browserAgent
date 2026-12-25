@@ -14,7 +14,7 @@ On the **QA** page, under **User journeys**:
 
 If the project has a test role with the name of `role`, the run is also held to the account that role remembers.
 
-The result becomes a [QA report](QA-REPORTS.md). A failure is one finding, which names the journey, its version and the step. What only a person can judge is listed as a hypothesis, and an unmet precondition as not tested. The report names the build only when the [retest setup](QA-RETESTS.md#own-reports) says where the site shows it and it was the same at the start and at the end.
+The result becomes a [QA report](QA-REPORTS.md). A failure is one finding, which names the journey, its version and the step. What only a person can judge is listed as a hypothesis, and an unmet precondition as not tested. The report names the build only when the [retest setup](QA-RETESTS.md#own-reports) says where the site shows it and it was the same at the start and at the end. With the build known, the finding can be [retested](QA-RETESTS.md#what-a-replay-does): the same version of the journey is run again on a new build.
 
 **Cancel** stops after the step in progress and still clears the test data. If Chrome stops the extension in the middle, the run is closed and nothing is repeated. The page then says whether test data was left behind; clear it on the site or run the journey again.
 

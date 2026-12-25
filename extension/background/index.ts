@@ -112,6 +112,8 @@ import { IndexedDbJourneyLibrary, IndexedDbJourneyStore, openJourneyDatabase } f
 import { RetestService } from '../../src/qa/retest/RetestService';
 import { RetestStore, openQaRetestsDatabase } from '../../src/qa/retest/RetestStore';
 import { isBuildName } from '../../src/qa/retest/pins';
+import { JourneyReplay } from '../../src/qa/retest/journeyReplay';
+import { Replays } from '../../src/qa/retest/replays';
 import { RuntimeReplay, readPageFacts } from '../../src/qa/retest/runtimeReplay';
 import { runRuntimeCheck } from '../../src/qa/runtime/runCheck';
 import { QaReportStore, openQaDatabase } from '../../src/qa/store/QaReportStore';
@@ -322,26 +324,37 @@ const openEmptyTab = async (active: boolean): Promise<number> => {
 };
 // Retests of QA findings (#357). Pages open only in tabs of their own, inside the owner's project scope (#344).
 let qaRetestsDbPromise: Promise<IDBDatabase> | null = null;
+const replayPage = {
+  tabUrl: async (tabId: number) => (await tabs.get(tabId)).url,
+  pageStatus: chromePageStatus,
+  facts: pageFacts,
+  challenged: async (tabId: number) => (await content.request(tabId, { type: 'challengeCheck' }, 5_000))?.blocking === true,
+  profiles: async () => (await projects.list()).projects,
+};
 const qaRetests = new RetestService({
   runs: qaReportStore,
   store: new RetestStore(() => (qaRetestsDbPromise ??= openQaRetestsDatabase().catch((e: unknown) => {
     qaRetestsDbPromise = null;
     throw e;
   }))),
-  runner: new RuntimeReplay({
-    execute: (action) => controller.executeAction(action, { initiator: 'workflow' }),
-    openTab: openEmptyTab,
-    closeTab: (tabId) => tabs.close(tabId),
-    tabUrl: async (tabId) => (await tabs.get(tabId)).url,
-    pageStatus: chromePageStatus,
-    facts: pageFacts,
-    challenged: async (tabId) => (await content.request(tabId, { type: 'challengeCheck' }, 5_000))?.blocking === true,
-    check: (input) => runRuntimeCheck(input),
-    profiles: async () => (await projects.list()).projects,
-    hasAccess: (origin) => chrome.permissions.contains({ origins: [`${new URL(origin).protocol}//${new URL(origin).hostname}/*`] }),
-    otherWork: () => agentOrWorkflow() ?? capabilityRuns.activeLabel() ?? qaJourneys.activeLabel(),
-    cancelApprovals: () => approvals.cancelAll(),
-  }),
+  runner: new Replays(
+    new RuntimeReplay({
+      ...replayPage,
+      execute: (action) => controller.executeAction(action, { initiator: 'workflow' }),
+      openTab: openEmptyTab,
+      closeTab: (tabId) => tabs.close(tabId),
+      check: (input) => runRuntimeCheck(input),
+      hasAccess: (origin) => chrome.permissions.contains({ origins: [`${new URL(origin).protocol}//${new URL(origin).hostname}/*`] }),
+      otherWork: () => agentOrWorkflow() ?? capabilityRuns.activeLabel() ?? qaJourneys.activeLabel(),
+      cancelApprovals: () => approvals.cancelAll(),
+    }),
+    // The journey under way is its own. It refuses to begin while another one runs.
+    new JourneyReplay({
+      ...replayPage,
+      otherWork: () => agentOrWorkflow() ?? capabilityRuns.activeLabel(),
+      journeys: { find: (...a) => qaJourneys.find(...a), replay: (input) => qaJourneys.replay(input) },
+    }),
+  ),
   loadPrivateAddresses: () => researchSessions.list(),
 });
 // A retest that a stopped worker left open is closed as not verified, never started again.

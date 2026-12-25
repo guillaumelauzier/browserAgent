@@ -160,7 +160,9 @@ describe('choice of checks', () => {
   });
 });
 
-it('ships with one runner, the replay of the runtime checks', () => {
+it('ships with one runner, for the runtime checks and saved journeys', () => {
   const background = readFileSync('extension/background/index.ts', 'utf8');
-  expect(background.match(/\brunner: new \w+/g)).toEqual(['runner: new RuntimeReplay']);
+  expect(background.match(/\brunner: new \w+/g)).toEqual(['runner: new Replays']);
+  expect(background).toMatch(/new Replays\(\s*new RuntimeReplay\(/);
+  expect(background).toMatch(/new JourneyReplay\(/);
 });

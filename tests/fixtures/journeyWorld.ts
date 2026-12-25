@@ -46,7 +46,7 @@ export class MemoryLibrary implements JourneyLibrary {
 
 export async function journeyWorld(over: Partial<JourneyServiceDeps> = {}) {
   const p = await setup();
-  const site = { build: 'build-41' as string | undefined, bug: undefined as 'save' | 'store' | undefined, signedIn: true, stored: false, message: '', log: [] as string[] };
+  const site = { build: 'build-41' as string | undefined, bug: undefined as 'save' | 'store' | undefined, signedIn: true, stored: false, resets: true, message: '', log: [] as string[] };
   /** Set to hold the next click until `release` is called. */
   const gate: { held?: Promise<void>; release: () => void } = { release: () => undefined };
   const hold = () => (gate.held = new Promise((r) => (gate.release = () => ((delete gate.held), r()))));
@@ -66,7 +66,7 @@ export async function journeyWorld(over: Partial<JourneyServiceDeps> = {}) {
     if (action.type === 'navigate' || action.type === 'reload') {
       if (action.type === 'navigate') at.url = action.url;
       site.message = '';
-      if (at.url.endsWith('/reset')) site.stored = false;
+      if (at.url.endsWith('/reset') && site.resets) site.stored = false;
     }
     if (action.type === 'click' && site.bug !== 'save') {
       site.message = 'Saved. Sample note';
