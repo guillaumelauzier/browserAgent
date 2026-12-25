@@ -124,7 +124,9 @@ import { quickSmoke, type SmokeDeps } from '../../src/capabilities/quickSmoke';
 import { uxAudit } from '../../src/capabilities/uxAudit';
 import { chromeA11yPort } from '../../src/qa/a11y/chromePort';
 import { createRun } from '../../src/qa/report/run';
-import { extensionVisualPort } from '../../src/qa/visual/extensionPort';
+import { extensionVisualPort, offscreenPixels } from '../../src/qa/visual/extensionPort';
+import { IndexedDbBaselines } from '../../src/qa/visual/baselines';
+import { PictureReview } from '../../src/qa/visual/PictureReview';
 import { IndexedDbRecoveryRepository, openRecoveryDatabase } from '../../src/recovery';
 
 const log = createLogger('background');
@@ -240,7 +242,18 @@ const pageChecks: SmokeDeps = {
   pageStatus: chromePageStatus,
   check: (input) => runRuntimeCheck(input),
 };
+// Pictures of the visual checks (#350): their own database, local only. Only the owner approves one.
+const qaPictureStore = new IndexedDbBaselines();
+const capabilityStore = new CapabilityStore(chromeLocalArea());
+const qaPictures = new PictureReview({
+  repo: qaPictureStore,
+  projects: async () => {
+    const [{ keys }, { projects: all }] = await Promise.all([capabilityStore.read(), projects.list()]);
+    return new Map(all.flatMap((p) => (keys[p.id] ? [[keys[p.id]!, { name: p.config.name, environments: new Map(p.config.environments.map((e) => [e.id, e.label])) }] as const] : [])));
+  },
+});
 const capabilityRuns = new CapabilityRuns({
+  forgetProjects: (keys) => qaPictures.forget(keys),
   otherWork: () => agentOrWorkflow() ?? qaRetests.activeLabel(),
   background: {
     open: () => openEmptyTab(false),
@@ -260,6 +273,7 @@ const capabilityRuns = new CapabilityRuns({
       domainAllowed: async (url) => checkDomain(url, (await settings.get()).domainPolicy).allowed,
       visual: (tabId, projectRun) => extensionVisualPort({ executeAction: (action) => controller.executeAction(action, { initiator: 'workflow', projectRun }), content, tabId }),
       a11y: chromeA11yPort(),
+      pictures: { pixels: offscreenPixels(), baselines: qaPictureStore },
     }),
   ],
   saveReport: async (facts, snapshot, leftOut) => {
@@ -269,7 +283,7 @@ const capabilityRuns = new CapabilityRuns({
     if (!made.ok) throw new Error(made.reason);
     await qaReportStore.saveRun(made.value);
   },
-  store: new CapabilityStore(chromeLocalArea()),
+  store: capabilityStore,
   repo: new IndexedDbRecoveryRepository(() => (itemRunsDb ??= openRecoveryDatabase().catch((e: unknown) => {
     itemRunsDb = undefined;
     throw e;
@@ -1045,7 +1059,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (!isExtensionPageSender(sender, chrome.runtime.id, chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: `${E2E_ORIGIN}/mock-google/oauth2/tokeninfo` }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, profiles: verificationProfiles, recoveryAccount: async () => { await google.getToken([SCOPES.driveFile], false); return google.currentAccountId([SCOPES.driveFile]); }, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, connections: crmConnections, sheets: crmSheets, readProfile: url => readSelectedProfile(tabs, url, async u => checkDomain(u, (await settings.get()).domainPolicy).allowed) }, memory: { store: memoryStore }, qa: { store: qaReportStore, loadPrivateAddresses: () => researchSessions.list() }, qaIssues: { publisher: qaIssuePublisher, targets: qaRepositories, tokens: githubTokens }, qaRetests, projects, capabilities: capabilityRuns, diagnostics, verification: humanVerification, build: BUILD_INFO, candidate: { service: candidate } }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: `${E2E_ORIGIN}/mock-google/oauth2/tokeninfo` }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, profiles: verificationProfiles, recoveryAccount: async () => { await google.getToken([SCOPES.driveFile], false); return google.currentAccountId([SCOPES.driveFile]); }, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, connections: crmConnections, sheets: crmSheets, readProfile: url => readSelectedProfile(tabs, url, async u => checkDomain(u, (await settings.get()).domainPolicy).allowed) }, memory: { store: memoryStore }, qa: { store: qaReportStore, loadPrivateAddresses: () => researchSessions.list() }, qaIssues: { publisher: qaIssuePublisher, targets: qaRepositories, tokens: githubTokens }, qaRetests, qaPictures, projects, capabilities: capabilityRuns, diagnostics, verification: humanVerification, build: BUILD_INFO, candidate: { service: candidate } }).then(sendResponse);
   return true;
 });
 

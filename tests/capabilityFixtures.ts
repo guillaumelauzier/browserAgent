@@ -5,12 +5,15 @@ import { uxAudit, type AuditDeps } from '../src/capabilities/uxAudit';
 import { CapabilityStore } from '../src/capabilities/store';
 import type { CapabilityRunView } from '../src/capabilities/types';
 import type { A11yResult, FrameSeen } from '../src/qa/a11y/types';
+import { IndexedDbBaselines } from '../src/qa/visual/baselines';
+import { PictureReview } from '../src/qa/visual/PictureReview';
 import type { PageMeasure } from '../src/qa/visual/types';
 import { createRun, type QaRun } from '../src/qa/report/run';
 import type { RuntimeCheckResult } from '../src/qa/runtime/runCheck';
 import type { RuntimeSample } from '../src/qa/runtime/contract';
 import { MemoryRecoveryRepository } from '../src/recovery';
 import { AgentError, type ActionResult } from '../src/shared/types/results';
+import { encodePng, fill, nodePixels } from './e2e/fixtures/qa-visual/png';
 import { rawConfig, setup, type ProjectName } from './projectFixtures';
 
 export function memoryArea() {
@@ -42,6 +45,8 @@ export interface PageFake {
   layout?: Partial<PageMeasure>;
   access?: Partial<A11yResult>[];
   frames?: FrameSeen[];
+  /** Colour of the picture. Default: white. */
+  colour?: [number, number, number];
   /** Runs while the layout is measured. */
   during?: () => unknown;
 }
@@ -93,14 +98,27 @@ export async function world(options: Partial<CapabilityRunsDeps> = {}) {
   const url = (id: number) => base.tabs.tabs.get(id)!.url;
   const scanned: { url: string; frames: string[] }[] = [];
   const domains = { blocked: new Set<string>() };
+  const pictures = new IndexedDbBaselines(undefined, `pictures-${crypto.randomUUID()}`);
+  let shots = 0;
   const audit: AuditDeps = {
     ...smoke,
+    pictures: { pixels: nodePixels, baselines: pictures },
     mayRead: async ({ run, tabId, url: address }) => {
       const tab = base.tabs.tabs.get(tabId)!;
       return base.service.check({ phase: 'commit', action: { type: 'snapshot', tabId }, tab, url: tab.url, ...(address !== tab.url && { frameUrl: address }), run });
     },
     domainAllowed: async (u) => !domains.blocked.has(new URL(u).hostname),
-    visual: (tabId) => ({
+    visual: (tabId, run) => ({
+      // Stands in for the controller's screenshot, which asks the project guard.
+      capture: async () => {
+        const tab = base.tabs.tabs.get(tabId)!;
+        const no = await base.service.check({ phase: 'commit', action: { type: 'screenshot', tabId }, tab, url: tab.url, run });
+        if (no) throw no;
+        shots++;
+        const img = { width: 800, height: 600, data: new Uint8ClampedArray(800 * 600 * 4) };
+        fill(img, { x: 0, y: 0, width: 800, height: 600 }, page(tabId).colour ?? [255, 255, 255]);
+        return encodePng(img);
+      },
       url: async () => url(tabId),
       measure: async () => {
         await page(tabId).during?.();
@@ -139,13 +157,20 @@ export async function world(options: Partial<CapabilityRunsDeps> = {}) {
       await base.service.onTabRemoved(id);
     },
   };
+  const pictureReview = new PictureReview({
+    repo: pictures, now: () => base.clock.now,
+    projects: async () => {
+      const [{ keys }, { projects }] = await Promise.all([new CapabilityStore(area).read(), base.service.list()]);
+      return new Map(projects.flatMap((p) => (keys[p.id] ? [[keys[p.id]!, { name: p.config.name, environments: new Map(p.config.environments.map((e) => [e.id, e.label])) }] as const] : [])));
+    },
+  });
   const reports: QaRun[] = [];
   const w: { failReports?: string } = {};
   let worker = 0;
   /** A new instance over the same storage: a restarted worker. */
   const create = (over: Partial<CapabilityRunsDeps> = {}) =>
     new CapabilityRuns({
-      projects: base.service, capabilities: [quickSmoke(smoke), uxAudit(audit)], store: new CapabilityStore(area), repo, holder: `sw_${++worker}`, browserSession: async () => 'bs_1', background,
+      projects: base.service, capabilities: [quickSmoke(smoke), uxAudit(audit)], store: new CapabilityStore(area), repo, holder: `sw_${++worker}`, browserSession: async () => 'bs_1', forgetProjects: (keys) => pictureReview.forget(keys), background,
       saveReport: async (facts, snapshot, leftOut) => {
         if (w.failReports) throw new Error(w.failReports);
         const made = createRun(facts, snapshot, leftOut);
@@ -180,6 +205,6 @@ export async function world(options: Partial<CapabilityRunsDeps> = {}) {
     }
     throw new Error(`The run did not get there: ${JSON.stringify(await get(planId, on))}`);
   };
-  return Object.assign(w, { ...base, bg, background, session, pages, visits, views, alarms, area, recovery: repo, runs, create, smoke, scanned, domains, account, rememberEditor, reviewAs, reports, site, review, get, until });
+  return Object.assign(w, { ...base, pictures: pictureReview, shots: () => shots, bg, background, session, pages, visits, views, alarms, area, recovery: repo, runs, create, smoke, scanned, domains, account, rememberEditor, reviewAs, reports, site, review, get, until });
 }
 export const over = (v: CapabilityRunView): boolean => v.status === 'finished' || v.status === 'stopped';

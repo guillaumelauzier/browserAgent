@@ -8,6 +8,7 @@ import { request } from '../api/client';
 import { LOCAL_STORAGE_NOTE } from '../components/ExportWarning';
 import { Badge, Button, Card, Empty, Field, Select } from '../components/primitives';
 import { ExportPanel } from '../components/qa/ExportPanel';
+import { PicturesPanel } from '../components/qa/PicturesPanel';
 import { FindingItem } from '../components/qa/FindingItem';
 import { RetestOverview, useRetestState } from '../components/qa/RetestOverview';
 import { RetestPanel } from '../components/qa/RetestPanel';
@@ -271,6 +272,7 @@ export function QaReportsPage() {
           <RetestPanel runId={open} state={retests.state} onChanged={() => void retests.load()} />
         </Report>
       )}
+      <PicturesPanel />
       {runs && <RetestOverview runs={runs} state={retests.state} version={retests.version} onChanged={retests.load} onOpen={setOpen} />}
     </div>
   );

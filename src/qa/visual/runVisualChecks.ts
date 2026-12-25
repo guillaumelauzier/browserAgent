@@ -167,7 +167,7 @@ export async function runVisualChecks(request: VisualRunRequest, ports: VisualRu
         const no = (message: string) => ({ results: [{ checkId: BASELINE, outcome: 'untested' as const, method: 'programmatic' as const, message }] });
         const reference = key(b.against);
         const baseline = await repo.load(reference);
-        if (!baseline) return no(`Not compared: no approved picture matches this page, state and browser setting. ${explainMissing(reference, await repo.keys())} The new picture waits for approval.`);
+        if (!baseline) return no(`Not compared: no approved picture matches this page, state and browser setting. ${explainMissing(reference, await repo.keys())} The new picture waits for your approval on the QA page.`);
         const old = await ports.pixels!.decode(baseline.image).catch(() => undefined);
         if (!old || (await digestOf(old)) !== baseline.digest) return no('Not compared: the approved picture is damaged. Approve a new one.');
         if (old.width !== shot.pixels.width || old.height !== shot.pixels.height) return no('Not compared: the approved picture has another size.');

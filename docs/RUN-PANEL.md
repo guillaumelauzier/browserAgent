@@ -38,11 +38,15 @@ found on a page.
 ## The full UX audit
 
 It checks the pages you list, once each. It presses, scrolls and fills in
-nothing and takes no picture, so it does **not** cover: phone and tablet sizes,
+nothing, so it does **not** cover: phone and tablet sizes,
 real key presses, content that appears only after an action, controls below the
 visible part being covered by something, user journeys ([#349](QA-JOURNEYS.md))
 and wording for an audience (#353). The audience you enter is a label on the
 findings; it changes no check.
+
+Pictures are off by default. When you turn them on, the audit takes a masked
+picture of the visible part of each page and compares it with the one you
+approved. See [Visual checks](QA-VISUAL.md#from-the-panel).
 
 * There is one finding per rule and page. It names up to 5 of the elements.
   A definite failure is a problem, a doubt is "to judge", and what a rule could
@@ -57,7 +61,7 @@ findings; it changes no check.
   loading problems can be checked again by the extension, for layout and
   accessibility you enter the result yourself. A run without any
   result saves none. The QA page keeps the last 20 reports.
-* Deleting a project deletes its runs here, but not its reports. Delete those on
+* Deleting a project deletes its runs and pictures here, but not its reports. Delete those on
   the QA page.
 
 ## Registering a feature

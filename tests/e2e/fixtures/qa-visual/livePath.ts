@@ -7,7 +7,7 @@ import type { VisualRunRequest } from '../../../../src/qa/visual/types';
 import type { ActionResult } from '../../../../src/shared/types/results';
 import type { Envelope } from '../../../../src/shared/types/messages';
 
-/** What the background will do once the panel has a button for it: the real ports, run from an extension page. */
+/** The ports of the background, run from an extension page. */
 export async function liveRun(tabId: number) {
   const baselines = new IndexedDbBaselines();
   const ports = {

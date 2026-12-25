@@ -61,6 +61,17 @@ export interface BaselineRepository {
   clear(): Promise<void>;
 }
 
+/** What the owner's page needs beyond a run. */
+export interface PictureRepository extends BaselineRepository {
+  all(): Promise<{ baselines: Baseline[]; candidates: StoredShot[] }>;
+  /** Deletes the candidates of one key. */
+  discard(id: string): Promise<void>;
+  /** Deletes one approved picture. */
+  remove(id: string): Promise<void>;
+  /** Deletes every picture whose key matches. */
+  forget(which: (k: BaselineKey) => boolean): Promise<void>;
+}
+
 const PARTS = ['environment', 'page', 'revision', 'state', 'width', 'height', 'dpr', 'browser', 'colorScheme', 'reducedMotion', 'locale', 'longStrings'] as const satisfies readonly (keyof BaselineKey)[];
 
 export const keyId = (k: BaselineKey): string => JSON.stringify(PARTS.map((p) => k[p]));
@@ -69,7 +80,7 @@ export const keyId = (k: BaselineKey): string => JSON.stringify(PARTS.map((p) =>
 export function explainMissing(want: BaselineKey, have: readonly BaselineKey[]): string {
   const near = have
     .filter((k) => k.page === want.page && k.state === want.state)
-    .map((k) => PARTS.filter((p) => k[p] !== want[p]).map((p) => `${p} ${String(k[p])} instead of ${String(want[p])}`))
+    .map((k) => PARTS.filter((p) => k[p] !== want[p]).map((p) => (p === 'environment' ? 'another environment' : p === 'revision' ? `version ${k[p]} instead of ${want[p]}` : `${p} ${String(k[p])} instead of ${String(want[p])}`)))
     .sort((a, b) => a.length - b.length)[0];
   return near ? `The closest approved one has ${near.join(', ')}.` : 'None is approved for this page and state.';
 }
@@ -102,7 +113,7 @@ function migrate(db: IDBDatabase, oldVersion: number): void {
   }
 }
 
-export class IndexedDbBaselines implements BaselineRepository {
+export class IndexedDbBaselines implements PictureRepository {
   private db?: Promise<IDBDatabase>;
 
   constructor(private readonly limits: Retention = RETENTION, private readonly name = DB, private readonly factory: IDBFactory = indexedDB) {}
@@ -170,6 +181,30 @@ export class IndexedDbBaselines implements BaselineRepository {
     return this.tx('readwrite', async (b, c) => {
       await requestToPromise(b.clear());
       await requestToPromise(c.clear());
+    });
+  }
+
+  all(): Promise<{ baselines: Baseline[]; candidates: StoredShot[] }> {
+    return this.tx('readonly', async (b, c) => ({
+      baselines: await requestToPromise(b.getAll() as IDBRequest<Baseline[]>),
+      candidates: (await requestToPromise(c.getAll() as IDBRequest<StoredCandidate[]>)).map(({ slot: _slot, ...shot }) => shot),
+    }));
+  }
+
+  discard(id: string): Promise<void> {
+    return this.tx('readwrite', async (_b, c) => {
+      for (const x of await requestToPromise(c.getAll() as IDBRequest<StoredCandidate[]>)) if (x.id === id) await requestToPromise(c.delete(x.slot));
+    });
+  }
+
+  remove(id: string): Promise<void> {
+    return this.tx('readwrite', async (b) => void (await requestToPromise(b.delete(id))));
+  }
+
+  forget(which: (k: BaselineKey) => boolean): Promise<void> {
+    return this.tx('readwrite', async (b, c) => {
+      for (const x of await requestToPromise(b.getAll() as IDBRequest<Baseline[]>)) if (which(x.key)) await requestToPromise(b.delete(x.id));
+      for (const x of await requestToPromise(c.getAll() as IDBRequest<StoredCandidate[]>)) if (which(x.key)) await requestToPromise(c.delete(x.slot));
     });
   }
 
