@@ -654,7 +654,7 @@ function AgentCard({ agent, view, assignments, busy, act }: { agent: LoopAgent; 
               {a.deliveryHold ? <DeliveryHoldNotice a={a} busy={busy} onRecheck={() => void act({ type: 'loopVerifyDrive', id: view.project.id })} /> : a.error && <div className="tl-error">{a.error}</div>}
               {!a.deliveryHold && a.reconciled && <DeliveryHoldNotice a={a} busy={busy} />}
               <details>
-                <summary>Submitted prompt</summary>
+                <summary>{a.submittedAt ? 'Submitted prompt' : 'Prepared prompt'}</summary>
                 <pre className="answer">{view.turns.find((x) => x.id === a.turnIds[0])?.text}</pre>
               </details>
               {t?.reply && (

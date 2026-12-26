@@ -1,3 +1,4 @@
+import { AgentError } from '../../src/shared/types/results';
 import { ChatPage } from '../../src/browser/content-side/chat/ChatPage';
 import { describe, expect, it, vi } from 'vitest';
 import { poolBriefing, isResearchConfig } from '../../src/research/loop/poolLaunch';
@@ -308,4 +309,37 @@ it('automatically dispatches eight exact prompts from an accessible transcript w
   } finally {
     document.body.replaceChildren();
   }
+});
+
+it('resumes eight known pre-click failures from the saved wave, without another coordinator prompt', async () => {
+  const h = await exactLoop({ waves: 1 });
+  const insert = h.world.insert.bind(h.world);
+  const timeout = vi.spyOn(h.world, 'insert').mockRejectedValue(new AgentError('TIMEOUT', 'synthetic editor timeout'));
+  await h.engine.launchPool(h.id, await input(h, 'adopt'));
+  await h.until(async () => (await h.engine.view(h.id)).assignments.filter(a => a.status === 'failed').length === 8);
+  expect(timeout).toHaveBeenCalledTimes(8);
+  expect((await h.engine.view(h.id)).assignments.every(a => a.error?.includes('Draft verification timed out'))).toBe(true);
+  expect(h.submitted()).toEqual([]);
+  timeout.mockImplementation(insert);
+  await h.engine.pause(h.id);
+  h.restart();
+  await h.engine.resume(h.id);
+  await h.until(async () => (await h.engine.view(h.id)).assignments.filter(a => a.status === 'completed').length === 8);
+  expect(h.submitted()).toEqual(h.rp.researchers.map((r, i) => ({ url: r.conversationUrl, text: promptOf(1, i) })));
+});
+
+it('does not rearm an exact turn on Resume when its send record is uncertain', async () => {
+  const h = await exactLoop({ waves: 1 });
+  const spy = vi.spyOn(h.world, 'insert').mockRejectedValue(new AgentError('TIMEOUT', 'synthetic timeout'));
+  await h.engine.launchPool(h.id, await input(h, 'adopt'));
+  await h.until(async () => (await h.engine.view(h.id)).assignments.filter(a => a.status === 'failed').length === 8);
+  await h.engine.pause(h.id);
+  const a = (await h.engine.view(h.id)).assignments.find(x => x.order === 1)!;
+  a.exact!.send!.state = 'unknown';
+  await h.repo.putAssignment(a);
+  spy.mockRestore();
+  await h.engine.resume(h.id);
+  for (let i = 0; i < 10; i++) await h.step();
+  expect(h.typed().some(call => call.text === a.prompt)).toBe(false);
+  expect(h.submitted().some(call => call.text === a.prompt)).toBe(false);
 });
