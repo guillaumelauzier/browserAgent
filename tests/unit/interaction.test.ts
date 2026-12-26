@@ -97,6 +97,58 @@ describe('TypingController', () => {
     expect(t.type(document.getElementById('ce')!, 'hello', { clear: true }).value).toBe('hello');
   });
 
+  describe('fields that take only a whole value (#447)', () => {
+    const field = (type: string, value = '') => {
+      document.body.innerHTML = `<input id="i" type="${type}" value="${value}">`;
+      const i = document.getElementById('i') as HTMLInputElement;
+      const events: string[] = [];
+      for (const t of ['input', 'change']) i.addEventListener(t, () => events.push(`${t} ${i.value}`));
+      return { i, events };
+    };
+    const type = (i: Element, text: string, clear = true) => new TypingController().type(i, text, { clear });
+
+    it.each([
+      ['date', '2025-01-02', '2026-04-01'], ['time', '01:00', '09:30'], ['month', '2025-01', '2026-04'], ['week', '2025-W01', '2026-W14'],
+      ['datetime-local', '2025-01-02T01:00', '2026-04-01T09:30'], ['number', '7', '-5'], ['number', '7', '1.5'], ['number', '7', '1e3'],
+    ])('%s: replaces %s with %s in one change', (kind, old, value) => {
+      for (const from of ['', old]) {
+        const { i, events } = field(kind, from);
+        expect(type(i, value)).toMatchObject({ value, expected: value, mode: 'replace' });
+        expect(i.value).toBe(value);
+        expect(events).toEqual([`input ${value}`, `change ${value}`]);
+      }
+    });
+
+    it('refuses a value the field does not accept, and leaves the field alone', () => {
+      for (const [kind, old, text] of [['date', '2025-01-02', '01/04/2026'], ['number', '7', 'abc'], ['time', '01:00', '9.30']] as const) {
+        const { i, events } = field(kind, old);
+        expect(() => type(i, text)).toThrowError(/not a complete value/);
+        expect(i.value).toBe(old);
+        expect(events).toEqual([]);
+      }
+    });
+
+    it('leaves no part of a number behind when the page blocks a key', () => {
+      const { i } = field('number', '7');
+      const keys: string[] = [];
+      i.addEventListener('keydown', (e) => {
+        keys.push(e.key);
+        if (e.key === '-') e.preventDefault();
+      });
+      const out = type(i, '-5');
+      expect(keys).toEqual(['-', '5']);
+      expect(i.value).toBe('7');
+      expect(out.value).not.toBe(out.expected);
+    });
+
+    it('says how the browser writes the value, adds to a number, and empties a field', () => {
+      expect(type(field('datetime-local').i, '2026-04-01 09:30').expected).toBe('2026-04-01T09:30');
+      expect(type(field('number').i, ' +42 ')).toMatchObject({ value: '42', expected: '42' });
+      expect(type(field('number', '1').i, '.5', false).value).toBe('1.5');
+      expect(type(field('date', '2025-01-02').i, '').value).toBe('');
+    });
+  });
+
   it('rejects non-editable targets', () => {
     document.body.innerHTML = '<p id="p">text</p>';
     expect(() => new TypingController().type(document.getElementById('p')!, 'x', { clear: true })).toThrowError(/not an editable/);

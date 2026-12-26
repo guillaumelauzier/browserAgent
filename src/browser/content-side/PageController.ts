@@ -176,7 +176,7 @@ export class PageController {
         const watch = this.watchSubmits();
         const outcome = this.typer.type(element, action.text, { clear: action.clear !== false });
         const implicit = watch.stop();
-        let verification = withImplicitSubmit(verifyTyping(action.text, outcome.value, outcome.mode), implicit, 'typing');
+        let verification = withImplicitSubmit(verifyTyping(outcome.expected ?? action.text, outcome.value, outcome.mode), implicit, 'typing');
         let changes: PageChangeSummary | undefined;
         if (action.pressEnter) {
           const obs = this.observer.start(outcome.element);

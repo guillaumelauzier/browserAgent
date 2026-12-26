@@ -26,7 +26,7 @@ An instruction whose every sentence the compiler understands (`compileInstructio
 | Control | Phrasings (examples) | Notes |
 |---|---|---|
 | text, email, tel, textarea | `Type "Synthetic Person" into the Full name field`, `Fill the Notes field with "…"` | Values may contain `. ` and apostrophes inside quotes. |
-| number | `Enter 42 into the Quantity field and verify its value` | Compared as numbers on read-back. |
+| number | `Enter 42 into the Quantity field and verify its value` | Compared as numbers on read-back. Entered as a whole, like date and time fields: the browser empties them while a value is incomplete (#447). |
 | native `<select>` | `Select Pro from the Plan dropdown and verify the selection` | By option label, then value; the label may differ from the value. |
 | checkbox | `Check the News checkbox`, `Uncheck the Updates checkbox`, `Ensure the first checkbox is checked` | Idempotent. |
 | radio | `Select the Express radio button` | A radio cannot be unchecked: refused at compile time. |
