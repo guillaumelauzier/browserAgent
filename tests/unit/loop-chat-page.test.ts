@@ -42,6 +42,77 @@ function mount(platform: Platform, opts: { ignoreClick?: boolean } = {}) {
   return send;
 }
 
+describe('current Perplexity submitted query bubbles (#33)', () => {
+  function userBubble(text: string, collapsed = true): HTMLElement {
+    const bubble = document.createElement('div');
+    bubble.className = 'group/user-bubble';
+    bubble.innerHTML = '<div><span>11:10 PM</span><button aria-label="Edit query"></button><button aria-label="Copy query"></button></div>' +
+      '<div><div><div class="overflow-hidden"></div>' +
+      (collapsed ? '<span data-testid="toggle-query-expand-button"><button>Read more</button></span>' : '') + '</div></div>';
+    bubble.querySelector('.overflow-hidden')!.textContent = text;
+    return bubble;
+  }
+  it('combines legacy and new turns; reads the entire collapsed query, not timestamp or expand controls', async () => {
+    mount('perplexity', { ignoreClick: true });
+    const text = 'Synthetic assignment ID: TASK-123\n\n' + 'Long synthetic paragraph. '.repeat(260) + '\nFinal unique sentence.';
+    const box = document.querySelector<HTMLTextAreaElement>('#ask-input')!;
+    box.value = text;
+    const click = vi.fn(() => {
+      document.body.insertBefore(userBubble(text), box);
+      box.value = '';
+    });
+    document.querySelector('button[data-testid="submit-button"]')!.addEventListener('click', click);
+    const page = new ChatPage(document, { submitConfirmMs: 200 });
+    expect(page.inspect('perplexity').userCount).toBe(1);
+    expect(await page.submit('perplexity', text)).toMatchObject({ sent: 'verified', userCount: 2 });
+    expect(click).toHaveBeenCalledOnce();
+    expect(page.inspect('perplexity')).toMatchObject({ userCount: 2, lastUserText: text.replace(/\s+/g, ' ').trim().slice(0, 500) });
+  });
+  it('wakes on a delayed query bubble instead of the full confirmation timeout', async () => {
+    mount('perplexity', { ignoreClick: true });
+    const text = 'Synthetic query '.repeat(400);
+    const box = document.querySelector<HTMLTextAreaElement>('#ask-input')!;
+    box.value = text;
+    document.querySelector('button[data-testid="submit-button"]')!.addEventListener('click', () => {
+      setTimeout(() => {
+        document.body.insertBefore(userBubble(text), box);
+        box.value = '';
+      }, 20);
+    });
+    const page = new ChatPage(document, { submitConfirmMs: 2000 });
+    const start = Date.now();
+    expect(await page.submit('perplexity', text)).toMatchObject({ sent: 'verified', userCount: 2 });
+    expect(Date.now() - start).toBeLessThan(1500);
+  });
+  it('does not acknowledge a matching prefix with a different tail, an old bubble, or a quoted bubble inside the response', async () => {
+    mount('perplexity', { ignoreClick: true });
+    const text = 'Synthetic research prompt '.repeat(250) + 'expected last sentence';
+    const box = document.querySelector<HTMLTextAreaElement>('#ask-input')!;
+    document.body.insertBefore(userBubble(text), box);
+    document.querySelector('[id^="markdown-content-"]')!.append(userBubble(text));
+    const page = new ChatPage(document, { submitConfirmMs: 50 });
+    expect(page.inspect('perplexity').userCount).toBe(2);
+    box.value = text;
+    const click = vi.fn(() => {
+      document.body.insertBefore(userBubble(text.replace('expected last sentence', 'different last sentence')), box);
+      box.value = '';
+    });
+    document.querySelector('button[data-testid="submit-button"]')!.addEventListener('click', click);
+    expect(await page.submit('perplexity', text)).toMatchObject({ sent: 'unclear', userCount: 3 });
+    expect(click).toHaveBeenCalledOnce();
+  });
+  it('reads a short bubble without the expansion control, but refuses an ambiguous message body', () => {
+    mount('perplexity', { ignoreClick: true });
+    const box = document.querySelector('#ask-input')!;
+    const short = userBubble('Short query', false);
+    document.body.insertBefore(short, box);
+    const page = new ChatPage(document);
+    expect(page.inspect('perplexity')).toMatchObject({ userCount: 2, lastUserText: 'Short query' });
+    short.append(document.createElement('div'));
+    expect(page.inspect('perplexity')).toMatchObject({ userCount: 2, lastUserText: '' });
+  });
+});
+
 describe('ChatPage (content side, 7.3)', () => {
   let page: ChatPage;
   beforeEach(() => {

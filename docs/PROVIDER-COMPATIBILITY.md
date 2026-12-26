@@ -192,3 +192,12 @@ An allowed answer is necessary, not sufficient: the domain policy, manual-only s
 For each capability record provider, interface/version/date, commit, fixture or authorized live test, expected/observed result, limitations and evidence. Use synthetic data and dedicated test folders; no paid live research without approval. A changed interface invalidates affected certification until retested. See #5, #32–#34, #41–#42.
 
 The opt-in smoke matrix harness, typed provider/Google error classification, OAuth scope verification and the sanitized evidence format are described in [real-service certification](REAL-SERVICE-CERTIFICATION.md#opt-in-smoke-matrix-harness-5). They are tested with synthetic replies only; no provider above is certified by them until the owner records live evidence.
+
+
+Perplexity submitted-query layout (observed browser markup, synthetic regression):
+query bubbles with Edit query / Copy query controls are recognized alongside
+legacy user-message selectors. Confirmation reads the body, excluding the
+timestamp and Read more control, and wakes when the posted message renders.
+A changed, ambiguous or incomplete body still cannot confirm a Send; never
+resend an uncertain submission automatically. Full live certification remains
+outstanding.
