@@ -145,10 +145,14 @@ describe('a finding of a journey', () => {
     await expect.poll(() => w.site.log.length).toBe(1);
     expect(w.retests.activeLabel()).toBeDefined();
     await w.retests.stop();
-    w.gate.release();
+    // The result does not wait for the journey, but the browser stays taken until it has cleared up.
     expect(await going).toMatchObject({ outcome: 'not-verified', reason: 'The run stopped before its end.' });
+    expect([w.retests.activeLabel(), w.service.activeLabel()]).toEqual([expect.any(String), expect.any(String)]);
+    w.gate.release();
+    await w.service.idle();
     expect(w.site.log).toEqual(['open /notes', 'click', 'open /reset']);
     expect(w.service.activeLabel()).toBeUndefined();
+    await expect.poll(() => w.retests.activeLabel()).toBeUndefined();
   });
 });
 
