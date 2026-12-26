@@ -34,6 +34,7 @@ import type { ProjectService } from '../projects/ProjectService';
 import { isCapabilityRequest, routeCapability } from './capabilityRoutes';
 import type { CapabilityRuns } from '../capabilities/CapabilityRuns';
 import { isQaRequest, routeQa, type QaDeps } from './qaRoutes';
+import { isApplicationSheetRequest, routeApplicationSheet, type ApplicationSheetDeps } from './applicationSheetRoutes';
 import { isCandidateRequest, routeCandidate, type CandidateDeps } from './candidateRoutes';
 import type { Diagnostics } from './diagnostics';
 import { BUILD_INFO, type BuildInfo } from '../shared/buildInfo';
@@ -63,6 +64,8 @@ export interface RouterDeps {
   workflows?: WorkflowDeps;
   /** CRM enrichment (#70). Absent: CRM requests are refused. */
   crm?: CrmDeps;
+  /** Application statuses in the owner's Sheet (#364). Absent: its requests are refused. */
+  applicationSheet?: ApplicationSheetDeps;
   /** Project memory review (M9, #10). Absent: memory requests are refused. */
   memory?: MemoryDeps;
   /** Project profiles and run plans (#344). Absent: project requests are refused. */
@@ -153,6 +156,10 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
   if (isCandidateRequest(req)) {
     if (!d.candidate) throw new AgentError('INVALID_STATE', 'The candidate profile is not available.', false);
     return routeCandidate(req, d.candidate);
+  }
+  if (isApplicationSheetRequest(req)) {
+    if (!d.applicationSheet) throw new AgentError('INVALID_STATE', 'The export is not available.', false);
+    return routeApplicationSheet(req, d.applicationSheet);
   }
   if (isWorkflowRequest(req)) {
     if (!d.workflows) throw new AgentError('INVALID_STATE', 'Workflows are not available.', false);

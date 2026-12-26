@@ -4,6 +4,7 @@ import { AgentError } from '../../../shared/types/results';
 import { request } from '../../api/client';
 import { Card } from '../primitives';
 import { ApplicationTracker } from './ApplicationReview';
+import { SheetExport } from './SheetExport';
 import { applicationLedger, pageInTab, type Applications } from './applications';
 
 const originOf = (url: string | undefined): string => {
@@ -48,6 +49,7 @@ export function ApplicationsCard({ applications }: { applications: Applications 
         onDecide={(id, decision, evidence) => void run(() => applicationLedger().ownerDecision(id, decision, evidence))}
         onRemove={(r) => confirm(`Remove “${r.title}” at ${r.employer} from the list? You are then no longer warned about applying to it twice.`) && void run(() => applicationLedger().remove(r.id))}
       />
+      {applications.records.length > 0 && <SheetExport records={applications.records} />}
     </Card>
   );
 }

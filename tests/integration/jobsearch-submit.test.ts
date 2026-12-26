@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { memoryArea } from '../../src/crm/store';
 import type { FormPage } from '../../src/jobsearch/application/draft';
-import { ApplicationLedger, exportStatuses, readReceipt, reconcile, reviewPayload, submitApproved, type ApplicationRecord, type JobContext, type SubmissionApproval } from '../../src/jobsearch/application/submission';
+import { ApplicationLedger, readReceipt, reconcile, reviewPayload, submitApproved, type ApplicationRecord, type JobContext, type SubmissionApproval } from '../../src/jobsearch/application/submission';
 import { AgentError } from '../../src/shared/types/results';
 import { documents, el, loadApplication, makePort, sends, target } from './jobFormFixture';
 
@@ -234,7 +234,7 @@ describe('receipts', () => {
 });
 
 describe('tracking', () => {
-  it('records the owner’s outcomes and exports only chosen, approved rows', async () => {
+  it('records the owner’s outcomes and exports only chosen ones, without answers', async () => {
     const w = world();
     answerWith(THANKS);
     const { id, approval } = await w.prepare();
@@ -242,13 +242,23 @@ describe('tracking', () => {
     await expect(w.ledger.ownerDecision(id, 'not_sent', 'x')).rejects.toThrow(AgentError);
     await expect(w.ledger.ownerDecision(id, 'rejected', ' ')).rejects.toThrow(AgentError);
     await w.ledger.ownerDecision(id, 'rejected', 'E-mail from the employer.');
-    const written: string[][][] = [];
-    const write = async (rows: string[][]) => { written.push(rows); };
-    const rows = await w.ledger.exportRows([id]);
-    await expect(exportStatuses(w.ledger, [id], undefined, write)).rejects.toMatchObject({ code: 'APPROVAL_REJECTED' });
-    expect(await exportStatuses(w.ledger, [id], rows, write)).toBe(1);
-    expect(written[0]![1]).toEqual(['Example Robotics GmbH', 'Data Engineer', 'REQ-12', 'rejected', '2027-01-15', '2027-01-15', 'AB-2027-77']);
-    expect(await w.ledger.exportRows([])).toHaveLength(1);
+    expect(await w.ledger.exportEntries([id])).toEqual([{ id, cells: ['Example Robotics GmbH', 'Data Engineer', 'REQ-12', 'rejected', '2027-01-15', '2027-01-15', 'AB-2027-77'] }]);
+    expect(await w.ledger.exportEntries([])).toEqual([]);
+  });
+  it('dates an application from the last time it was sent, also by hand', async () => {
+    let day = 0;
+    const ledger = new ApplicationLedger(memoryArea(), () => Date.UTC(2027, 0, ++day), () => 'app');
+    const { port } = makePort();
+    const c = ctx();
+    await ledger.open(c); // 1
+    const review = await reviewPayload(await port.read(), c);
+    await ledger.awaitApproval('app', review); // 2
+    await ledger.begin('app', review, { id: 'ok', fingerprint: review.fingerprint, approvedAt: 0 }); // 3
+    await ledger.notSent('app', 'Refused.'); // 4
+    expect((await ledger.exportEntries(['app']))[0]!.cells[4]).toBe('');
+    await ledger.ownerDecision('app', 'submitted', 'By hand.'); // 5
+    await ledger.ownerDecision('app', 'confirmed', 'E-mail.'); // 6
+    expect((await ledger.exportEntries(['app']))[0]!.cells.slice(3, 6)).toEqual(['confirmed', '2027-01-05', '2027-01-06']);
   });
   it('refuses records written by another version', async () => {
     const area = memoryArea();

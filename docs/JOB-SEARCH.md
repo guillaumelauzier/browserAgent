@@ -1,6 +1,6 @@
 # Job search and applications
 
-Status: **implemented and tested with synthetic fixtures**. Importing, matching, the list of approved answers, filling in a form and submitting it are on the **Applications** page. No live job board, employer site or Sheet has been used. Code: [`src/jobsearch/`](../src/jobsearch).
+Status: **implemented and tested with synthetic fixtures**. Importing, matching, the list of approved answers, filling in a form, submitting it and exporting statuses to a Google Sheet are on the **Applications** page. No live job board, employer site or Sheet has been used. Code: [`src/jobsearch/`](../src/jobsearch).
 
 The modules never open a page, contact an employer or submit anything on their own. Listing text is untrusted data: it is searched for facts and warnings and is never followed as an instruction.
 
@@ -103,7 +103,19 @@ An uncertain application is **never sent again automatically**. The owner opens 
 | uncertain | May have arrived |
 | rejected, withdrawn | Recorded by the owner; nothing is withdrawn automatically |
 
-The record is kept in `chrome.storage.local` under `jobApplications`: job, status, dates, evidence, document versions and a fingerprint, **not the answers**. It is shared by all profiles and stays when a profile is deleted; remove entries one by one. Side panels of several windows take turns through a browser lock. No page offers an export yet: `exportStatuses` writes only chosen rows the owner approved, through a Sheets writer the caller supplies.
+The record is kept in `chrome.storage.local` under `jobApplications`: job, status, dates, evidence, document versions and a fingerprint, **not the answers**. It is shared by all profiles and stays when a profile is deleted; remove entries one by one. Side panels of several windows take turns through a browser lock.
+
+### Statuses in a Google Sheet
+
+Code: [`statusSheet.ts`](../src/jobsearch/application/statusSheet.ts), [`applicationSheetRoutes.ts`](../src/background/applicationSheetRoutes.ts), [`SheetExport.tsx`](../src/ui/components/jobs/SheetExport.tsx). In **My applications**, open **Export to Google Sheets**, connect Google and link a spreadsheet you own.
+
+- **Its own worksheet.** The first approved export adds “Applications” with eight columns: employer, role, requisition, status, sent on, updated on, reference and Application ID. Other worksheets are not touched. A worksheet of that name that the export did not make stops it. It may be renamed later; it is found by its numeric ID.
+- **One row per application**, found by Application ID, with columns found by header. Rows and columns may be moved, and the owner's own columns stay.
+- **Preview, then write.** Every new and replaced value is shown. The approval covers exactly that list: if the Sheet or an application changed since, nothing is written. A cell someone edited in the Sheet is marked before it is replaced. An empty value never clears a cell, and a formula is never replaced.
+- **Read back.** Only rows found in the Sheet as approved count as written. Without a clear answer from Google nothing is sent again by itself, and new exports wait five minutes, because the write may still arrive.
+- **One account.** The link belongs to the Google account that made it. Another account is refused before anything is read.
+
+The spreadsheet's ID and title, the account's opaque ID and the exported values are kept in `chrome.storage.local` under `jobApplicationSheet`. **Use another** forgets them; the Sheet stays as it is. The audit log keeps counts only. Everyone who can open the spreadsheet sees the rows. At most 500 applications per export.
 
 Limits: a file is recognized by its name, because a page does not reveal the content of a file the owner attached. Receipts are recognized in five languages by fixed phrases, so an unusual wording stays uncertain. E-mail confirmations are not read.
 
