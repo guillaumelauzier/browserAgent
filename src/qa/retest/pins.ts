@@ -2,6 +2,7 @@
  * The conditions of a test result (#357). Two results can be compared only
  * when all of them except the build are known and equal.
  */
+import type { JourneyRef } from '../findings/contract';
 import type { ObservationData } from '../findings/redact';
 import { redactText } from '../findings/text';
 
@@ -24,7 +25,7 @@ const COMMIT_RE = /^(?=.*[a-f])[0-9a-f]{7,40}$/;
 export const isBuildName = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/.test(v) && isKnownBuild(v) && (COMMIT_RE.test(v) || redactText(v, 200) === v);
 
 /** Words that name no particular build are the same as none. */
-export const isKnownBuild = (b: string): boolean => !!b.trim() && !/^(?:unknown|none|n\/?a|latest|current|dev|\W+|\[.*\])$/i.test(b.trim());
+export const isKnownBuild = (b: string): boolean => !!b.trim() && !/^(?:unknown|not (?:stated|known|set)|none|n\/?a|latest|current|dev|\W+|\[.*\])$/i.test(b.trim());
 
 /** A short commit hash names the same build as the long one. */
 export function sameBuild(a: string, b: string): boolean {
@@ -64,6 +65,9 @@ export interface RunConditions {
 
 export const audiencePin = (c: Pick<RunConditions, 'audienceId' | 'audienceVersion'>, label: string): string => (c.audienceId && c.audienceVersion ? JSON.stringify([c.audienceId, c.audienceVersion, label]) : '');
 
+/** A journey is its own test: its version and content take the place of what the owner entered for the other checks. */
+export const journeyTestVersion = (j: Pick<JourneyRef, 'id' | 'version' | 'digest'>): string => `journey ${j.id} v${j.version} ${j.digest.slice(0, 12)}`;
+
 /** The conditions of one observation of a saved run. */
 export function pinsOf(o: ObservationData, c: RunConditions | undefined): Pins {
   return {
@@ -74,6 +78,6 @@ export function pinsOf(o: ObservationData, c: RunConditions | undefined): Pins {
     viewport: `${o.viewport.width}x${o.viewport.height}`,
     audience: c ? audiencePin(c, o.audience.label) : '',
     userState: o.userState,
-    testVersion: c?.testVersion ?? '',
+    testVersion: o.journey ? journeyTestVersion(o.journey) : (c?.testVersion ?? ''),
   };
 }

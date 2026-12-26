@@ -114,6 +114,25 @@ describe('RunPanel', () => {
     expect(run.textContent).not.toContain('Open the reports');
   });
 
+  it('maps a site: its own fields, critical routes, and what was not opened and why', async () => {
+    w.pages['/'] = { links: ['/pricing', '/gone', '/logout'] };
+    w.pages['/gone'] = { status: 404 };
+    await fill('Goal', 'Find all pages of this site');
+    await press('Fill in the form');
+    expect(host.textContent).not.toContain('Seconds per page');
+    await fill('Pages to open, at most', '3');
+    await fill('Critical routes', '/pricing\n/nowhere/*');
+    await press('Review the plan');
+    expect(review()!.textContent).toContain('Critical routes first: /pricing, /nowhere/*.');
+    await press('Approve and start in the active tab');
+    await waitForRun('Finished');
+    const map = host.querySelector('[data-testid=site-map]')!;
+    for (const part of ['2 opened, 1 left out, 1 not reachable', '/pricing: opened', '/nowhere/*: not found', 'The server answered with status 404.', 'Linked from https://alpha.example.test/ ("/gone")', '1 left out: ']) expect(map.textContent).toContain(part);
+    // Addresses from the site are text, never links.
+    expect(map.querySelector('a')).toBeNull();
+    expect(host.textContent).not.toContain('of 1 pages done');
+  });
+
   it('runs in background tabs when the owner chooses it, and remembers the choice', async () => {
     const box = () => field('Check several pages at once');
     expect(box().checked).toBe(false);
@@ -147,6 +166,13 @@ describe('RunPanel', () => {
     await act(async () => box('Check several pages at once').click());
     expect(box('Take a picture of each page').checked).toBe(false);
     expect(review()).toBeNull();
+    await act(async () => box('Take a picture of each page').click());
+    await fill('Kind of run', 'site_map');
+    expect(host.textContent).not.toContain('Take a picture');
+    expect(host.textContent).not.toContain('Check several pages at once');
+    await press('Review the plan');
+    expect(review()!.textContent).not.toContain('Takes one picture');
+    expect(w.shots()).toBe(0);
   });
 
   it('offers no start for a kind of run that is not available', async () => {
@@ -204,9 +230,12 @@ describe('RunPanel', () => {
     await press('Stop run');
     await waitForRun('1 not checked');
     expect(host.textContent).toContain('1 not checked');
-    open();
+    await act(async () => open());
     await press('Review unfinished pages again');
-    expect(review()!.textContent).toContain(`Start pages: ${w.site('alpha', '/b')}`);
+    await vi.waitFor(async () => {
+      await settle();
+      expect(review()?.textContent).toContain(`Start pages: ${w.site('alpha', '/b')}`);
+    }, { timeout: 2000, interval: 20 });
     expect(review()!.textContent).not.toContain(`${w.site('alpha', '/a')},`);
   });
 });

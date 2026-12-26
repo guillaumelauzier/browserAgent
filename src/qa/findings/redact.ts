@@ -10,7 +10,7 @@
  */
 import { scrubSecrets } from '../../security/credentials';
 import { uncovered, type Rect } from '../../vision/screenshotBoundary';
-import { BASES, CONFIDENCES, REACHES, SEVERITIES, isProjectKey, type Basis, type Confidence, type RawEvidence, type RawObservation, type Reach, type Severity } from './contract';
+import { BASES, CONFIDENCES, REACHES, SEVERITIES, isProjectKey, type Basis, type Confidence, type JourneyRef, type RawEvidence, type RawObservation, type Reach, type Severity } from './contract';
 import { redactText, routeTemplate, valueMask, UNKNOWN_ROUTE, WITHHELD_TEXT, type ValueMask } from './text';
 
 declare const redacted: unique symbol;
@@ -66,6 +66,7 @@ export interface ObservationData {
   /** Names of the fields that held customer data. The values are not kept. */
   readonly formFields: readonly string[];
   readonly evidence: readonly EvidenceData[];
+  readonly journey?: Readonly<JourneyRef>;
 }
 export type RedactedObservation = Redacted<ObservationData>;
 
@@ -84,6 +85,8 @@ export type RedactionResult<T> = { ok: true; value: T } | { ok: false; reason: s
 
 const MAX = { name: 120, title: 160, short: 200, text: 1000, step: 300, evidence: 2000 };
 const MAX_STEPS = 30;
+/** The language tags an observation takes. */
+export const LOCALE_RE = /^[a-z]{2,3}(?:-[A-Za-z]{4})?(?:-[A-Z]{2})?$/;
 const MAX_EVIDENCE = 20;
 const MAX_FIELDS = 50;
 
@@ -170,6 +173,11 @@ function redactEvidence(e: RawEvidence, text: (v: unknown, max: number) => strin
   return { kind: 'image', ref: e.mask.maskedRef, note: text(e.note, MAX.short), maskedRegions: regions.length };
 }
 
+function journeyRef(j: JourneyRef, mask: ValueMask): JourneyRef {
+  if (typeof j.digest !== 'string' || !/^[0-9a-f]{32}$/.test(j.digest)) refuse('The journey digest is not valid.');
+  return { id: stableName(j.id, 'journey ID', mask), version: count(j.version, 'journey version'), digest: j.digest, step: stableName(j.step, 'journey step', mask) };
+}
+
 /** The fields a raw and a stored observation share. The caller supplies the three that differ. */
 type Common = Omit<RawObservation, 'url' | 'formValues' | 'evidence'>;
 
@@ -181,7 +189,7 @@ function observationData(o: Common, own: Pick<ObservationData, 'route' | 'formFi
   const steps = o.steps.map((s) => text(s, MAX.step));
   const name = o.viewport.name === undefined ? undefined : text(o.viewport.name, MAX.name);
   const workaround = o.workaround === undefined ? undefined : text(o.workaround, MAX.text);
-  if (o.locale !== undefined && !/^[a-z]{2,3}(?:-[A-Za-z]{4})?(?:-[A-Z]{2})?$/.test(o.locale)) refuse('The locale is not a language tag.');
+  if (o.locale !== undefined && !LOCALE_RE.test(o.locale)) refuse('The locale is not a language tag.');
   return {
     id: safeId(o.id, 'observation ID'),
     runId: safeId(o.runId, 'run ID'),
@@ -210,6 +218,7 @@ function observationData(o: Common, own: Pick<ObservationData, 'route' | 'formFi
     observedAt: count(o.observedAt, 'observation time'),
     formFields: own.formFields,
     evidence: own.evidence,
+    ...(o.journey !== undefined ? { journey: journeyRef(o.journey, whole) } : {}),
   };
 }
 

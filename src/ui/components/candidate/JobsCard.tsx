@@ -12,6 +12,7 @@ import { JOB_SOURCES } from '../../../jobsearch/sources';
 import { importListings, MAX_IMPORT_CHARS, MAX_IMPORT_LISTINGS } from '../../../jobsearch/sources/importer';
 import { Badge, Button, Card, Field, Select, TextArea } from '../primitives';
 import { formAnswers, matchFacts, type AnswerProblem } from './jobFacts';
+import type { JobToApply } from './FormFillCard';
 import { factLabel, LANGUAGE_LABEL, PROBLEM_TEXT } from './labels';
 
 export type JobForDraft = Pick<DraftInput, 'role' | 'employer' | 'listing'>;
@@ -30,7 +31,7 @@ function forDraft(l: JobListing): JobForDraft {
   return { role: l.title, employer: l.employer, listing: [...l.requirements.map((r) => r.text), ...l.skills].map((t) => `- ${t}`).join('\n') };
 }
 
-function Job({ job, fact, onDraft }: { job: RankedJob; fact: (id: string) => string; onDraft: (j: JobForDraft) => void }) {
+function Job({ job, fact, onDraft, onApply }: { job: RankedJob; fact: (id: string) => string; onDraft: (j: JobForDraft) => void; onApply: (j: JobToApply) => void }) {
   const l = job.group.primary;
   const fit = FIT[job.match.fit];
   return (
@@ -61,14 +62,17 @@ function Job({ job, fact, onDraft }: { job: RankedJob; fact: (id: string) => str
           <div key={c.field} className="muted">The sources disagree on {c.field}: {c.values.join(' / ')}</div>
         ))}
         {l.deadline.dates[0] && <div className="muted">Apply by {l.deadline.dates.join(' or ')}</div>}
-        <Button size="sm" onClick={() => onDraft(forDraft(l))}>Use for a draft</Button>
+        <div className="row wrap">
+          <Button size="sm" onClick={() => onDraft(forDraft(l))}>Use for a draft</Button>
+          <Button size="sm" onClick={() => onApply({ title: l.title, employer: l.employer, ...(l.requisitionId && { requisitionId: l.requisitionId }) })}>Fill in its form</Button>
+        </div>
       </div>
     </details>
   );
 }
 
 /** Jobs the owner brings, compared with verified facts (#362, #365, #366). Kept in this page only. */
-export function JobsCard({ view, onDraft }: { view: CandidateView; onDraft: (j: JobForDraft) => void }) {
+export function JobsCard({ view, onDraft, onApply }: { view: CandidateView; onDraft: (j: JobForDraft) => void; onApply: (j: JobToApply) => void }) {
   const [market, setMarket] = useState<Market>('europe');
   const [sourceId, setSourceId] = useState(sourcesFor('europe')[0]!.id);
   const [text, setText] = useState('');
@@ -148,13 +152,13 @@ export function JobsCard({ view, onDraft }: { view: CandidateView; onDraft: (j: 
       {result.jobs.length > 0 && (
         <div className="stack" data-testid="job-shortlist">
           <strong>Best match first</strong>
-          {result.jobs.map((j) => <Job key={j.group.id} job={j} fact={fact} onDraft={onDraft} />)}
+          {result.jobs.map((j) => <Job key={j.group.id} job={j} fact={fact} onDraft={onDraft} onApply={onApply} />)}
         </div>
       )}
       {result.review.length > 0 && (
         <div className="stack" data-testid="job-review">
           <strong>Check these first</strong>
-          {result.review.map((j) => <Job key={j.group.id} job={j} fact={fact} onDraft={onDraft} />)}
+          {result.review.map((j) => <Job key={j.group.id} job={j} fact={fact} onDraft={onDraft} onApply={onApply} />)}
         </div>
       )}
       {result.possibleDuplicates.map((p) => (
@@ -193,7 +197,7 @@ export function AnswersCard({ view }: { view: CandidateView }) {
   const rows = manualHandoff(answers.facts, answers.documents);
   return (
     <Card title="Answers for application forms">
-      <div className="muted small">Verified facts permitted for application forms, and your approved files. Copy them yourself: no form is filled in from here.</div>
+      <div className="muted small">Verified facts permitted for application forms, and your approved files. Copy them yourself, or choose “Fill in its form” on a job.</div>
       <Field label="Form language">
         <Select value={language} onChange={(e) => setLanguage(e.target.value as DraftLanguage)}>
           {DRAFT_LANGUAGES.map((l) => (

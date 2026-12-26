@@ -15,7 +15,7 @@ import { pathToFileURL } from 'node:url';
 
 /** Seconds on a GitHub runner, from the log of a run on main (2026-12-23). Only files well above DEFAULT need an entry. */
 const SECONDS = {
-  'qa-visual': 212, 'research-pool-wave': 169, 'qa-runtime': 86, 'qa-journeys': 83, 'research-loop': 66, data: 60,
+  'qa-visual': 212, 'qa-certify-loop': 160, 'research-pool-wave': 169, 'qa-runtime': 86, 'qa-journeys': 83, 'research-loop': 66, data: 60,
   workflows: 55, 'research-loop-confirmation': 44, 'session-tabs-prefs': 43, 'qa-a11y': 38, 'capability-runs': 33,
   'qa-benchmark': 32, delegation: 31, 'browser-control': 30,
 };

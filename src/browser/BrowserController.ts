@@ -89,6 +89,12 @@ export interface ExecuteOptions {
   projectRun?: ProjectRunRef;
   /** Snapshots only (#346): the page may answer from the observation it holds for this scope, once checked (SnapshotOptions.reuse). */
   observation?: { scope: string; waitMs?: number };
+  /**
+   * The action handles candidate data (#363): the timeline, the audit log and
+   * the log keep what was done and where, never an answer or page content. The
+   * caller still receives the full result, and policy and approvals are the same.
+   */
+  confidential?: boolean;
 }
 
 /**
@@ -116,25 +122,26 @@ export class BrowserController {
     /** Set when the action targets an element inside an embedded frame. */
     let frame: (FrameTarget & { url: string }) | undefined;
     let target: ResolvedElement | undefined;
-    const summary = summarize(action);
+    const summary = summarize(opts.confidential ? concealed(action) : action);
 
     const finish = async (partial: Omit<ActionResult, 'action' | 'timestamp' | 'durationMs'>, outcome: AuditEntry['outcome']): Promise<ActionResult> => {
       const result: ActionResult = { ...partial, action, timestamp: started, durationMs: this.now() - started, approvalWaitMs };
       if (target && !result.target) result.target = target;
       const phase: TimelinePhase = outcome === 'success' ? 'completed' : outcome === 'failure' ? 'failed' : 'blocked';
-      this.timeline(executionId, phase, summaryWithTarget(summary, result.target), opts.initiator, risk, result);
+      if (opts.confidential) this.timeline(executionId, phase, summary, opts.initiator, risk);
+      else this.timeline(executionId, phase, summaryWithTarget(summary, result.target), opts.initiator, risk, result);
       await this.auditSafe({
         timestamp: started,
         executionId,
         initiator: opts.initiator,
         actionType: action.type,
-        action: redactAction(action),
+        action: redactAction(opts.confidential ? concealed(action) : action),
         ...(originFor(action, tab, frame?.url) !== undefined && { origin: originFor(action, tab, frame?.url) }),
         risk,
         outcome,
         ...(result.success && { verification: result.verification.status }),
         ...(result.error && { errorCode: result.error.code }),
-        ...(result.target && { targetSummary: `${result.target.role} "${result.target.name}"` }),
+        ...(result.target && { targetSummary: opts.confidential ? result.target.role : `${result.target.role} "${result.target.name}"` }),
       });
       return result;
     };
@@ -231,7 +238,7 @@ export class BrowserController {
           const info = await this.deps.content.request(tab.id, { type: 'pageInfo' }, TIMEOUTS.action, frame).catch(() => undefined);
           if (info?.documentId) before.documentId = info.documentId;
         }
-        const approved = await this.awaitApproval(executionId, action, decision, tab, target, opts.initiator, settings.approvalTimeoutMs, frame?.url);
+        const approved = await this.awaitApproval(executionId, action, decision, tab, target, opts.initiator, settings.approvalTimeoutMs, frame?.url, opts.confidential ? summary : undefined);
         approvalWaitMs = approved.waitMs;
         if (!approved.approved) {
           return await fail(new AgentError('APPROVAL_REJECTED', approved.reason === 'timeout' ? 'Approval timed out; the action was not performed.' : 'The action was rejected.', false), 'rejected');
@@ -267,7 +274,7 @@ export class BrowserController {
       if (PAGE_LOADS.has(action.type)) await inScope('landed', { landed: out.result as TabInfo });
       return await finish({ success: true, verification: out.verification, ...(out.result !== undefined && { result: out.result }), ...(out.target && { target: out.target }), ...(decision.requiresApproval && { approved: true as const }) }, 'success');
     } catch (err) {
-      log.warn('action failed', { type: action.type, error: toActionError(err).message });
+      log.warn('action failed', { type: action.type, error: opts.confidential ? toActionError(err).code : toActionError(err).message });
       return fail(err, risk === 'blocked' ? 'blocked' : 'failure');
     }
   }
@@ -308,6 +315,8 @@ export class BrowserController {
     initiator: Initiator,
     timeoutMs: number,
     frameUrl?: string,
+    /** Kept in the timeline instead of the prompt's own text, which shows the owner the answer. */
+    timelineSummary?: string,
   ) {
     const origin = originFor(action, tab, frameUrl);
     const where = origin ? ` on ${hostnameOf(origin)}${frameUrl && tab?.url ? ` (in a frame of ${hostnameOf(originOf(tab.url))})` : ''}` : '';
@@ -326,7 +335,7 @@ export class BrowserController {
     }
     const requestedAt = this.now();
     const { outcome } = this.deps.approvals.request(req, timeoutMs);
-    this.timeline(executionId, 'awaiting_approval', req.summary, initiator, decision.level);
+    this.timeline(executionId, 'awaiting_approval', timelineSummary ?? req.summary, initiator, decision.level);
     const decisionResult = await outcome;
     return { ...decisionResult, waitMs: Math.max(0, this.now() - requestedAt) };
   }
@@ -598,6 +607,12 @@ function originFor(action: BrowserAction, tab: TabInfo | undefined, frameUrl?: s
   if (frameUrl) return originOf(frameUrl);
   if (action.type === 'navigate' || action.type === 'openTab') return originOf(normalizeNavigableUrl(action.url) ?? undefined);
   return originOf(tab?.url);
+}
+
+/** The action without the answer it carries. The length of typed text stays. */
+function concealed(a: BrowserAction): BrowserAction {
+  if (a.type === 'type') return { ...a, text: '•'.repeat(a.text.length) };
+  return a.type === 'select' ? { ...a, value: '[hidden]' } : a;
 }
 
 export function summarize(a: BrowserAction): string {

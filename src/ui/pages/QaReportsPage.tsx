@@ -10,6 +10,7 @@ import { Badge, Button, Card, Empty, Field, Select } from '../components/primiti
 import { ExportPanel } from '../components/qa/ExportPanel';
 import { PicturesPanel } from '../components/qa/PicturesPanel';
 import { FindingItem } from '../components/qa/FindingItem';
+import { JourneyPanel } from '../components/qa/JourneyPanel';
 import { RetestOverview, useRetestState } from '../components/qa/RetestOverview';
 import { RetestPanel } from '../components/qa/RetestPanel';
 import { errText } from '../components/research/labels';
@@ -230,7 +231,7 @@ export function QaReportsPage() {
       <Card title="QA reports">
         <div className="stack">
           {runs?.length === 0 && (
-            <Empty title="No runs yet">A finished QA test run will appear here. This version cannot start one yet. You can import a report that was exported as JSON.</Empty>
+            <Empty title="No runs yet">Reports of the quick smoke check, the full UX audit and your journeys appear here. You can also import a report that was exported as JSON.</Empty>
           )}
           {runs && runs.length > 0 && (
             <ul className="task-list" aria-label="Runs">
@@ -267,6 +268,12 @@ export function QaReportsPage() {
           </div>
         </div>
       </Card>
+      <JourneyPanel
+        onReport={(runId) => {
+          load();
+          if (runId) setOpen(runId);
+        }}
+      />
       {open && (
         <Report key={open} runId={open} version={retests.version}>
           <RetestPanel runId={open} state={retests.state} onChanged={() => void retests.load()} />

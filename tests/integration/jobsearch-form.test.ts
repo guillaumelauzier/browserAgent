@@ -1,8 +1,11 @@
 /** Preparing an application (#363) through the real browser layer on a synthetic page in jsdom. Not live-certified. */
 import { beforeEach, describe, expect, it } from 'vitest';
 import { fieldsOf } from '../../src/jobsearch/application/browserForm';
-import { fillStep, goToNextStep, manualHandoff, planStep, type FormPort, type StepPlan, type TransmissionKind } from '../../src/jobsearch/application/draft';
+import { fillStep, goToNextStep, manualHandoff, planStep, withoutFields, type FormPort, type StepPlan, type TransmissionKind } from '../../src/jobsearch/application/draft';
 import { factFor, isFinalSubmit, isNextStep, ownerOnly } from '../../src/jobsearch/application/fields';
+import { formSite } from '../../src/jobsearch/application/site';
+import { configureLogging, recentLogs } from '../../src/shared/logging/logger';
+import { stoppable } from '../../src/ui/components/candidate/FormFillCard';
 import { documents, el, facts, loadApplication, makePort, sends, target } from './jobFormFixture';
 
 const KNOWN = ['first', 'last', 'email', 'phone', 'street', 'zip', 'city', 'canton', 'country', 'linkedin', 'github', 'site', 'employer', 'jobtitle', 'years', 'degree', 'uni', 'notice-period', 'heard', 'why'];
@@ -215,4 +218,71 @@ describe('field recognition', () => {
   it('never reads the value of a password field', () => {
     expect(fieldsOf([{ ref: 'e1', role: 'textbox', name: 'Password', tag: 'input', type: 'password', value: 'secret', sensitiveField: 'password', editable: true, visible: true, inViewport: true, box: { x: 0, y: 0, width: 1, height: 1 } }])).toMatchObject([{ value: '', sensitive: true }]);
   });
+});
+
+describe('answers stay out of the records', () => {
+  const ANSWERS = ['ada@example.test', 'I like robots.', 'Zurich', 'Switzerland', 'Master'];
+  it('keeps no answer in the timeline, the audit log or the log, and still says what was done', async () => {
+    configureLogging({ level: 'debug', sinks: [] });
+    const { port, audit, timeline } = makePort({}, true);
+    const p = await plan(port);
+    expect((await fill(port, p)).verified).toHaveLength(20);
+    // A failing action too: its message may quote the answer.
+    await expect(port.select(p.entries.find((e) => e.label.startsWith('Country'))!.field, 'Zurich')).rejects.toThrow();
+    const records = { timeline, audit: audit.entries, log: recentLogs() };
+    for (const [where, r] of Object.entries(records)) for (const a of ANSWERS) expect(JSON.stringify(r), `${where}: ${a}`).not.toContain(a);
+    expect(audit.entries.filter((e) => e.actionType === 'type' && e.outcome === 'success')).toHaveLength(18);
+    expect(audit.entries.find((e) => e.actionType === 'type')).toMatchObject({ action: { text: '[3 chars]' }, origin: document.location.origin, targetSummary: 'textbox' });
+    expect(audit.entries.find((e) => e.actionType === 'select')).toMatchObject({ action: { value: '[hidden]' } });
+  });
+  it('other actions are recorded as before', async () => {
+    const { port, audit, timeline } = makePort();
+    await fill(port, await plan(port));
+    expect(JSON.stringify(timeline)).toContain('Zurich');
+    expect(audit.entries.find((e) => e.actionType === 'select')).toMatchObject({ action: { value: 'Switzerland' } });
+  });
+});
+
+describe('leaving a field out', () => {
+  it('is a different plan, and that field is not touched', async () => {
+    const { port } = makePort();
+    const p = await plan(port);
+    const city = p.entries.find((e) => e.label.startsWith('City'))!;
+    const less = withoutFields(p, new Set([city.field]));
+    expect(less.id).not.toBe(p.id);
+    expect((await fillStep(port, target(), facts(), documents(), less, { planId: p.id, allow: [] })).stopped?.reason).toBe('not_authorized');
+    expect((await fill(port, less)).verified).toHaveLength(19);
+    expect([el('city').value, el('zip').value]).toEqual(['', '8000']);
+  });
+});
+
+describe('stopping', () => {
+  it('changes nothing after Stop, keeps what was typed, and never presses a button', async () => {
+    const { port, performed } = makePort();
+    const guarded = stoppable(port, () => performed.length >= 2);
+    const p = await plan(guarded);
+    await expect(fill(guarded, p)).rejects.toThrow('You stopped it.');
+    expect([el('first').value, el('last').value, el('email').value, performed.length]).toEqual(['Ada', 'Sample', '', 2]);
+    await expect(guarded.click('any')).rejects.toThrow('never presses');
+    expect(sends()).toEqual([]);
+  });
+});
+
+describe('where a form may be filled in', () => {
+  const at = (url?: string) => formSite(url, 'Example Robotics GmbH', Date.parse('2026-12-23'));
+  it.each([
+    ['https://careers.example.test/apply/12?x=1', 'https://careers.example.test'],
+    ['http://127.0.0.1:4173/form.html', 'http://127.0.0.1:4173'],
+  ])('%s: the owner confirms the site', (url, origin) => expect(at(url)).toEqual({ mode: 'confirm', origin }));
+  it.each([
+    ['https://www.linkedin.com/jobs/view/1', 'manual-only'],
+    ['https://de.indeed.com/viewjob?jk=1', 'job board'],
+    ['https://nl.indeed.com/viewjob?jk=1', 'job board'],
+    ['https://www.jobs.ch/de/stellen/1', 'job board'],
+    ['https://www.reed.co.uk/jobs/1', 'job board'],
+    ['http://careers.example.test/apply', 'not encrypted'],
+    ['http://127.0.0.1.example.test/apply', 'not encrypted'],
+    ['chrome://extensions', 'Open the application form'],
+    [undefined, 'Open the application form'],
+  ])('%s: by hand', (url, reason) => expect(at(url)).toMatchObject({ mode: 'manual', reason: expect.stringContaining(reason) }));
 });

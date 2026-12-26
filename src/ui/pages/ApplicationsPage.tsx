@@ -5,12 +5,13 @@ import { request } from '../api/client';
 import { DraftCard, SavedDrafts } from '../components/candidate/DraftsCard';
 import { FactsCard } from '../components/candidate/FactsCard';
 import { FilesCard, ImportCard } from '../components/candidate/FilesCard';
+import { FormFillCard, type JobToApply } from '../components/candidate/FormFillCard';
 import { AnswersCard, JobsCard, type JobForDraft } from '../components/candidate/JobsCard';
 import { errText, saveFile, type Run } from '../components/candidate/labels';
 import { ConfirmedExportButton, LOCAL_STORAGE_NOTE } from '../components/ExportWarning';
 import { Button, Card, Input, Select } from '../components/primitives';
 
-/** Applications (#342, #362): the owner's candidate profile, the jobs compared with it and the drafts made from it. Nothing here is sent anywhere. */
+/** Applications (#342, #362): the owner's candidate profile, the jobs compared with it and the drafts made from it. Only the form card touches a page, after the owner approved it (#363). */
 export function ApplicationsPage() {
   const [profiles, setProfiles] = useState<CandidateProfile[]>([]);
   const [profileId, setProfileId] = useState('');
@@ -19,6 +20,8 @@ export function ApplicationsPage() {
   const [error, setError] = useState('');
   /** The job a new draft starts from. A new number starts a new draft form. */
   const [job, setJob] = useState<{ n: number; profileId: string; data: JobForDraft } | null>(null);
+  /** The job whose form is being filled in, for one profile. */
+  const [apply, setApply] = useState<{ n: number; profileId: string; job: JobToApply } | null>(null);
   const draftJob = job && job.profileId === profileId ? job : null;
   /** The profile on screen: a slow answer for another one is dropped, never shown under this name. */
   const wanted = useRef('');
@@ -61,7 +64,7 @@ export function ApplicationsPage() {
   return (
     <div className="stack">
       <Card title="Candidate profile">
-        <div className="muted small">Kept apart from the CRM, tasks, logs and diagnostics. Nothing is sent to a model, a site or an employer.</div>
+        <div className="muted small">Kept apart from the CRM, tasks, logs and diagnostics. Nothing is sent to a model. A form on an employer’s site receives only the answers you approve for it.</div>
         <div className="muted small">{LOCAL_STORAGE_NOTE}</div>
         {profiles.length > 0 && (
           <Select value={profileId} onChange={(e) => void show(e.target.value).catch((err: unknown) => setError(errText(err)))} aria-label="Candidate profile">
@@ -98,7 +101,8 @@ export function ApplicationsPage() {
           <FactsCard view={view} run={run} />
           <FilesCard view={view} run={run} />
           <ImportCard view={view} run={run} />
-          <JobsCard view={view} onDraft={(data) => setJob({ n: (job?.n ?? 0) + 1, profileId: view.profile.id, data })} />
+          <JobsCard view={view} onDraft={(data) => setJob({ n: (job?.n ?? 0) + 1, profileId: view.profile.id, data })} onApply={(j) => setApply({ n: (apply?.n ?? 0) + 1, profileId: view.profile.id, job: j })} />
+          {apply?.profileId === view.profile.id && <FormFillCard key={apply.n} view={view} job={apply.job} onClose={() => setApply(null)} />}
           <DraftCard key={draftJob?.n ?? 0} view={view} run={run} job={draftJob?.data} />
           <AnswersCard view={view} />
           <SavedDrafts view={view} run={run} />

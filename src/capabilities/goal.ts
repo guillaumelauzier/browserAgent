@@ -19,6 +19,7 @@ const KINDS: readonly [CapabilityId, RegExp][] = [
   ['retest', /\bre-?(?:test|check)\b/i],
   ['quick_smoke', /\bsmoke\b|\bquick(?:ly)?\s+(?:check|test|look)|\b(?:check|test)\b.*\bquickly\b/i],
   ['ux_audit', /\baudit\b|\bux\b|\busability\b/i],
+  ['site_map', /\bsite ?map\b|\bcoverage\b|\bmap\b.*\b(?:site|pages|routes)\b|\b(?:discover|find|list)\b.*\b(?:pages|routes)\b/i],
   ['crm_review', /\bcrm\b|\bconnections\b|\bcontacts\b/i],
   ['job_shortlist', /\bjobs?\b|\bcover letters?\b|\bcv\b/i],
   ['business_research', /\bcompetitors?\b|\bpartners?\b|\bcompan(?:y|ies)\b|\bregist(?:er|ry)\b/i],

@@ -58,6 +58,7 @@ import type { CapabilityRequest, CapabilityResponseMap } from './capabilityMessa
 import type { CapabilityRunView } from '../../capabilities/types';
 import type { QaRequest, QaResponseMap } from './qaMessages';
 import type { QaPictureRequest, QaPictureResponseMap } from './qaPictureMessages';
+import type { QaJourneyRequest, QaJourneyResponseMap } from './qaJourneyMessages';
 import type { QaRetestRequest, QaRetestResponseMap } from './qaRetestMessages';
 import type { BuildInfo } from '../buildInfo';
 import type { DiagnosticsFile, SelfTestResult } from './diagnostics';
@@ -73,7 +74,7 @@ export type Envelope<T> = { ok: true; data: T } | { ok: false; error: ActionErro
 export type Initiator = 'user' | 'agent' | 'workflow';
 
 export type UiRequest =
-  | { type: 'executeAction'; action: BrowserAction; initiator: Initiator }
+  | { type: 'executeAction'; action: BrowserAction; initiator: Initiator; /** Candidate data (#363): keep it out of the timeline and the logs. */ confidential?: boolean }
   | { type: 'getActiveTab' }
   | { type: 'getSettings' }
   | { type: 'updateSettings'; patch: SettingsPatch }
@@ -342,6 +343,7 @@ export type UiRequest =
   | QaIssueRequest
   // Retests of QA findings (#357).
   | QaRetestRequest
+  | QaJourneyRequest
   // Pictures of the visual checks (#350).
   | QaPictureRequest
   // Project profiles and run plans (#344).
@@ -351,7 +353,7 @@ export type UiRequest =
   // Candidate profile (#342).
   | CandidateRequest;
 
-export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap, QaResponseMap, QaIssueResponseMap, QaRetestResponseMap, QaPictureResponseMap, CapabilityResponseMap, CandidateResponseMap {
+export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap, QaResponseMap, QaIssueResponseMap, QaRetestResponseMap, QaJourneyResponseMap, QaPictureResponseMap, CapabilityResponseMap, CandidateResponseMap {
   executeAction: ActionResult;
   getActiveTab: TabInfo | null;
   getSettings: Settings;

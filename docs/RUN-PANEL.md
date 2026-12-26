@@ -28,12 +28,13 @@ the pages that have no result. It needs its own approval.
 
 | Kind | State |
 |---|---|
-| Quick smoke check | Available: does the page answer, and do its files, images, fonts and videos load. Uses the [runtime check](QA-RUNTIME-CHECKS.md) and stores [findings](QA-FINDINGS.md). Reads only |
+| Quick smoke check | Available: does the page answer, and do its files, images, fonts and videos load. Uses the [runtime check](QA-RUNTIME-CHECKS.md) and stores [findings](QA-FINDINGS.md). Reads only. Saves a [QA report](QA-REPORTS.md) |
 | Full UX audit | Available: the smoke check, plus [layout](QA-VISUAL.md) at the current window size and an [accessibility scan](QA-ACCESSIBILITY.md). Reads only. Saves a [QA report](QA-REPORTS.md) |
+| Site map and coverage (#348) | Available: finds the pages of the site from the start pages, its sitemap and its visible links, and shows what was opened, what was not and why. See [site coverage](SITE-COVERAGE.md). Reads only. Saves a [QA report](QA-REPORTS.md) |
 | Retest, CRM review, job shortlist, business research | Listed as unavailable. They need their own adapters |
 
-Not done here: other window sizes, external writes, opening links that were
-found on a page.
+Not done here: other window sizes and external writes. Only the site map opens
+links that were found on a page.
 
 ## The full UX audit
 
@@ -61,6 +62,9 @@ approved. See [Visual checks](QA-VISUAL.md#from-the-panel).
   loading problems can be checked again by the extension, for layout and
   accessibility you enter the result yourself. A run without any
   result saves none. The QA page keeps the last 20 reports.
+* A report names the build of the site only when the [retest setup](QA-RETESTS.md#own-reports)
+  of the project says where the page shows it. Without a build its findings
+  cannot be retested.
 * Deleting a project deletes its runs and pictures here, but not its reports. Delete those on
   the QA page.
 
@@ -76,6 +80,9 @@ its settings fields. A capability:
   after an interruption;
 * opens pages through `BrowserController` with the project run, so policy,
   approval, scope, limits and audit apply;
+* may set `oneItem` when it cannot know its pages before it starts. It then gets
+  all start pages in one call, saves its own progress and goes on from it when
+  the call is repeated;
 * returns redacted observations only;
 * may set `report`: a run that ends is then saved for the QA page, with what
   this kind never covers.

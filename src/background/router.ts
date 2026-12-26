@@ -27,6 +27,7 @@ import { redactPanelError } from '../shared/privacy/panelError';
 import { isMemoryRequest, routeMemory, type MemoryDeps } from './memoryRoutes';
 import { isQaIssueRequest, routeQaIssue, type QaIssueDeps } from './qaIssueRoutes';
 import { isQaPictureRequest, routeQaPicture } from './qaPictureRoutes';
+import { isQaJourneyRequest, routeQaJourney } from './qaJourneyRoutes';
 import { isQaRetestRequest, routeQaRetest } from './qaRetestRoutes';
 import { isProjectRequest, routeProject } from './projectRoutes';
 import type { ProjectService } from '../projects/ProjectService';
@@ -72,9 +73,11 @@ export interface RouterDeps {
   qa?: QaDeps;
   /** GitHub issues for QA findings (#356). Absent: their requests are refused. */
   qaIssues?: QaIssueDeps;
-  /** Retests of QA findings (#357). Absent: their requests are refused. */
+  /** Visual pictures (#350). Absent: their requests are refused. */
   qaPictures?: import('../qa/visual/PictureReview').PictureReview;
+  /** Retests of QA findings (#357). Absent: their requests are refused. */
   qaRetests?: import('../qa/retest/RetestService').RetestService;
+  qaJourneys?: import('../qa/journeys/JourneyService').JourneyService;
   /** Candidate profile (#342). Absent: candidate requests are refused. */
   candidate?: CandidateDeps;
   /** Browser self-test and diagnostics export (#144). Absent: those requests are refused. */
@@ -131,6 +134,10 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
     if (!d.qaRetests) throw new AgentError('INVALID_STATE', 'Retests are not available.', false);
     return routeQaRetest(req, d.qaRetests);
   }
+  if (isQaJourneyRequest(req)) {
+    if (!d.qaJourneys) throw new AgentError('INVALID_STATE', 'User journeys are not available.', false);
+    return routeQaJourney(req, d.qaJourneys);
+  }
   if (isProjectRequest(req)) {
     if (!d.projects) throw new AgentError('INVALID_STATE', 'Projects are not available.', false);
     return routeProject(req, d.projects);
@@ -153,7 +160,7 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
   }
   switch (req.type) {
     case 'executeAction':
-      return d.controller.executeAction(req.action, { initiator: req.initiator });
+      return d.controller.executeAction(req.action, { initiator: req.initiator, ...(req.confidential && { confidential: true }) });
     case 'getActiveTab':
       return d.tabs.getActive();
     case 'getSettings':

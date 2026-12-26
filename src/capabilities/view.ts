@@ -1,6 +1,7 @@
 /** What the panel shows of a run (#370), always built from the stored records, so it is the same after a restart. */
 import { buildSnapshot, type FindingData, type FindingSnapshot } from '../qa/findings/group';
 import { restoreObservation, type RedactedObservation } from '../qa/findings/redact';
+import type { CoverageItem } from '../qa/report/contract';
 import { identityText } from '../qa/findings/fingerprint';
 import type { ItemRecord, RunRecord } from '../recovery';
 import { READ_LIMITS } from '../scheduling/types';
@@ -11,6 +12,7 @@ import { CAPABILITY_LABELS, type CapabilityRunView, type FindingView, type ItemV
 export interface ItemResult {
   observations: RedactedObservation[];
   leftOut: number;
+  coverage?: CoverageItem[];
 }
 export interface StoredRun {
   run: RunRecord;

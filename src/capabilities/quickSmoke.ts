@@ -4,7 +4,7 @@
  * uses the runtime check of #352. It presses nothing and sends nothing.
  */
 import type { RawObservation } from '../qa/findings/contract';
-import { redactObservation, type RedactedObservation } from '../qa/findings/redact';
+import { LOCALE_RE, redactObservation, type RedactedObservation } from '../qa/findings/redact';
 import { routeTemplate } from '../qa/findings/text';
 import { sampleObservations, type RunContext } from '../qa/runtime/observations';
 import type { RuntimeSample } from '../qa/runtime/contract';
@@ -33,12 +33,21 @@ export interface SmokeDeps {
   tabUrl(tabId: number): Promise<string>;
   pageStatus: PageStatusProbe;
   check(input: RuntimeCheckInput): Promise<RuntimeCheckResult>;
+  /** The build this page shows and the browser's locale, if the owner said where the site shows its build (#357). */
+  conditions?(page: { projectKey: string; tabId: number; url: string }): Promise<{ build?: string; locale?: string } | undefined>;
 }
 
 const DEFAULT_SECONDS = 3;
 const SECONDS = { min: 1, max: 15 };
 /** Opening and reading one page, on top of the watch time. */
 const LOAD_MS = 2_000;
+/** Names no build: such a finding cannot be compared with a later one. */
+const BUILD_NOT_STATED = 'not stated';
+export const REPORT_DRAFT = 'A report on the QA page. The last 20 reports are kept, so an older one can be removed';
+export const NOT_COVERED = [
+  { area: 'device', name: 'Phone and tablet sizes', reason: 'The extension does not resize your window.' },
+  { area: 'journey', name: 'User journeys', reason: 'The run panel cannot run journeys yet.' },
+] as const;
 
 /** A failure of an action as the error it was, so its code and details keep their meaning. */
 export function errorOfResult(r: ActionResult): AgentError | undefined {
@@ -63,6 +72,7 @@ function opens(ctx: RunContext, sample: { build: string; viewport: RawObservatio
     build: sample.build,
     url: ctx.url,
     viewport: sample.viewport,
+    ...(ctx.locale && { locale: ctx.locale }),
     userState: ctx.userState,
     expected: 'The page answers without an error',
     actual: status === undefined ? 'The browser did not report how the server answered.' : `The server answered with status ${status}.`,
@@ -121,11 +131,13 @@ export async function openAndWatch(d: SmokeDeps, item: CapabilityItem, settings:
   if (answer.kind === 'error_page') throw new AgentError('NAVIGATION_FAILED', 'The browser could not load the page.', true);
   if (answer.kind === 'no_access') throw new AgentError('PERMISSION_REQUIRED', 'Allow the extension to read this site, then resume.');
 
-  const result = await d.check({ tabId, clearedUrl: url, build: 'not stated', profile: { name: 'warm', how: `opened in ${background ? 'a background tab' : 'the owner’s tab'}, with whatever the browser had stored` }, durationMs: settings.watchSeconds * 1000, targets: [], signal });
+  const { build = BUILD_NOT_STATED, locale } = (await d.conditions?.({ projectKey: evidence.projectKey, tabId, url }).catch(() => undefined)) ?? {};
+  const result = await d.check({ tabId, clearedUrl: url, build, profile: { name: 'warm', how: `opened in ${background ? 'a background tab' : 'the owner’s tab'}, with whatever the browser had stored` }, durationMs: settings.watchSeconds * 1000, targets: [], signal });
   if (result.status !== 'complete') throw new AgentError('CONTENT_SCRIPT_UNAVAILABLE', result.reason, true);
   const ctx: RunContext = {
     ...evidence, checkId: item.id, area: areaOf(item.url), url: item.url, userState: may.confirmedRole === undefined ? 'sign-in state not checked' : `signed in as test role ${may.confirmedRole}`,
     audience: { label: settings.audience ?? 'visitors', reach: 'unknown' },
+    ...(locale && LOCALE_RE.test(locale) && { locale }),
   };
   return { raw: [opens(ctx, result.sample, answer.status), ...sampleObservations(result.sample, [], ctx)], sample: result.sample, ctx };
 }
@@ -133,7 +145,7 @@ export async function openAndWatch(d: SmokeDeps, item: CapabilityItem, settings:
 export function quickSmoke(d: SmokeDeps): Capability<SmokeSettings> {
   return {
     id: 'quick_smoke',
-    description: 'Opens each page once and checks that it answers and that its files, images, fonts and videos load.',
+    description: 'Opens each page once and checks that it answers and that its files, images, fonts and videos load. The findings become a report on the QA page.',
     actions: ['observe', 'navigate'],
     availability: async () => ({ ok: true }),
     parseSettings: parseSmokeSettings,
@@ -145,9 +157,10 @@ export function quickSmoke(d: SmokeDeps): Capability<SmokeSettings> {
         `Watches it for ${s.watchSeconds} seconds: server answer, files, images, fonts, videos.`,
         'Follows no links, presses nothing and fills in nothing.',
       ],
-      localDrafts: ['Findings, with private data removed'],
+      localDrafts: ['Findings, with private data removed', REPORT_DRAFT],
       externalWrites: [],
     }),
+    report: { notCovered: NOT_COVERED },
     runItem: async (item, settings, context) => keep((await openAndWatch(d, item, settings, context)).raw),
   };
 }

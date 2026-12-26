@@ -118,6 +118,11 @@ describe('deleting', () => {
   it('discard keeps the approved picture; delete, delete all and a deleted project remove theirs', async () => {
     await audit({ version: 'one' }, ['/', '/a']);
     await approveAll();
+    // Site maps and pictures coexist; pruning a project must delete both stores.
+    const map = await w.review(['/'], 'alpha', {}, w.runs, 'site_map');
+    await w.runs.start(map.ref, 1);
+    await w.until(map.ref.planId, done);
+    expect(w.area.data.has(`siteMap:${map.ref.planId}`)).toBe(true);
     w.pages['/'] = { colour: [9, 9, 9] };
     await audit();
     const [p] = (await w.pictures.list()).waiting;
@@ -128,6 +133,7 @@ describe('deleting', () => {
     await w.service.remove(w.ids.alpha);
     await w.runs.overview();
     expect(await w.pictures.list()).toEqual({ waiting: [], approved: [] });
+    expect(w.area.data.has(`siteMap:${map.ref.planId}`)).toBe(false);
   });
 
   it('checks what the panel sends', async () => {

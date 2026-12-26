@@ -19,7 +19,7 @@ const gate = () => {
 describe('overview and review', () => {
   it('shows every kind of run and offers only what has an adapter', async () => {
     const { capabilities } = await w.runs.overview();
-    expect(capabilities.map((c) => [c.id, c.availability.ok])).toEqual([['quick_smoke', true], ['ux_audit', true], ['retest', false], ['crm_review', false], ['job_shortlist', false], ['business_research', false]]);
+    expect(capabilities.map((c) => [c.id, c.availability.ok])).toEqual([['quick_smoke', true], ['ux_audit', true], ['site_map', true], ['retest', false], ['crm_review', false], ['job_shortlist', false], ['business_research', false]]);
     for (const capability of ['crm_review', 'nonsense', undefined]) {
       expect(await codeOf(w.runs.review({ capability, projectId: w.ids.alpha, environmentId: 'production', startUrls: [w.site('alpha')], settings: {} }))).toMatch(/INVALID/);
     }
@@ -30,7 +30,7 @@ describe('overview and review', () => {
     expect(r.preview.plan.startUrls).toEqual([w.site('alpha'), w.site('alpha', '/shop')]);
     expect(r.preview.skipped).toHaveLength(1);
     expect(r.preview.plan.actions).toEqual(['observe', 'navigate']);
-    expect(r.plan).toMatchObject({ localDrafts: [expect.any(String)], externalWrites: [] });
+    expect(r.plan).toMatchObject({ localDrafts: [expect.stringContaining('Findings'), expect.stringContaining('A report on the QA page')], externalWrites: [] });
     expect(w.visits).toEqual([]);
     expect((await w.runs.overview()).runs).toEqual([]);
   });
@@ -455,9 +455,12 @@ it('connects every kind of work on the browser to the others', () => {
   const background = readFileSync('extension/background/index.ts', 'utf8');
   const labels = [...background.matchAll(/^\s*(?:otherWork|browserBusy): \(\) => (.*),$/gm)].map((m) => m[1]);
   expect(labels).toEqual([
-    'agentOrWorkflow() ?? qaRetests.activeLabel()',
+    'agentOrWorkflow() ?? qaRetests.activeLabel() ?? qaJourneys.activeLabel()',
+    'agentOrWorkflow() ?? capabilityRuns.activeLabel() ?? qaJourneys.activeLabel()',
+    // The replay of a journey, which is itself the journey at work. JourneyService refuses a second one.
     'agentOrWorkflow() ?? capabilityRuns.activeLabel()',
-    'workflowRunner.activeLabel() ?? qaRetests.activeLabel() ?? capabilityRuns.activeLabel()',
-    'qaRetests.activeLabel() ?? capabilityRuns.activeLabel()',
+    'agentOrWorkflow() ?? capabilityRuns.activeLabel() ?? qaRetests.activeLabel()',
+    'workflowRunner.activeLabel() ?? qaRetests.activeLabel() ?? capabilityRuns.activeLabel() ?? qaJourneys.activeLabel()',
+    'qaRetests.activeLabel() ?? capabilityRuns.activeLabel() ?? qaJourneys.activeLabel()',
   ]);
 });

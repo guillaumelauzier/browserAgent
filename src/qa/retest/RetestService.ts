@@ -11,15 +11,16 @@
  */
 import { sha256Hex } from '../../research/orchestration/promptLibrary';
 import { AgentError } from '../../shared/types/results';
+import type { QaRun } from '../report/run';
 import type { QaReportStore } from '../store/QaReportStore';
 import { compareRuns, projectOf, type ComparedRun, type Comparison } from './compare';
 import { NOTE_STATUS, judgeFinding, newestFirst, retestedBuild, type HistoryEntry, type Measured } from './history';
 import { isOnOrigin } from './origin';
 import { OUTCOME_LABELS, passesNeeded } from './outcome';
-import { audiencePin, isBuildName, pinProblems, pinText, sameBuild, type PinName, type Pins, type RunConditions } from './pins';
+import { audiencePin, isBuildName, isKnownBuild, journeyTestVersion, pinProblems, pinText, sameBuild, type PinName, type Pins, type RunConditions } from './pins';
 import { digestRun, portfolio, type PortfolioRow, type RunDigest } from './portfolio';
 import { checkConditions, checkProject, type ProjectInput, type RetestProject } from './project';
-import { PROBLEMS, REPORTABLE, type Problem, type ReplayAttempt, type ReplayItem, type ReplayRequest, type ReplayResult, type ReplayRunner } from './runner';
+import { PROBLEMS, REPORTABLE, RUNTIME_TEST_VERSION, type Problem, type ReplayAttempt, type ReplayItem, type ReplayRequest, type ReplayResult, type ReplayRunner } from './runner';
 import { failingItems, itemId, selectChecks, type LeftOut } from './selection';
 import type { RetestRun, RetestStore, Trigger } from './RetestStore';
 
@@ -49,6 +50,8 @@ export interface RetestPlan {
   /** Conditions of the chosen finding that did not fit or cannot be replayed. */
   cut: number;
   leftOut: LeftOut[];
+  /** Journeys that may change data on the site. The owner confirms that at the start. */
+  changes: string[];
   /** Earlier runs of exactly this plan. */
   round: number;
   /** Why the results could not be compared; such a plan cannot be started. */
@@ -226,18 +229,38 @@ export class RetestService {
     await this.d.store.saveConditions(runId, checkConditions(conditions));
   }
 
-  private pinsFor(item: ReplayItem, p: RetestProject, build: string): Pins {
-    return { ...item.before, build, environment: p.environment, origin: p.origin, testVersion: p.testVersion, audience: audiencePin(p, item.audienceLabel) };
+  /** Name of the tag that shows the build on this page, if the owner set up retests for its site. */
+  async markerFor(projectKey: string, url: string): Promise<string | undefined> {
+    const p = await this.d.store.project(projectKey);
+    return p && isOnOrigin(url, p.origin) ? p.marker : undefined;
+  }
+  /**
+   * Conditions of a run the extension made itself. Every page has to have shown
+   * its build: {@link markerFor} finds one only on the site of the setup, so the
+   * setup says the rest. What the owner recorded stays.
+   */
+  async recordOwn(run: QaRun): Promise<void> {
+    const ran = run.snapshot.observations.filter((o) => o.attempts > 0);
+    const projectKey = projectOf(run);
+    const p = projectKey && (await this.d.store.project(projectKey));
+    if (!p || (p.testVersion !== RUNTIME_TEST_VERSION && ran.some((o) => !o.journey)) || !ran.length || !ran.every((o) => isKnownBuild(o.build)) || (await this.d.store.conditions(run.facts.id))) return;
+    const { environment, origin, audienceId, audienceVersion, testVersion } = p;
+    await this.d.store.saveConditions(run.facts.id, { environment, origin, audienceId, audienceVersion, testVersion, locale: '', buildConfirmed: true });
   }
 
-  private async prepare({ runId, build, fingerprint }: PlanInput): Promise<{ plan: RetestPlan; project: RetestProject; key: string; maxMs?: number }> {
+  private pinsFor(item: ReplayItem, p: RetestProject, build: string): Pins {
+    return { ...item.before, build, environment: p.environment, origin: p.origin, testVersion: item.journey ? journeyTestVersion(item.journey) : p.testVersion, audience: audiencePin(p, item.audienceLabel) };
+  }
+
+  private async prepare({ runId, build, fingerprint }: PlanInput, byOwner = true): Promise<{ plan: RetestPlan; project: RetestProject; key: string; maxMs?: number }> {
     if (!isBuildName(build)) refuse('INVALID_ACTION', 'Enter the build as the site shows it: letters, digits, dot, dash, plus or underscore, and not a word like "latest".');
     const { run, conditions, projectKey } = await this.load(runId);
     const project = (await this.d.store.project(projectKey)) ?? refuse('INVALID_STATE', 'Set up the retests of this project first.');
     const { defects } = run.snapshot;
     if (fingerprint !== undefined && !defects.some((f) => f.fingerprint === fingerprint)) refuse('INVALID_ACTION', 'Only confirmed and intermittent findings of this run can be retested.');
     const candidates = defects.flatMap((f) => failingItems(f, conditions));
-    const review = await this.d.runner?.review(project, candidates);
+    const review = await this.d.runner?.review(project, candidates, byOwner);
+    const about = new Map(candidates.map((i, n) => [itemId(i), { cost: review?.cost?.[n] ?? { pages: 1, actions: 1 }, changes: review?.changes?.[n] }]));
     const refused = new Map(candidates.map((i, n) => [itemId(i), review?.refused[n]]));
     const { items, cut, leftOut } = selectChecks(defects, conditions, project.checksPerRun, fingerprint, (i) => refused.get(itemId(i)));
     const no = leftOut.find((l) => l.reason && (fingerprint === undefined || l.fingerprint === fingerprint));
@@ -246,24 +269,26 @@ export class RetestService {
     const key = await sha256Hex(JSON.stringify(['qa-retest/1', projectKey, project.environment, project.origin, project.testVersion, planned.map((i) => i.id).sort()]));
     const round = (await this.d.store.runs()).filter((r) => r.key === key && sameBuild(r.build, build)).length;
     const problem = [...new Set(items.map((i) => pinText(pinProblems(i.before, this.pinsFor(i, project, build)))))].filter(Boolean).join(' ');
-    const pages = planned.reduce((n, i) => n + i.attempts, 0);
-    const max = review?.limits?.pages ?? Infinity;
+    const total = (of: 'pages' | 'actions') => planned.reduce((n, i) => n + i.attempts * about.get(i.id)!.cost[of], 0);
+    const over = (of: 'pages' | 'actions', does: string) => (total(of) > (review?.limits?.[of] ?? Infinity) ? `This plan ${does} ${total(of)} ${of}, and the project allows ${review!.limits![of]} in one run.` : undefined);
+    const changes = [...new Set(planned.flatMap((i) => about.get(i.id)!.changes ?? []))];
     const blocked =
       no && !items.some((i) => fingerprint === undefined || i.fingerprint === fingerprint)
         ? `${fingerprint === undefined ? 'No finding of this run can' : 'This finding cannot'} be replayed. ${no.reason}`
-        : (review?.problem ?? (pages > max ? `This plan opens ${pages} pages, and the project allows ${max} in one run.` : undefined));
-    const digest = await sha256Hex(JSON.stringify([key, runId, build, round, project, planned, cut]));
-    return { key, project, ...(review?.limits && { maxMs: review.limits.ms }), plan: { digest, projectKey, build, origin: project.origin, environment: project.environment, items: planned, cut, leftOut, round, ...(problem && { problem }), ...(blocked && { blocked }) } };
+        : (review?.problem ?? over('pages', 'opens') ?? over('actions', 'takes'));
+    const digest = await sha256Hex(JSON.stringify([key, runId, build, round, project, planned, cut, changes]));
+    return { key, project, ...(review?.limits && { maxMs: review.limits.ms }), plan: { digest, projectKey, build, origin: project.origin, environment: project.environment, items: planned, cut, leftOut, changes, round, ...(problem && { problem }), ...(blocked && { blocked }) } };
   }
 
   /** What a retest would do. Opens nothing. */
   plan = async (input: PlanInput): Promise<RetestPlan> => (await this.prepare(input)).plan;
 
   /** Called for the owner's click on the plan with this digest. */
-  start(input: PlanInput, digest: string): Promise<StartResult> {
+  start(input: PlanInput, digest: string, confirmChanges = false): Promise<StartResult> {
     return this.launch('manual', async () => {
       const p = await this.prepare(input);
       if (p.plan.digest !== digest) refuse('APPROVAL_STALE', 'Something changed since the plan was shown. Look at it again.');
+      if (p.plan.changes.length && !confirmChanges) refuse('INVALID_ACTION', `This retest may change data on the site (${p.plan.changes.join(', ')}). Confirm that first.`);
       return { ...p, runId: input.runId };
     });
   }
@@ -298,7 +323,7 @@ export class RetestService {
       const baseline = (await this.runDigests()).filter((r) => r.projectKey === project.projectKey && r.conditions && r.defects.length).sort((a, b) => b.startedAt - a.startedAt)[0];
       if (!baseline) return 'There is no saved run with findings and recorded conditions.';
       if (baseline.builds.some((b) => sameBuild(b, build))) return 'The findings were made on this build.';
-      return { ...(await this.prepare({ runId: baseline.runId, build })), runId: baseline.runId };
+      return { ...(await this.prepare({ runId: baseline.runId, build }, false)), runId: baseline.runId };
     });
   }
 
@@ -352,12 +377,12 @@ export class RetestService {
     };
     const claim = await store.claim(run, project.runsPerDay, () => !!this.active);
     if (claim.status === 'duplicate') return claim;
-    this.work = this.execute(run, project, runner, p.maxMs).catch(() => undefined);
+    this.work = this.execute(run, project, runner, trigger === 'manual' && plan.changes.length > 0, p.maxMs).catch(() => undefined);
     return { status: 'started', id: run.id };
   }
 
-  private async execute(run: RetestRun, project: RetestProject, runner: ReplayRunner, maxMs?: number): Promise<void> {
-    const requests = run.items.map((item): ReplayRequest => ({ origin: project.origin, marker: project.marker, item, pins: this.pinsFor(item, project, run.build), attempts: passesNeeded(item.intermittent) }));
+  private async execute(run: RetestRun, project: RetestProject, runner: ReplayRunner, mayChange: boolean, maxMs?: number): Promise<void> {
+    const requests = run.items.map((item): ReplayRequest => ({ origin: project.origin, marker: project.marker, item, pins: this.pinsFor(item, project, run.build), attempts: passesNeeded(item.intermittent), mayChange }));
     const measured: Measured[] = [];
     const complete = await this.exclusive(async (signal) => {
       for (const request of requests) {

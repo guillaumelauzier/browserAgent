@@ -39,7 +39,7 @@ async function itemsOf(capture: Partial<PageCapture>, over: { userState?: string
 }
 const [ITEM] = await itemsOf(BROKEN);
 const pins = { ...ITEM!.before, build: 'build-42' };
-const request = (over: Partial<ReplayRequest> = {}): ReplayRequest => ({ origin: ORIGIN, marker: 'build', item: ITEM!, pins, attempts: 2, ...over });
+const request = (over: Partial<ReplayRequest> = {}): ReplayRequest => ({ origin: ORIGIN, marker: 'build', item: ITEM!, pins, attempts: 2, mayChange: false, ...over });
 
 const config: ProjectConfig = {
   name: 'Synthetic shop', roles: [], worksheets: [], icp: [{ id: 'buyers', version: '2' }], limits: { maxPages: 20, maxActions: 40, maxMinutes: 10, maxModelCalls: 0 },
@@ -307,7 +307,7 @@ describe('what can be replayed', () => {
     ['a declared part', { component: 'hero-image' }, 'which part of the page'],
     ['a canvas', { rule: 'canvas-draws', component: 'hero-canvas' }, 'which part of the page'],
     ['script errors', { rule: 'no-uncaught-errors', component: 'gallery-page' }, 'before the check started'],
-    ['a journey', { rule: 'save-persists', component: 'checkout-form' }, 'definition of a journey'],
+    ['another check', { rule: 'save-persists', component: 'checkout-form' }, 'definition of another check'],
     ['the same rule name from another check', { expected: 'The picture is nice' }, 'which part of the page'],
     ['the same files rule from another check', { rule: 'files-load', component: 'x' }, 'Only runtime checks'],
     ['the same expectation with another way to accept it', { acceptanceTest: 'The image is sharp' }, 'which part of the page'],
@@ -339,7 +339,7 @@ describe('the review before a start', () => {
   const review = (over: Parameters<typeof browser>[0] = {}, p: Partial<typeof SETUP> = {}, items = [ITEM!]) => browser(over).runner.review({ ...SETUP, ...p }, items);
   it('opens nothing and gives the limits of the project', async () => {
     const b = browser();
-    expect(await b.runner.review(SETUP, [ITEM!, { ...ITEM!, route: '/admin' }])).toEqual({ refused: [undefined, expect.stringContaining('/admin')], limits: { pages: 20, ms: 600_000 } });
+    expect(await b.runner.review(SETUP, [ITEM!, { ...ITEM!, route: '/admin' }])).toEqual({ refused: [undefined, expect.stringContaining('/admin')], limits: { pages: 20, actions: 40, ms: 600_000 } });
     expect(b.log).toEqual([]);
   });
   it.each<[string, Parameters<typeof browser>[0], Partial<typeof SETUP>, string]>([

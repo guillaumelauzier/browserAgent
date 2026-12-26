@@ -75,4 +75,30 @@ test.describe('Deterministic interaction engine (Live Tests 06–08)', () => {
     const again = await runApproved(send, panel, 'Ensure the Dark mode switch is off. Ensure the FAQ section is expanded.', tabId);
     expect(again.log.filter((e) => e.kind === 'action')).toHaveLength(0);
   });
+
+  test('date, time and number fields take the value, and keep it when a value is refused (#447)', async ({ exec, send, openFixture }) => {
+    const { page, tabId } = await openFixture('/form-controls.html');
+    await page.evaluate(() => {
+      const w = window as unknown as { heard: string[] };
+      w.heard = [];
+      for (const [type, value] of [['date', '2025-01-02'], ['time', ''], ['month', ''], ['week', ''], ['datetime-local', ''], ['number', '7']] as const) {
+        const i = Object.assign(document.createElement('input'), { id: `whole-${type}`, type, value });
+        i.setAttribute('aria-label', `Whole ${type}`);
+        i.addEventListener('change', () => w.heard.push(i.value));
+        document.body.append(i);
+      }
+    });
+    const values = [['date', '2026-04-01'], ['time', '09:30'], ['month', '2026-04'], ['week', '2026-W14'], ['datetime-local', '2026-04-01T09:30'], ['number', '-5'], ['number', '1.5']] as const;
+    for (const [type, text] of values) {
+      const r = await exec({ type: 'type', tabId, target: { selector: `#whole-${type}` }, text });
+      expect(r.verification?.status, `${type} ${text}`).toBe('verified');
+      await expect(page.locator(`#whole-${type}`)).toHaveValue(text);
+    }
+    expect(await page.evaluate(() => (window as unknown as { heard: string[] }).heard)).toEqual(values.map(([, text]) => text));
+
+    const refused = await send<{ success: boolean; error?: { message: string } }>({ type: 'executeAction', action: { type: 'type', tabId, target: { selector: '#whole-date' }, text: '01/04/2026' }, initiator: 'user' });
+    expect(refused.ok && refused.data.success).toBe(false);
+    expect(refused.ok && refused.data.error?.message).toContain('not a complete value');
+    await expect(page.locator('#whole-date')).toHaveValue('2026-04-01');
+  });
 });

@@ -2,12 +2,13 @@
  * How a retest is carried out (#357).
  *
  * This file is the adapter boundary. ./runtimeReplay.ts repeats findings of
- * the runtime checks (#352). Journeys (#349) have no runner here yet, because
- * no finding names the definition it came from.
+ * the runtime checks (#352), ./journeyReplay.ts runs the saved journey (#349)
+ * of a finding again, and ./replays.ts gives each check to the right one.
  *
  * A runner reads a website, so all it returns is untrusted: the service
  * compares it with what the owner set up and decides the outcome itself.
  */
+import type { JourneyRef } from '../findings/contract';
 import type { Pins } from './pins';
 import type { RetestProject } from './project';
 
@@ -30,6 +31,9 @@ export const PROBLEMS = {
   'path-blocked': 'The plan of the run lists this page as not tested.',
   'records-missing': 'Some records of the run did not pass the privacy check, so a failure could be missing.',
   'left-out': 'Not every condition in which it failed was replayed.',
+  precondition: 'The page did not show what the journey needs to begin.',
+  'other-step': 'The journey ended at another step than the one it failed at before.',
+  'not-cleared': 'The test data of the journey could not be cleared, so it was not run again.',
   'no-evidence': 'There is no evidence from after the attempt.',
   'too-few': 'There were not enough passing attempts.',
 } as const;
@@ -51,6 +55,8 @@ export interface ReplayItem {
   /** The conditions under which it failed, and the build it failed on. */
   readonly before: Pins;
   readonly intermittent: boolean;
+  /** The saved journey and the step it failed at. */
+  readonly journey?: Readonly<JourneyRef>;
 }
 
 export interface ReplayTarget {
@@ -64,6 +70,8 @@ export interface ReplayRequest extends ReplayTarget {
   /** Conditions to run under. */
   readonly pins: Pins;
   readonly attempts: number;
+  /** The owner started this run and confirmed that its journeys may change data. */
+  readonly mayChange: boolean;
 }
 
 export interface ReplayAttempt {
@@ -91,12 +99,16 @@ export interface ReplayReview {
   /** Why no replay of this project may start. */
   readonly problem?: string;
   /** The project's own limits for one run. */
-  readonly limits?: { readonly pages: number; readonly ms: number };
+  readonly limits?: { readonly pages: number; /** Everything except reading a page. */ readonly actions?: number; readonly ms: number };
+  /** For each item, what one attempt takes. Left out: one page. */
+  readonly cost?: readonly { readonly pages: number; readonly actions: number }[];
+  /** For each item: the journey that may change data on the site, by name. */
+  readonly changes?: readonly (string | undefined)[];
 }
 
 export interface ReplayRunner {
-  /** Opens nothing. */
-  review(project: RetestProject, items: readonly ReplayItem[]): Promise<ReplayReview>;
+  /** Opens nothing. `byOwner`: the owner is looking at the plan, no trigger is asking. */
+  review(project: RetestProject, items: readonly ReplayItem[], byOwner: boolean): Promise<ReplayReview>;
   /** Why the browser is not free, or undefined. */
   busy(): string | undefined;
   /** Reads the marker on the start page. */
