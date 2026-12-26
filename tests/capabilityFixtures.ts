@@ -2,6 +2,8 @@
 import { CapabilityRuns, type BackgroundTabs, type CapabilityRunsDeps } from '../src/capabilities/CapabilityRuns';
 import { quickSmoke, type SmokeDeps } from '../src/capabilities/quickSmoke';
 import { uxAudit, type AuditDeps } from '../src/capabilities/uxAudit';
+import { siteMap, type SiteMapDeps } from '../src/capabilities/siteMap';
+import { MapStore } from '../src/qa/discovery/MapStore';
 import { CapabilityStore } from '../src/capabilities/store';
 import type { CapabilityRunView } from '../src/capabilities/types';
 import type { A11yResult, FrameSeen } from '../src/qa/a11y/types';
@@ -42,6 +44,9 @@ export interface PageFake {
   layout?: Partial<PageMeasure>;
   access?: Partial<A11yResult>[];
   frames?: FrameSeen[];
+  /** For the site map: addresses the page links to, and where it redirects. */
+  links?: string[];
+  to?: string;
   /** Runs while the layout is measured. */
   during?: () => unknown;
 }
@@ -121,6 +126,19 @@ export async function world(options: Partial<CapabilityRunsDeps> = {}) {
     },
     now: () => base.clock.now,
   };
+  const mapArea = { ...area, remove: async (key: string) => void area.data.delete(key) };
+  const mapper: SiteMapDeps = {
+    ...smoke, domainAllowed: audit.domainAllowed, maps: new MapStore(mapArea), now: () => base.clock.now, sleep: async (ms) => void (base.clock.now += ms),
+    page: {
+      fetchText: async () => undefined,
+      probe: async (_id, u) => ({ kind: 'arrives', url: pages[new URL(u).pathname]?.to ? new URL(pages[new URL(u).pathname]!.to!, u).href : u }),
+      read: async (id) => {
+        const p = page(id);
+        if (p.gate) await p.gate;
+        return { url: url(id), lang: 'en', viewport: { width: 800, height: 600 }, states: [], hidden: 0, layout: 'plain', signIn: false, links: (p.links ?? []).map((l) => ({ href: new URL(l, url(id)).href, text: l })) };
+      },
+    },
+  };
   /** Background tabs of the fake browser: ids are never used twice. */
   const session = memoryArea();
   const bg = { opened: [] as number[], closed: [] as number[], most: 0 };
@@ -145,7 +163,7 @@ export async function world(options: Partial<CapabilityRunsDeps> = {}) {
   /** A new instance over the same storage: a restarted worker. */
   const create = (over: Partial<CapabilityRunsDeps> = {}) =>
     new CapabilityRuns({
-      projects: base.service, capabilities: [quickSmoke(smoke), uxAudit(audit)], store: new CapabilityStore(area), repo, holder: `sw_${++worker}`, browserSession: async () => 'bs_1', background,
+      projects: base.service, capabilities: [quickSmoke(smoke), uxAudit(audit), siteMap(mapper)], store: new CapabilityStore(area), repo, holder: `sw_${++worker}`, browserSession: async () => 'bs_1', background,
       saveReport: async (facts, snapshot, leftOut) => {
         if (w.failReports) throw new Error(w.failReports);
         const made = createRun(facts, snapshot, leftOut);

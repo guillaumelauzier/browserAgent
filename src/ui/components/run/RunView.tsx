@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { CapabilityRunView, FindingView, ItemViewState, RunViewStatus } from '../../../capabilities/types';
 import { request } from '../../api/client';
 import { Badge, Button, type Tone } from '../primitives';
+import { SiteMapView } from './SiteMapView';
 
 const STATUS: Record<RunViewStatus, [string, Tone]> = {
   running: ['Running', 'accent'], waiting: ['Waiting to retry', 'warning'], paused: ['Paused', 'neutral'],
@@ -66,11 +67,11 @@ export function RunView({ run, onChange, onError, onAgain, onReport }: { run: Ca
         <strong>{run.label}</strong>
         <span className="small muted">{run.projectName}: {run.environmentLabel}, {new Date(run.startedAt).toLocaleString()}</span>
       </div>
-      <div className="progress" role="progressbar" aria-label="Pages checked" aria-valuemin={0} aria-valuemax={total} aria-valuenow={done + blocked + failed}>
+      {!run.map && <div className="progress" role="progressbar" aria-label="Pages checked" aria-valuemin={0} aria-valuemax={total} aria-valuenow={done + blocked + failed}>
         <div className="progress-bar" style={{ width: `${total ? (100 * (done + blocked + failed)) / total : 0}%` }} />
-      </div>
+      </div>}
       <div className="small" role="status">
-        {done} of {total} pages done, {blocked} blocked, {failed} failed, {total - done - blocked - failed} {run.status === 'stopped' ? 'not checked' : 'remaining'}.
+        {run.map ? `${run.map.opened} pages opened, ${Object.values(run.map.totals).reduce((a, b) => a + b, 0)} known.` : `${done} of ${total} pages done, ${blocked} blocked, ${failed} failed, ${total - done - blocked - failed} ${run.status === 'stopped' ? 'not checked' : 'remaining'}.`}
       </div>
       <div className="small muted">
         Working time {duration(run.activeMs)}.{run.remainingMs !== undefined && ` About ${duration(run.remainingMs)} of work left (estimate).`}
@@ -82,10 +83,11 @@ export function RunView({ run, onChange, onError, onAgain, onReport }: { run: Ca
         {(run.status === 'running' || waiting) && <Button size="sm" disabled={busy} onClick={() => send('capabilityPause')}>Pause</Button>}
         {(run.status === 'paused' || run.status === 'needs_you') && <Button size="sm" variant="primary" disabled={busy} onClick={() => send('capabilityResume')}>Resume</Button>}
         {!over && <Button size="sm" variant="ghost" disabled={busy} onClick={() => send('capabilityCancel')}>Stop run</Button>}
-        {over && openPages(run).length > 0 && <Button size="sm" onClick={() => onAgain(run)}>Review unfinished pages again</Button>}
+        {over && openPages(run).length > 0 && <Button size="sm" onClick={() => onAgain(run)}>{run.map ? 'Review it again' : 'Review unfinished pages again'}</Button>}
         {run.report?.saved && <Button size="sm" onClick={onReport}>Open the reports</Button>}
       </div>
       {run.report?.saved === false && <div className="small" role="alert">No report was saved. {run.report.reason}</div>}
+      {run.map && <SiteMapView map={run.map} />}
       <Findings title="Problems" list={run.defects} open />
       <Findings title="Possible problems, not proven" list={run.hypotheses} />
       <Findings title="Could not be checked" list={run.untested} />
@@ -104,7 +106,7 @@ export function RunView({ run, onChange, onError, onAgain, onReport }: { run: Ca
           )}
         </div>
       )}
-      <details>
+      {!run.map && <details>
         <summary>Pages ({total})</summary>
         <ul className="memory-list">
           {run.items.map((i) => (
@@ -114,7 +116,7 @@ export function RunView({ run, onChange, onError, onAgain, onReport }: { run: Ca
             </li>
           ))}
         </ul>
-      </details>
+      </details>}
     </section>
   );
 }

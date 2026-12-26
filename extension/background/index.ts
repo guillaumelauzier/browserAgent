@@ -122,6 +122,9 @@ import { CapabilityRuns } from '../../src/capabilities/CapabilityRuns';
 import { CapabilityStore } from '../../src/capabilities/store';
 import { quickSmoke, type SmokeDeps } from '../../src/capabilities/quickSmoke';
 import { uxAudit } from '../../src/capabilities/uxAudit';
+import { siteMap } from '../../src/capabilities/siteMap';
+import { chromeMapArea, chromeSitePort } from '../../src/qa/discovery/chromePort';
+import { MapStore } from '../../src/qa/discovery/MapStore';
 import { chromeA11yPort } from '../../src/qa/a11y/chromePort';
 import { createRun } from '../../src/qa/report/run';
 import { extensionVisualPort } from '../../src/qa/visual/extensionPort';
@@ -240,6 +243,7 @@ const pageChecks: SmokeDeps = {
   pageStatus: chromePageStatus,
   check: (input) => runRuntimeCheck(input),
 };
+const domainAllowed = async (url: string): Promise<boolean> => checkDomain(url, (await settings.get()).domainPolicy).allowed;
 const capabilityRuns = new CapabilityRuns({
   otherWork: () => agentOrWorkflow() ?? qaRetests.activeLabel(),
   background: {
@@ -257,10 +261,11 @@ const capabilityRuns = new CapabilityRuns({
         const tab = await tabs.get(tabId);
         return projects.check({ phase: 'commit', action: { type: 'snapshot', tabId }, tab, url: tab.url, ...(url !== tab.url && { frameUrl: url }), run });
       },
-      domainAllowed: async (url) => checkDomain(url, (await settings.get()).domainPolicy).allowed,
+      domainAllowed,
       visual: (tabId, projectRun) => extensionVisualPort({ executeAction: (action) => controller.executeAction(action, { initiator: 'workflow', projectRun }), content, tabId }),
       a11y: chromeA11yPort(),
     }),
+    siteMap({ ...pageChecks, domainAllowed, page: chromeSitePort(), maps: new MapStore(chromeMapArea()) }),
   ],
   saveReport: async (facts, snapshot, leftOut) => {
     // The redaction also masks the owner's own private addresses.

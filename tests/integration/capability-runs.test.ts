@@ -19,7 +19,7 @@ const gate = () => {
 describe('overview and review', () => {
   it('shows every kind of run and offers only what has an adapter', async () => {
     const { capabilities } = await w.runs.overview();
-    expect(capabilities.map((c) => [c.id, c.availability.ok])).toEqual([['quick_smoke', true], ['ux_audit', true], ['retest', false], ['crm_review', false], ['job_shortlist', false], ['business_research', false]]);
+    expect(capabilities.map((c) => [c.id, c.availability.ok])).toEqual([['quick_smoke', true], ['ux_audit', true], ['site_map', true], ['retest', false], ['crm_review', false], ['job_shortlist', false], ['business_research', false]]);
     for (const capability of ['crm_review', 'nonsense', undefined]) {
       expect(await codeOf(w.runs.review({ capability, projectId: w.ids.alpha, environmentId: 'production', startUrls: [w.site('alpha')], settings: {} }))).toMatch(/INVALID/);
     }

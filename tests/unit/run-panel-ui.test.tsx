@@ -114,6 +114,25 @@ describe('RunPanel', () => {
     expect(run.textContent).not.toContain('Open the reports');
   });
 
+  it('maps a site: its own fields, critical routes, and what was not opened and why', async () => {
+    w.pages['/'] = { links: ['/pricing', '/gone', '/logout'] };
+    w.pages['/gone'] = { status: 404 };
+    await fill('Goal', 'Find all pages of this site');
+    await press('Fill in the form');
+    expect(host.textContent).not.toContain('Seconds per page');
+    await fill('Pages to open, at most', '3');
+    await fill('Critical routes', '/pricing\n/nowhere/*');
+    await press('Review the plan');
+    expect(review()!.textContent).toContain('Critical routes first: /pricing, /nowhere/*.');
+    await press('Approve and start in the active tab');
+    await waitForRun('Finished');
+    const map = host.querySelector('[data-testid=site-map]')!;
+    for (const part of ['2 opened, 1 left out, 1 not reachable', '/pricing: opened', '/nowhere/*: not found', 'The server answered with status 404.', 'Linked from https://alpha.example.test/ ("/gone")', '1 left out: ']) expect(map.textContent).toContain(part);
+    // Addresses from the site are text, never links.
+    expect(map.querySelector('a')).toBeNull();
+    expect(host.textContent).not.toContain('of 1 pages done');
+  });
+
   it('runs in background tabs when the owner chooses it, and remembers the choice', async () => {
     const box = () => field('Check several pages at once');
     expect(box().checked).toBe(false);

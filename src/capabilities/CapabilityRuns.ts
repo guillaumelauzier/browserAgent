@@ -11,6 +11,7 @@ import type { ProjectRunRef } from '../projects/types';
 import { ItemRun, type ItemContext as RecoveryContext, type ItemRecord, type RecoveryItem, type RecoveryPlan, type RecoveryRepository } from '../recovery';
 import { buildSnapshot, type FindingSnapshot } from '../qa/findings/group';
 import type { RawRunFacts } from '../qa/report/contract';
+import type { MapOwner } from '../qa/discovery/MapStore';
 import { driveRun, ReadScheduler, scheduledPorts, type Pressure, type RunAccess, type ScheduledPorts } from '../scheduling';
 import type { SessionArea } from '../browser/tabs/TabManager';
 import { promptFingerprint } from '../research/loop/dispatch';
@@ -75,6 +76,7 @@ const RUN_IS_OVER = new Set(['PLAN_NOT_FOUND', 'PLAN_NOT_APPROVED', 'PLAN_STALE'
 const invalid = (message: string) => new AgentError('INVALID_ACTION', message, false);
 const state = (message: string) => new AgentError('INVALID_STATE', message, false);
 
+const ownerOf = (m: RunMeta): MapOwner => ({ projectId: m.projectId, environmentId: m.environmentId, ...(m.roleId !== undefined && { roleId: m.roleId }) });
 /** Tabs and results stay inside one run: the project guard ties a tab to it. */
 const accessOf = (m: RunMeta): RunAccess<CapabilityItem> => ({ scope: { projectId: m.projectId, environmentId: m.environmentId, account: m.roleId ?? '', run: m.planId }, grant: m.planId });
 
@@ -142,7 +144,10 @@ export class CapabilityRuns {
   async overview(): Promise<CapabilityOverview> {
     await this.ready();
     const { projects } = await this.d.projects.list();
-    for (const id of await this.d.store.prune(new Set(projects.map((p) => p.id)), this.now())) await this.d.repo.delete(id, this.now()).catch(() => false);
+    for (const id of await this.d.store.prune(new Set(projects.map((p) => p.id)), this.now())) {
+      await this.d.repo.delete(id, this.now()).catch(() => false);
+      for (const c of this.d.capabilities) await c.forget?.(id).catch(() => undefined);
+    }
     const [s, capabilities] = await Promise.all([this.d.store.read(), Promise.all(CAPABILITY_IDS.map(async (id) => ({ id, label: CAPABILITY_LABELS[id], description: this.find(id)?.description ?? '', availability: await this.availability(id) })))]);
     return {
       capabilities,
@@ -362,7 +367,7 @@ export class CapabilityRuns {
   private async item(c: Capability, settings: unknown, meta: RunMeta, run: ProjectRunRef, item: RecoveryItem<CapabilityItem>, ctx: RecoveryContext, tab: () => Promise<number>): Promise<ItemResult> {
     try {
       const tabId = await tab();
-      return await c.runItem(item.payload, settings, { run, evidence: { projectKey: meta.projectKey, runId: meta.evidenceRunId }, tabId, background: meta.background === true, signal: ctx.signal });
+      return await c.runItem(item.payload, settings, { run, evidence: { projectKey: meta.projectKey, runId: meta.evidenceRunId }, tabId, background: meta.background === true, signal: ctx.signal, owner: ownerOf(meta), progress: () => this.show(meta.planId) });
     } catch (e) {
       // A background tab that was closed costs only its own page, which is tried again in another one.
       if (meta.background && e instanceof AgentError && e.details?.['scopeCode'] === 'TAB_NOT_IN_RUN') throw new AgentError('TAB_NOT_FOUND', 'The background tab was closed.', true);
@@ -461,10 +466,10 @@ export class CapabilityRuns {
   /* ---------------- Small parts ---------------- */
 
   private plan(meta: RunMeta, settings: unknown): RecoveryPlan<CapabilityItem> {
-    const items = meta.startUrls.map((url, i): RecoveryItem<CapabilityItem> => {
-      const id = `page-${i + 1}`;
-      return { id, kind: 'read', destination: url, contentDigest: promptFingerprint(JSON.stringify([meta.capability, settings, url])), payload: { id, url } };
-    });
+    const item = (payload: CapabilityItem): RecoveryItem<CapabilityItem> => ({ id: payload.id, kind: 'read', destination: payload.url, contentDigest: promptFingerprint(JSON.stringify([meta.capability, settings, ...(payload.urls ?? [payload.url])])), payload });
+    const items = this.find(meta.capability)?.oneItem
+      ? [item({ id: 'site-1', url: meta.startUrls[0]!, urls: meta.startUrls })]
+      : meta.startUrls.map((url, i) => item({ id: `page-${i + 1}`, url }));
     return { runId: meta.planId, projectId: meta.projectId, revision: meta.digest, account: ACCOUNT, items };
   }
 
@@ -505,6 +510,8 @@ export class CapabilityRuns {
     const c = this.find(meta.capability);
     const parsed = c?.parseSettings(meta.settings);
     const v = await runView(meta, await this.d.repo.load(meta.planId), c && parsed?.ok ? c.itemMs(parsed.settings) : 0, this.now(), previous);
+    const map = c?.mapOf && parsed?.ok ? await c.mapOf(meta.planId, parsed.settings, ownerOf(meta)) : undefined;
+    if (map) v.map = map;
     const busy = this.yielding.get(meta.planId);
     return busy ? { ...v, status: 'waiting', message: busy, nextAttemptAt: this.wakes.get(meta.planId)! } : v;
   }

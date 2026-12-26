@@ -7,15 +7,18 @@
 import type { FindingState } from '../qa/findings/group';
 import type { RedactedObservation } from '../qa/findings/redact';
 import type { CoverageItem } from '../qa/report/contract';
+import type { CoverageView } from '../qa/discovery/map';
+import type { MapOwner } from '../qa/discovery/MapStore';
 import type { ProjectRunRef, RunPreview, ScopeAction } from '../projects/types';
 
-export const CAPABILITY_IDS = ['quick_smoke', 'ux_audit', 'retest', 'crm_review', 'job_shortlist', 'business_research'] as const;
+export const CAPABILITY_IDS = ['quick_smoke', 'ux_audit', 'site_map', 'retest', 'crm_review', 'job_shortlist', 'business_research'] as const;
 export type CapabilityId = (typeof CAPABILITY_IDS)[number];
 export const isCapabilityId = (v: unknown): v is CapabilityId => CAPABILITY_IDS.includes(v as CapabilityId);
 
 export const CAPABILITY_LABELS: Record<CapabilityId, string> = {
   quick_smoke: 'Quick smoke check',
   ux_audit: 'Full UX audit',
+  site_map: 'Site map and coverage',
   retest: 'Retest',
   crm_review: 'CRM review',
   job_shortlist: 'Job shortlist and drafts',
@@ -28,6 +31,8 @@ export interface CapabilityItem {
   /** Same work, same id: after a restart too. */
   id: string;
   url: string;
+  /** All start pages, when the run is one item. */
+  urls?: string[];
 }
 
 /** What the run does beyond opening and reading pages. Shown before approval. */
@@ -47,6 +52,10 @@ export interface ItemContext {
   /** One of several background tabs. The caller slows down when a site limits requests. */
   background: boolean;
   signal: AbortSignal;
+  /** Project, environment and test role of the run. */
+  owner: MapOwner;
+  /** Shows the run again: something was saved. */
+  progress(): void;
 }
 
 export interface Capability<S = unknown> {
@@ -65,7 +74,13 @@ export interface Capability<S = unknown> {
   /** No side effect. */
   plan(settings: S): CapabilityPlan;
   /** The work of one item. It only reads: it may be repeated after an interruption. */
-  runItem(item: CapabilityItem, settings: S, ctx: ItemContext): Promise<{ observations: RedactedObservation[]; leftOut: number }>;
+  runItem(item: CapabilityItem, settings: S, ctx: ItemContext): Promise<{ observations: RedactedObservation[]; leftOut: number; /** What was covered, when the item is not one page. */ coverage?: CoverageItem[] }>;
+  /** The run is one item with all start pages, not one item per page. The feature saves its own progress. */
+  oneItem?: true;
+  /** The map the run made so far, for features that make one. */
+  mapOf?(planId: string, settings: S, owner: MapOwner): Promise<CoverageView | undefined>;
+  /** Deletes what the feature kept of a run. */
+  forget?(planId: string): Promise<void>;
   /** Set: a run that ends with at least one result is saved as a QA report (#355), with what this kind of run never covers. */
   report?: { notCovered: readonly (Pick<CoverageItem, 'area' | 'name'> & { reason: string })[] };
 }
@@ -155,6 +170,8 @@ export interface CapabilityRunView {
   changes?: RunChanges;
   /** Saved as a QA report, or why it could not be. */
   report?: { saved: true } | { saved: false; reason: string };
+  /** The pages found, for a site map. */
+  map?: CoverageView;
   startedAt: number;
   endedAt?: number;
 }
