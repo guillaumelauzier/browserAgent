@@ -151,6 +151,30 @@ describe('RunPanel', () => {
     expect(review()).toBeNull();
   });
 
+  it('offers pictures for the full audit only, never together with background tabs, and puts them in the plan', async () => {
+    const box = (label: string) => field(label);
+    expect(host.textContent).not.toContain('Take a picture');
+    await fill('Kind of run', 'ux_audit');
+    expect(host.textContent).not.toContain('Version of the site');
+    await act(async () => box('Check several pages at once').click());
+    await act(async () => box('Take a picture of each page').click());
+    expect(box('Check several pages at once').checked).toBe(false);
+    await fill('Version of the site', 'spring');
+    await fill('Areas to paint black', '#customer\n\n .total ');
+    await press('Review the plan');
+    expect(review()!.textContent).toMatch(/as version “spring”.*#customer, \.total/);
+    await act(async () => box('Check several pages at once').click());
+    expect(box('Take a picture of each page').checked).toBe(false);
+    expect(review()).toBeNull();
+    await act(async () => box('Take a picture of each page').click());
+    await fill('Kind of run', 'site_map');
+    expect(host.textContent).not.toContain('Take a picture');
+    expect(host.textContent).not.toContain('Check several pages at once');
+    await press('Review the plan');
+    expect(review()!.textContent).not.toContain('Takes one picture');
+    expect(w.shots()).toBe(0);
+  });
+
   it('offers no start for a kind of run that is not available', async () => {
     await fill('Kind of run', 'crm_review');
     expect(host.textContent).toContain('CRM review: Not available in this version.');
@@ -206,9 +230,12 @@ describe('RunPanel', () => {
     await press('Stop run');
     await waitForRun('1 not checked');
     expect(host.textContent).toContain('1 not checked');
-    open();
+    await act(async () => open());
     await press('Review unfinished pages again');
-    expect(review()!.textContent).toContain(`Start pages: ${w.site('alpha', '/b')}`);
+    await vi.waitFor(async () => {
+      await settle();
+      expect(review()?.textContent).toContain(`Start pages: ${w.site('alpha', '/b')}`);
+    }, { timeout: 2000, interval: 20 });
     expect(review()!.textContent).not.toContain(`${w.site('alpha', '/a')},`);
   });
 });

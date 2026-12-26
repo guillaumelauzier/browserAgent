@@ -63,6 +63,8 @@ export interface Capability<S = unknown> {
   description: string;
   /** Project actions it needs. The environment must allow all of them. */
   actions: readonly ScopeAction[];
+  /** More of them, for what the owner turned on in the settings. */
+  moreActions?(settings: S): readonly ScopeAction[];
   /** Asked for every list, review and start. */
   availability(): Promise<Availability>;
   /** Refuses unknown fields and values. Saved settings go through it as well. */

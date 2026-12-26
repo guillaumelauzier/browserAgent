@@ -26,6 +26,7 @@ import { redactCrmError } from '../crm/redact';
 import { redactPanelError } from '../shared/privacy/panelError';
 import { isMemoryRequest, routeMemory, type MemoryDeps } from './memoryRoutes';
 import { isQaIssueRequest, routeQaIssue, type QaIssueDeps } from './qaIssueRoutes';
+import { isQaPictureRequest, routeQaPicture } from './qaPictureRoutes';
 import { isQaJourneyRequest, routeQaJourney } from './qaJourneyRoutes';
 import { isQaRetestRequest, routeQaRetest } from './qaRetestRoutes';
 import { isProjectRequest, routeProject } from './projectRoutes';
@@ -72,6 +73,8 @@ export interface RouterDeps {
   qa?: QaDeps;
   /** GitHub issues for QA findings (#356). Absent: their requests are refused. */
   qaIssues?: QaIssueDeps;
+  /** Visual pictures (#350). Absent: their requests are refused. */
+  qaPictures?: import('../qa/visual/PictureReview').PictureReview;
   /** Retests of QA findings (#357). Absent: their requests are refused. */
   qaRetests?: import('../qa/retest/RetestService').RetestService;
   qaJourneys?: import('../qa/journeys/JourneyService').JourneyService;
@@ -118,10 +121,14 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
     if (!d.memory) throw new AgentError('INVALID_STATE', 'Memory is not available.', false);
     return routeMemory(req, d.memory);
   }
-  // These three come before the QA reports, whose test also matches their names.
+  // These come before the QA reports, whose test also matches their names.
   if (isQaIssueRequest(req)) {
     if (!d.qaIssues) throw new AgentError('INVALID_STATE', 'GitHub issues are not available.', false);
     return routeQaIssue(req, d.qaIssues);
+  }
+  if (isQaPictureRequest(req)) {
+    if (!d.qaPictures) throw new AgentError('INVALID_STATE', 'Pictures are not available.', false);
+    return routeQaPicture(req, d.qaPictures);
   }
   if (isQaRetestRequest(req)) {
     if (!d.qaRetests) throw new AgentError('INVALID_STATE', 'Retests are not available.', false);

@@ -28,6 +28,9 @@ const LAYOUT: Record<string, Wording> = {
   'visual.layout-shift': { goal: 'Content stays in place while the page loads', severity: 'medium', why: 'People lose their place or tap the wrong thing' },
   'visual.media': { goal: 'Pictures keep their proportions and sharpness', severity: 'low', why: 'Pictures are hard to recognise' },
   'visual.coverage': { goal: 'Large pages and embedded pages are checked for layout', severity: 'low', why: 'Problems there are not known' },
+  'visual.changed-region': { goal: 'The page looks like the approved picture', severity: 'medium', why: 'Something looks different from what was approved' },
+  'visual.missing-control': { goal: 'Every control of the approved version is still there', severity: 'high', why: 'People may not be able to do something they could do before' },
+  'visual.baseline': { goal: 'The page can be compared with an approved picture', severity: 'low', why: 'Unintended changes are not known' },
   'visual.configuration': { goal: 'The layout can be measured', severity: 'low', why: 'Layout problems are not known' },
 };
 

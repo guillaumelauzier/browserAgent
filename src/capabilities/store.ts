@@ -93,8 +93,8 @@ export class CapabilityStore {
     return this.update((s) => (s.keys[projectId] ??= newProjectKey()));
   }
 
-  /** Drops old runs and everything of deleted projects. Returns the started runs that were dropped. */
-  prune(projectIds: ReadonlySet<string>, now: number): Promise<string[]> {
+  /** Drops old runs and everything of deleted projects. Returns the started runs that were dropped and the random names of the deleted projects. */
+  prune(projectIds: ReadonlySet<string>, now: number): Promise<{ runs: string[]; projectKeys: string[] }> {
     return this.update((s) => {
       const seen = new Map<string, number>();
       const dropped: string[] = [];
@@ -111,8 +111,9 @@ export class CapabilityStore {
           if (!keep && r.startedAt !== undefined) dropped.push(r.planId);
           return keep;
         });
+      const projectKeys = Object.keys(s.keys).filter((id) => !projectIds.has(id)).map((id) => s.keys[id]!);
       for (const map of [s.saved, s.keys]) for (const id of Object.keys(map)) if (!projectIds.has(id)) delete map[id];
-      return dropped;
+      return { runs: dropped, projectKeys };
     });
   }
 }

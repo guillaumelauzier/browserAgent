@@ -218,7 +218,7 @@ describe('run', () => {
     expect(baselineOf(await s.run())?.outcome).toBe('pass');
     image = canvas([200, 200, 255]);
     expect((await s.run()).results.filter((r) => r.checkId === 'visual.changed-region')).toMatchObject([{ outcome: 'uncertain' }]);
-    expect(baselineOf(await s.run({ baseline: { environment: 'staging', state: 'open', revision: 'b', against: 'z' } }))).toMatchObject({ outcome: 'untested', message: expect.stringContaining('revision a instead of z') });
+    expect(baselineOf(await s.run({ baseline: { environment: 'staging', state: 'open', revision: 'b', against: 'z' } }))).toMatchObject({ outcome: 'untested', message: expect.stringContaining('version a instead of z') });
     const [b] = s.baselines.baselines.values();
     b!.image = encodePng(canvas([1, 2, 3]));
     expect(baselineOf(await s.run())).toMatchObject({ outcome: 'untested', message: expect.stringContaining('damaged') });

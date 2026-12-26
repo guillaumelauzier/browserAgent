@@ -1,6 +1,6 @@
 # Visual checks (#350)
 
-Status: implemented and tested on synthetic pages in Chromium. Not certified on real sites. The full UX audit of the [run panel](RUN-PANEL.md) uses it at the current window size, without pictures.
+Status: implemented and tested on synthetic pages in Chromium. Not certified on real sites. The full UX audit of the [run panel](RUN-PANEL.md) uses it at the current window size, and takes pictures when the owner turns them on.
 
 The visual checks look for layout defects by measuring the page. With the owner's permission they also compare a screenshot with an approved one. Everything stays on this computer. No model is asked.
 
@@ -13,6 +13,7 @@ Source: [src/qa/visual](../src/qa/visual). Tests: [unit](../tests/unit/qa-visual
 | `diff.ts` | Compares two pictures and groups changed pixels into areas. Pure. |
 | `capture.ts` | Takes, masks and verifies one picture. |
 | `baselines.ts` | Candidates and approved pictures in the IndexedDB database `bia-qa-visual`. |
+| `PictureReview.ts` | What the owner sees and decides: waiting pictures, approve, discard, delete. |
 | `matrix.ts` | Browser settings, and the check that a page really ran with them. |
 | `runVisualChecks.ts` | The entry point. |
 | `extensionPort.ts` | Connects the entry point to the live browser. |
@@ -61,13 +62,24 @@ Areas that change by themselves (times and dates, running animations, playing vi
 
 Other private text on the page is **not** recognised. Name its area in `ownerMasks`.
 
+## From the panel
+
+1. In **Workflows**, choose **Full UX audit** and turn on **Take a picture of each page and compare it with the approved one**. Name the version of the site. To compare with another version, name that one too. Name areas with other private text, one CSS selector per line.
+2. The plan says that pictures are taken, what is painted black and how long they are kept. Approving the plan is the permission for this run only. The environment of the project must allow screenshots, and Chrome must have access to all sites.
+3. A page without an approved picture is reported as not checked, and its picture waits.
+4. On the **QA** page, **Pictures** shows each waiting picture next to the approved one. **Approve** replaces exactly the picture that was shown. **Discard** keeps the approved one.
+
+The next run is compared with what was approved. A picture equal to the approved one does not wait for a decision.
+
+Pictures need the page in front, so they cannot be combined with background tabs. Each project and environment has its own pictures, under a random name. Deleting a project deletes its pictures the next time the run panel is opened. Pictures are not part of a QA report or its export.
+
 ## Approved pictures
 
 A baseline is pinned to environment name, page address without query, revision, page state, view size, pixel ratio, browser version, colours, motion, language and long texts. If any part differs, the result is `untested` and says which part.
 
 A run never sets or changes a baseline. It stores its picture as a candidate. `approve({ key, oldDigest, newDigest })` is the only way to change a baseline. It names the picture being replaced (`null` for the first one) and the new one, and it is refused if either is no longer what was shown. Call it only from a person's click on exactly these two pictures.
 
-Limits: 100 baselines for 180 days, 20 candidates for 7 days. Older ones are deleted, and `approve` returns the keys it removed. `clear()` deletes everything.
+Limits (kept until the owner decides otherwise): 100 baselines for 180 days, 20 candidates for 7 days. Older ones are deleted, and `approve` returns the keys it removed. `clear()` deletes everything.
 
 ## Use
 
@@ -103,7 +115,7 @@ Each page has an expected answer in the test. A result counts as right when chec
 
 Pictures, against one approved version, five runs each with a different clock time: unchanged page and one-pixel noise pass; a clipped button and a covered button are `fail`; a removed button and a new button colour are `uncertain`.
 
-Chromium also runs one check through the built extension: 651 ms including the 500 ms watching time and one screenshot.
+Chromium also runs one check through the built extension: 651 ms including the 500 ms watching time and one screenshot. In a full audit of 3 local pages, 1 second each, a picture added about 0.1 s per page (medians of 3 runs: 1.94 and 2.05 s).
 
 ## Limits
 
@@ -111,4 +123,7 @@ Chromium also runs one check through the built extension: 651 ms including the 5
 - Content inside embedded pages is not checked. In a plain Playwright page, closed components cannot be seen or masked; the extension masks them.
 - Text inside pictures and canvases, contrast and focus are not checked here (#351 covers contrast and focus).
 - A clock is recognised by its format or because it changed while watched. Other text that differs on each visit needs a `dynamic` selector.
+- Only the visible part of a page is in the picture.
+- At most 20 new pictures wait. An audit of more pages pushes out the oldest; approve in smaller parts.
+- The page state in the panel is the test role, not what is open on the page.
 - A page with its own scroll area is measured only as far as it is scrolled.

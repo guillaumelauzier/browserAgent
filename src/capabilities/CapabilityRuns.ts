@@ -38,6 +38,8 @@ export interface CapabilityRunsDeps {
   otherWork?: () => string | undefined;
   /** Opens and closes the background tabs of runs that check several pages at once (#347). Without it such a run is refused. */
   background?: BackgroundTabs;
+  /** Deletes what a feature keeps elsewhere for deleted projects, by their random names. */
+  forgetProjects?(projectKeys: readonly string[]): Promise<void>;
   /** Wakes the worker at this time, or never. Then call `wake`. */
   wakeAt?: (at: number | undefined) => void;
   now?: () => number;
@@ -144,7 +146,9 @@ export class CapabilityRuns {
   async overview(): Promise<CapabilityOverview> {
     await this.ready();
     const { projects } = await this.d.projects.list();
-    for (const id of await this.d.store.prune(new Set(projects.map((p) => p.id)), this.now())) {
+    const gone = await this.d.store.prune(new Set(projects.map((p) => p.id)), this.now());
+    if (gone.projectKeys.length) await this.d.forgetProjects?.(gone.projectKeys).catch(() => undefined);
+    for (const id of gone.runs) {
       await this.d.repo.delete(id, this.now()).catch(() => false);
       for (const c of this.d.capabilities) await c.forget?.(id).catch(() => undefined);
     }
@@ -180,7 +184,7 @@ export class CapabilityRuns {
     const settings = this.settings(c, input.settings);
     const background = c.background?.(settings) === true;
     if (background && !this.scheduler) throw state('Background tabs are not available.');
-    const preview = await this.d.projects.preview({ projectId: input.projectId, environmentId: input.environmentId, ...(input.roleId !== undefined && { roleId: input.roleId }), startUrls: input.startUrls, actions: [...c.actions], useModel: false });
+    const preview = await this.d.projects.preview({ projectId: input.projectId, environmentId: input.environmentId, ...(input.roleId !== undefined && { roleId: input.roleId }), startUrls: input.startUrls, actions: [...c.actions, ...(c.moreActions?.(settings) ?? [])], useModel: false });
     const { plan } = preview;
     const projectKey = await this.d.store.projectKey(plan.projectId);
     await this.d.store.update((s) => {
