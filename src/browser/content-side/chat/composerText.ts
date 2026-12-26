@@ -1,13 +1,31 @@
 /** Serialize plain text from a provider's editor without flattening indentation or blank lines. */
 export function composerText(el: Element): string {
   if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) return el.value;
-  return editableText(el, isProseMirrorComposer(el));
+  return editableText(el, isProseMirrorComposer(el), el.matches('.ql-editor[contenteditable="true"]'));
 }
 
 /** A provider-owned ProseMirror editing host, not arbitrary markup in a prompt. */
 export const isProseMirrorComposer = (el: Element): boolean => el.matches('.ProseMirror[contenteditable="true"]');
 
-function editableText(el: Element, proseMirror: boolean): string {
+// Gemini Quill displays a document title in place of its URL. Only decode the
+// observed atomic embed, including both Quill caret guards. Never substitute
+// arbitrary links, strip invisible characters globally or normalize the URL.
+function chipUrl(el: Element): string | undefined {
+  if (!el.matches('span.inline-chip') || el.childNodes.length !== 3) return;
+  const [left, body, right] = el.childNodes;
+  if (left?.nodeValue !== '\ufeff' || right?.nodeValue !== '\ufeff' ||
+      !(body instanceof Element) || !body.matches('span[contenteditable="false"]') || body.childNodes.length !== 1) return;
+  const link = body.firstElementChild;
+  if (!link?.matches('a.inline-chip-pill[href]')) return;
+  const href = link.getAttribute('href')!;
+  return /^https:\/\/[^\s]+$/i.test(href) ? href : undefined;
+}
+
+function editableText(el: Element, proseMirror: boolean, quill: boolean): string {
+  if (quill) {
+    const url = chipUrl(el);
+    if (url !== undefined) return url;
+  }
   // Browsers use a lone BR to render the caret in an empty editable line.
   if (el.childNodes.length === 1 && el.firstChild?.nodeName === 'BR') return '';
   let out = '';
@@ -21,7 +39,7 @@ function editableText(el: Element, proseMirror: boolean): string {
         child.matches('br.ProseMirror-trailingBreak') && (el.matches('p, div') || isProseMirrorComposer(el))) continue;
     const line = child instanceof Element && child.matches('div, p');
     if (previousLine || (line && out && !out.endsWith('\n'))) out += '\n';
-    out += child instanceof Element ? (child.tagName === 'BR' ? '\n' : editableText(child, proseMirror)) : child.textContent ?? '';
+    out += child instanceof Element ? (child.tagName === 'BR' ? '\n' : editableText(child, proseMirror, quill)) : child.textContent ?? '';
     previousLine = line;
   }
   return out;

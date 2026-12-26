@@ -75,6 +75,7 @@ const SETTLE_ARM_MAX_MS = 30 * 60_000;
  */
 export class ChatPage {
   private readonly typer = new TypingController();
+  private inserting = false;
   private readonly clicker = new ClickController();
   private lastMutation = Date.now();
   private observer: MutationObserver | null = null;
@@ -509,7 +510,18 @@ export class ChatPage {
   private research(p: ChatProfile): ChatInspection['research'] {
     const r = p.research;
     const text = (el: Element) => collapse(el.textContent).slice(0, 500);
-    const plan = (r && this.first(r.plan)) ?? this.buttonNamed(START_RESEARCH_NAME_RE);
+    // Gemini keeps plan widgets in old replies. Require a later visible
+    // question AND response before treating one as historical. Standalone
+    // widgets and ambiguous/current plans still need the owner's attention.
+    const current = (el: Element) => {
+      const response = p === CHAT_PROFILES.gemini && el.closest('model-response');
+      if (!response) return true;
+      const after = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const question = this.first(['user-query'], q => !response.contains(q) && after(response, q));
+      return !question || !this.first(['model-response'], m => !question.contains(m) && after(question, m));
+    };
+    const plan = (r && this.first(r.plan, current)) ??
+      this.first(['button, [role="button"]'], el => START_RESEARCH_NAME_RE.test(accessibleName(el)) && !inChallengeWidget(el) && current(el));
     if (plan) {
       const card = plan.closest('model-response, [data-testid="answer"], deep-research-confirmation-widget, section') ?? plan;
       return { state: 'plan', text: text(card) };
@@ -748,10 +760,29 @@ export class ChatPage {
     const blocker = this.blocker(p, !!composer);
     if (blocker) throw new AgentError('INVALID_STATE', blocker.message);
     const research = this.research(p);
-    if (research?.state === 'plan' || research?.state === 'running' || this.stopButton(p)) {
-      throw new AgentError('INVALID_STATE', 'The conversation is busy or waiting for research approval.');
+    if (research?.state === 'plan') {
+      throw new AgentError('INVALID_STATE', 'A research plan needs your approval in this conversation.');
+    }
+    if (research?.state === 'running' || this.stopButton(p)) {
+      throw new AgentError('INVALID_STATE', 'This conversation is still generating a response. Wait for it to finish.');
     }
     if (!composer) throw new AgentError('TARGET_NOT_FOUND', 'The message box was not found on this page.');
+    if (p === CHAT_PROFILES.perplexity) {
+      // The inline size warning can be plain text outside the editor. Look
+      // only at nearby sibling banners, never at the prompt or chat history.
+      let child: Element = composer;
+      for (let depth = 0; depth < 8 && child.parentElement && child.parentElement !== this.doc.body; depth++) {
+        for (const sibling of child.parentElement.children) {
+          if (sibling === child || sibling.childElementCount > 6) continue;
+          const warning = sibling.textContent ?? '';
+          if (warning.length <= 180 && /your query is [\d,]+ characters? over the limit/i.test(collapse(warning)) &&
+              isVisible(sibling) && !this.inMessage(sibling, p)) {
+            throw new AgentError('INVALID_STATE', 'Perplexity reports that the draft exceeds the query limit. Review the draft for duplicates before retrying.');
+          }
+        }
+        child = child.parentElement;
+      }
+    }
     return composer;
   }
 
@@ -769,6 +800,17 @@ export class ChatPage {
 
   /** Puts the whole text in the composer and reads it back. Nothing is sent. */
   async insert(platform: ChatPlatform, text: string): Promise<ChatInsertResult> {
+    // A worker timeout does not cancel the original content-side operation.
+    if (this.inserting) throw new AgentError('INVALID_STATE', 'The previous edit is still being verified.');
+    this.inserting = true;
+    try {
+      return await this.prepareDraft(platform, text);
+    } finally {
+      this.inserting = false;
+    }
+  }
+
+  private async prepareDraft(platform: ChatPlatform, text: string): Promise<ChatInsertResult> {
     this.watch();
     const p = CHAT_PROFILES[platform];
     const composer = this.writableComposer(p);
@@ -780,33 +822,53 @@ export class ChatPage {
     };
     let current = composer;
     let method: ChatInsertResult['method'] = 'insertText';
-    // Let rich editors process multiline text through their paste handler.
-    // No system clipboard access. If the synthetic event is ignored and the
-    // draft is unchanged, use the existing native insertion path instead.
-    if (!matchesComposerText(current, text) && isProseMirrorComposer(current) && text.includes('\n')) {
-      const before = composerText(current);
-      const pasted = this.paste(current, text);
-      current = read();
-      if (pasted && (pasted.handled || composerText(current) !== before)) {
+    const researcher = platform === 'perplexity' || platform === 'gemini';
+    const lexical = platform === 'perplexity' && composer.matches('[data-lexical-editor="true"][contenteditable="true"]');
+    const quill = platform === 'gemini' && composer.matches('.ql-editor[contenteditable="true"]');
+    if (!matchesComposerText(current, text)) {
+      if (researcher && composerText(current) !== '') {
+        throw new AgentError('INVALID_STATE', 'A different or duplicated draft is already in the message box. Review it before retrying. It was left unchanged.');
+      }
+      if (lexical) {
+        // Lexical owns its selection and applies paste asynchronously. A
+        // second write, even select-all + paste, can append the entire prompt.
+        // Never follow a dispatched paste with native typing or another paste.
+        if (!this.paste(current, text)) throw new AgentError('INVALID_STATE', 'The editor cannot receive a plain-text paste.');
         method = 'paste';
-        await sleep(50);
-        current = read();
+        const until = Date.now() + 1_000;
+        do {
+          await sleep(75);
+          current = read();
+        } while (composerText(current) === '' && Date.now() < until);
+        if (!matchesComposerText(current, text)) {
+          throw new AgentError('INVALID_STATE', 'Perplexity did not confirm the exact paste. Check the draft before retrying.');
+        }
+      } else {
+        if (!researcher && isProseMirrorComposer(current) && text.includes('\n')) {
+          const before = composerText(current);
+          const pasted = this.paste(current, text);
+          current = read();
+          if (pasted && (pasted.handled || composerText(current) !== before)) {
+            method = 'paste';
+            await sleep(50);
+            current = read();
+          }
+        }
+        if (method === 'insertText' && !matchesComposerText(current, text)) {
+          this.typer.type(current, text, { clear: true, perCharacter: false });
+          current = read();
+          if (!researcher && !matchesComposerText(current, text) && this.paste(current, text)) {
+            method = 'paste';
+            await sleep(50);
+            current = read();
+          }
+        }
       }
     }
-    // A proven pre-click retry can reuse the exact draft without disturbing the editor.
-    if (method === 'insertText' && !matchesComposerText(current, text)) {
-      this.typer.type(current, text, { clear: true, perCharacter: false });
-      current = read();
-      if (!matchesComposerText(current, text) && this.paste(current, text)) {
-        method = 'paste';
-        await sleep(50);
-        current = read();
-      }
-    }
-    // ProseMirror can replace the DOM after the input event even when Send is
+    // Rich editors can replace the DOM after the input event even when Send is
     // already enabled. Sample again after that render, never retype a draft
     // that changes during the wait. The final submit still checks exact text.
-    if (isProseMirrorComposer(current) && matchesComposerText(current, text)) {
+    if (lexical || quill || (isProseMirrorComposer(current) && matchesComposerText(current, text))) {
       await sleep(75);
       current = read();
     }

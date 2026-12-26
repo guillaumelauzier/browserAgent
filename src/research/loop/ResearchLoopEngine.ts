@@ -616,6 +616,24 @@ export class ResearchLoopEngine {
         await this.retryTurn(p, turn, false);
       }
     }
+    // Explicit Resume can recover a saved exact wave after a pre-click
+    // editor failure. Require agreement from both ledgers. Keep all existing
+    // history, leases, identity checks and post-click reconciliation intact.
+    if (!only && p.phase === 'researching' && p.currentRoundId && isExactMode(p.config)) {
+      const detail = await this.d.repo.detail(p.id);
+      for (const a of detail?.assignments ?? []) {
+        const x = a.exact;
+        if (a.roundId !== p.currentRoundId || a.status !== 'failed' || a.submittedAt || a.artifact ||
+            !x || x.skipped || x.hold || x.submitVerified || x.send?.state !== 'not_sent' || x.send.owner) continue;
+        const t = detail?.turns.find(turn => turn.id === a.turnIds.at(-1));
+        if (!t || t.id !== x.send.turnId || t.assignmentId !== a.id || t.roundId !== a.roundId ||
+            t.kind !== 'research' || t.state !== 'failed' || t.submittedAt || t.ack || !t.baseline ||
+            t.text !== a.prompt || t.fingerprint !== x.send.fingerprint || t.researcherId !== x.researcherId ||
+            t.attemptLog?.at(-1)?.outcome !== 'not_sent' || !mayTypeWithoutConfirmation(t)) continue;
+        await this.retryTurn(p, t, false);
+        await this.syncAssignment(t, a);
+      }
+    }
     // Blocked turns (sign-in, CAPTCHA, changed conversation) are checked again from where they stopped.
     resetBlocked(p, this.now());
     await this.unblockAll(p, new Set(before.filter((h) => !challengeHeld(p, h)).map(attentionKey)));
@@ -2490,13 +2508,22 @@ export class ResearchLoopEngine {
       typed = await chat.insert(tabId, platform, turn.text);
     } catch (e) {
       if (isStopRequested(e)) return cancelled();
-      typed = { verified: false, length: 0, expected: turn.text.length, error: toActionError(e).message };
+      typed = { verified: false, error: toActionError(e) };
     }
     if (!typed.verified) {
       // Nothing was sent: Send is clicked only after the whole text is confirmed in the box.
       recordAttempt(turn, 'not_sent', this.now(), 'typing not verified');
-      turn.state = turn.attempts >= this.t.maxTypingAttempts ? 'failed' : 'pending';
-      turn.error = `The prompt could not be typed completely (${typed.length} of ${typed.expected} characters${'error' in typed ? `: ${typed.error}` : ''}). Nothing was sent.`;
+      // A transport timeout does not cancel the page's pending edit. Avoid
+      // automatically replaying a write or inventing a zero-length readback.
+      const editorFailure = turn.kind === 'research' && 'error' in typed;
+      turn.state = editorFailure || turn.attempts >= this.t.maxTypingAttempts ? 'failed' : 'pending';
+      if ('error' in typed) {
+        turn.error = typed.error.code === 'TIMEOUT'
+          ? 'Draft verification timed out. Text may already be in the editor. Check the draft before retrying. Nothing was sent.'
+          : `Draft verification failed. ${typed.error.message} Nothing was sent.`;
+      } else {
+        turn.error = `Draft mismatch (read ${typed.length}, expected ${typed.expected} characters). Review the draft before retrying. Nothing was sent.`;
+      }
       await save();
       await this.audit(p, turn, 'failure');
       return;

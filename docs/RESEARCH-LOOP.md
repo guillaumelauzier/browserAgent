@@ -416,6 +416,21 @@ adversarial fixtures.
   the coordinator, the session tab trigger, optional and required pool
   researchers).
 
+### Recovering a failed exact wave
+
+Pause before inspecting drafts. Remove only confirmed duplicate or damaged
+unsent text, keeping any unrelated work. Leave a single matching draft in place.
+An explicit **Resume** retries failed research assignments in the current wave
+only when both saved records show Send was never reached. A matching draft is
+reused. A different draft stops the edit. Review uncertain sends in their
+conversation before deciding how to continue. Do not request another wave to
+recover a failed paste.
+
+Perplexity receives a single plain-text paste in its Lexical editor. Gemini
+document chips are compared using their original link destinations. Current
+research plans still require approval. Draft verification precedes Send,
+conversation confirmation and independent Drive verification.
+
 ## Dashboard (side panel → Loop)
 
 * **Status and progress:** project, coordinator status and round, the next
