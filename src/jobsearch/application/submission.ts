@@ -50,7 +50,7 @@ export interface JobContext {
   deadline?: string;
 }
 
-async function sha256(text: string): Promise<string> {
+export async function sha256(text: string): Promise<string> {
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
@@ -277,23 +277,26 @@ export class ApplicationLedger {
     });
   }
 
-  /** Rows for a private Sheet. Only the applications the owner chose; no answers. */
-  async exportRows(ids: readonly string[]): Promise<string[][]> {
-    const chosen = (await this.list()).filter((r) => ids.includes(r.id));
+  /** For a private Sheet: only the applications the owner chose, in the order of `EXPORT_HEADERS`; no answers. */
+  async exportEntries(ids: readonly string[]): Promise<ExportRow[]> {
     const day = (at: number | undefined) => (at === undefined ? '' : new Date(at).toISOString().slice(0, 10));
-    return [
-      ['Employer', 'Role', 'Requisition', 'Status', 'Sent on', 'Updated on', 'Reference'],
-      ...chosen.map((r) => [r.employer, r.title, r.requisitionId ?? '', r.status.replace(/_/g, ' '), day(r.history.filter((h) => h.status === 'submitting').pop()?.at), day(r.history[r.history.length - 1]?.at), r.reference ?? '']),
-    ];
+    return (await this.list()).filter((r) => ids.includes(r.id)).map((r) => ({
+      id: r.id,
+      cells: [r.employer, r.title, r.requisitionId ?? '', r.status.replace(/_/g, ' '), day(sentAt(r)), day(r.history[r.history.length - 1]?.at), r.reference ?? ''],
+    }));
   }
 }
 
-/** Writes selected statuses through the caller's Sheets path. Refused without the owner's approval of these rows. */
-export async function exportStatuses(ledger: ApplicationLedger, ids: readonly string[], approvedRows: readonly string[][] | undefined, write: (rows: string[][]) => Promise<void>): Promise<number> {
-  const rows = await ledger.exportRows(ids);
-  if (!approvedRows || JSON.stringify(rows) !== JSON.stringify(approvedRows)) throw new AgentError('APPROVAL_REJECTED', 'Approve these rows before they are written.', false);
-  if (rows.length > 1) await write(rows);
-  return rows.length - 1;
+/** The first entry after the last draft state: sent from here or by the owner, the last time it was. */
+function sentAt(r: ApplicationRecord): number | undefined {
+  const drafts = r.history.map((h) => h.status === 'draft' || h.status === 'awaiting_approval');
+  return r.history[drafts.lastIndexOf(true) + 1]?.at;
+}
+
+export const EXPORT_HEADERS = ['Employer', 'Role', 'Requisition', 'Status', 'Sent on', 'Updated on', 'Reference'] as const;
+export interface ExportRow {
+  id: string;
+  cells: string[];
 }
 
 export interface Receipt {

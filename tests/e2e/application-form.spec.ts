@@ -188,3 +188,38 @@ test('without proof the result stays uncertain, survives a restart of the panel 
   await expect(tracker).toContainText('confirmed');
   expect(await sends(page)).toEqual(['submit']);
 });
+
+test('statuses go to their own worksheet after a preview, and a later status updates the same row', async ({ panel, send, request }) => {
+  const id = 'synthetic-spreadsheet-0000001';
+  await request.post(`${FIXTURE}/mock-google/reset`, { data: { [id]: { title: 'My jobs', sheets: [{ sheetId: 1, title: 'Private notes', values: [['untouched']] }] } } });
+  const sheets = async () => (await (await request.get(`${FIXTURE}/mock-google/state`)).json())[id].sheets as { title: string; values: string[][] }[];
+  expect((await send({ type: 'googleConnect' })).ok).toBe(true);
+  await prepare(panel, send);
+  await panel.getByRole('button', { name: 'I sent it myself' }).click();
+  const card = panel.getByTestId('sheet-export');
+  await card.locator('summary').click();
+  await card.getByLabel('Link of your spreadsheet').fill(`https://docs.google.com/spreadsheets/d/${id}/edit`);
+  await card.getByRole('button', { name: 'Use this spreadsheet' }).click();
+  await card.getByRole('button', { name: 'Compare with the Sheet' }).click();
+  await expect(panel.getByTestId('sheet-preview')).toContainText('A new worksheet “Applications” is added to My jobs');
+  expect(await panel.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  expect(await sheets()).toHaveLength(1);
+  await card.getByRole('button', { name: 'Write 1 row' }).click();
+  await expect(panel.getByTestId('sheet-result')).toContainText('read back from the Sheet');
+  expect((await sheets())[1]).toMatchObject({ title: 'Applications', values: [expect.arrayContaining(['Employer', 'Application ID']), expect.arrayContaining(['Example Robotics GmbH', 'Data Engineer', 'REQ-12', 'submitted'])] });
+
+  const tracker = panel.getByTestId('application-tracker');
+  await tracker.locator('summary').click();
+  await tracker.getByLabel('What happened').selectOption({ label: 'It arrived' });
+  await tracker.getByLabel('How you know').fill('E-mail');
+  await tracker.getByRole('button', { name: 'Save' }).click();
+  await expect(tracker).toContainText('confirmed');
+  await card.getByRole('button', { name: 'Compare with the Sheet' }).click();
+  await expect(panel.getByTestId('sheet-preview')).toContainText('submitted → confirmed');
+  await card.getByRole('button', { name: 'Write 1 row' }).click();
+  await expect(panel.getByTestId('sheet-result')).toContainText('Written');
+  const after = await sheets();
+  expect(after[0]!.values).toEqual([['untouched']]);
+  expect(after[1]!.values).toHaveLength(2);
+  expect(after[1]!.values[1]![3]).toBe('confirmed');
+});

@@ -50,6 +50,7 @@ import type { ImportView } from '../../crm/connections/importer';
 import type { CrmView, ReviewAction } from '../../crm/service';
 import type { SyncJob } from '../../crm/sync';
 import type { MeasureOptions, PageMeasure } from '../../qa/visual/types';
+import type { ApplicationSheetRequest, ApplicationSheetResponseMap } from './applicationSheetMessages';
 import type { CandidateRequest, CandidateResponseMap } from './candidateMessages';
 import type { MemoryRequest, MemoryResponseMap } from './memoryMessages';
 import type { QaIssueRequest, QaIssueResponseMap } from './qaIssueMessages';
@@ -351,9 +352,10 @@ export type UiRequest =
   // Runs of a registered feature (#370).
   | CapabilityRequest
   // Candidate profile (#342).
-  | CandidateRequest;
+  | CandidateRequest
+  | ApplicationSheetRequest;
 
-export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap, QaResponseMap, QaIssueResponseMap, QaRetestResponseMap, QaJourneyResponseMap, QaPictureResponseMap, CapabilityResponseMap, CandidateResponseMap {
+export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap, QaResponseMap, QaIssueResponseMap, QaRetestResponseMap, QaJourneyResponseMap, QaPictureResponseMap, CapabilityResponseMap, CandidateResponseMap, ApplicationSheetResponseMap {
   executeAction: ActionResult;
   getActiveTab: TabInfo | null;
   getSettings: Settings;
