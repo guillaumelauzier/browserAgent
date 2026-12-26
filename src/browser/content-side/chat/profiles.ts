@@ -114,6 +114,12 @@ export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
     send: ['button[data-testid="submit-button"]', 'button[aria-label="Submit"]', 'button[aria-label="Send"]'],
     stop: ['button[data-testid="stop-generating-response-button"]', 'button[aria-label="Stop generating response"]', 'button[aria-label="Stop"]'],
     userMessages: ['[data-testid="user-query"]', '.group\\/query', 'h1.group\\/query'],
+    // Current conversation UI: the message bubble is labelled by its own
+    // Edit query and Copy query controls. This can coexist with older turns.
+    turnMessages: {
+      user: ['[class~="group/user-bubble"]:has(button[aria-label="Edit query"]):has(button[aria-label="Copy query"])'],
+      assistant: [],
+    },
     assistantMessages: ['[id^="markdown-content-"]', '[data-testid="answer"]'],
     login: ['button[data-testid="login-button"]', 'a[href*="/auth/signin"]'],
     errors: ['[data-testid="answer-error"]'],

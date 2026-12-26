@@ -178,6 +178,8 @@ export class ChatPage {
     if (!alternate) return primary;
     const turns = this.all(alternate).filter((turn) =>
       !turn.closest('[hidden], [aria-hidden="true"], aside, nav, [role="complementary"], [role="navigation"], [role="dialog"]') &&
+      // A quoted/example query inside a Perplexity answer is not a user turn.
+      !(p === CHAT_PROFILES.perplexity && role === 'user' && p.assistantMessages.some(s => !!turn.closest(s))) &&
       !primary.some((message) => turn.contains(message) || message.contains(turn)));
     return [...primary, ...turns].sort((a, b) =>
       a === b ? 0 : a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
@@ -533,6 +535,37 @@ export class ChatPage {
     return undefined;
   }
 
+  /** Read the actual user-message body, not the timestamp/actions/read-more
+   * labels of the newer Perplexity bubble. A collapsed long message still has
+   * its body in the DOM. Unexpected structure remains unread rather than
+   * becoming positive Send evidence.
+   */
+  private userText(p: ChatProfile, el: Element): string {
+    const textOf = (e: Element) => (e as HTMLElement).innerText ?? e.textContent ?? '';
+    if (p !== CHAT_PROFILES.perplexity) return textOf(el);
+    const bubble = el.closest('[class~="group/user-bubble"]');
+    if (!bubble) return textOf(el);
+    const edit = bubble.querySelectorAll('button[aria-label="Edit query"]');
+    const copy = bubble.querySelectorAll('button[aria-label="Copy query"]');
+    if (edit.length !== 1 || copy.length !== 1 || bubble.children.length !== 2) return '';
+    const actions = [...bubble.children].filter(c => c.contains(edit[0]!) && c.contains(copy[0]!));
+    if (actions.length !== 1) return '';
+    const content = [...bubble.children].find(c => c !== actions[0])!;
+    if (content.querySelector('[contenteditable="true"],textarea,input')) return '';
+    const toggles = content.querySelectorAll('[data-testid="toggle-query-expand-button"]');
+    if (toggles.length > 1) return '';
+    if (toggles.length === 1) {
+      const toggle = toggles[0]!;
+      const body = toggle.previousElementSibling;
+      if (!body || toggle.nextElementSibling || toggle.parentElement?.children.length !== 2 ||
+          content.querySelectorAll('button,[role="button"]').length !== 1 ||
+          !toggle.querySelector('button,[role="button"]')) return '';
+      return textOf(body);
+    }
+    if (content.querySelector('button,[role="button"]')) return '';
+    return textOf(content);
+  }
+
   inspect(platform: ChatPlatform, settleMs?: number): ChatInspection {
     this.watch();
     this.confirmBox = null;
@@ -541,7 +574,7 @@ export class ChatPage {
     const { users, assistants } = this.conversationMessages(p);
     const composer = this.composer(p);
     const send = this.sendButton(p);
-    const userTexts = users.map((u) => (u as HTMLElement).innerText ?? u.textContent ?? '');
+    const userTexts = users.map((u) => this.userText(p, u));
     const lastAssistant = assistants.at(-1);
     // Reply counts can change as older history loads while the latest question still waits.
     const latest = lastAssistant && !users.some((u) => lastAssistant.compareDocumentPosition(u) & Node.DOCUMENT_POSITION_FOLLOWING) ? lastAssistant : undefined;
@@ -922,12 +955,29 @@ export class ChatPage {
       const latest = users.at(-1) as HTMLElement | undefined;
       const blocker = this.blocker(p, !!this.composer(p));
       if (blocker) return { sent: 'unclear', evidence: [blocker.message], userCount: users.length };
-      if (users.length > before && norm(latest?.innerText ?? latest?.textContent ?? '') === norm(expected)) {
+      if (users.length > before && norm(latest ? this.userText(p, latest) : '') === norm(expected)) {
         return { sent: 'verified', evidence: ['the prompt appeared as a new user message'], userCount: users.length };
       }
       if (Date.now() >= until) return { sent: 'unclear', evidence: ['Send was clicked but the prompt was not found in the conversation'], userCount: users.length };
-      await sleep(100);
+      // The background tab's timers can be throttled. A rendered query should
+      // wake the confirmation on DOM evidence, rather than waiting on polls.
+      if (platform === 'perplexity') await this.waitForSubmitMutation(until);
+      else await sleep(100);
     }
+  }
+
+  private waitForSubmitMutation(until: number): Promise<void> {
+    if (!this.doc.body || typeof MutationObserver !== 'function') return sleep(100);
+    return new Promise<void>((resolve) => {
+      const finish = () => {
+        observer.disconnect();
+        clearTimeout(timer);
+        resolve();
+      };
+      const observer = new MutationObserver(finish);
+      const timer = setTimeout(finish, Math.max(0, until - Date.now()));
+      observer.observe(this.doc.body, { childList: true, subtree: true, characterData: true, attributes: true });
+    });
   }
 }
 
