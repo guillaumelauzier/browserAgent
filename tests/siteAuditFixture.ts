@@ -24,19 +24,31 @@ export class Site {
   maxInFlight = 0;
   private server?: Server;
   origin = '';
-  constructor(private readonly scale = 1) {}
+  private meet: () => void = () => undefined;
+  private readonly met: Promise<void>;
+  /**
+   * With `together`, no page is answered until that many requests are open at
+   * once, so that seeing them overlap does not depend on the speed of the
+   * machine. A client that never sends so many is answered after two seconds.
+   */
+  constructor(private readonly scale = 1, private readonly together = 1) {
+    this.met = together > 1 ? new Promise((r) => (this.meet = r)) : Promise.resolve();
+  }
 
   async start(): Promise<this> {
     this.server = createServer((req, res) => {
       const n = Number(/^\/p\/(\d+)$/.exec(req.url ?? '')?.[1]);
       if (req.url !== '/favicon.ico') this.requests.push(req.url ?? '');
       this.maxInFlight = Math.max(this.maxInFlight, ++this.inFlight);
-      setTimeout(() => {
+      if (this.inFlight >= this.together) this.meet();
+      else if (this.requests.length === 1) setTimeout(this.meet, 2_000).unref();
+      const answer = () => setTimeout(() => {
         this.inFlight--;
         if (!n || n > PAGES) return void res.writeHead(404).end();
         const text = `${n % 9 === 0 ? '' : `<h1>Page ${n}</h1>`}${'<p>Synthetic text.</p>'.repeat(200)}`;
         res.writeHead(200, { 'content-type': 'text/html' }).end(`<!doctype html><title>Page ${n}</title>${text}<a href="/p/${(n % PAGES) + 1}">next</a>`);
       }, delayOf(n, this.scale));
+      void this.met.then(answer);
     });
     await new Promise<void>((r) => this.server!.listen(0, '127.0.0.1', r));
     this.origin = `http://127.0.0.1:${(this.server!.address() as AddressInfo).port}`;
@@ -114,8 +126,8 @@ export interface Measured {
 }
 
 /** One whole audit. `repo` is where the run is stored. */
-export async function audit(mode: Measured['mode'], repo: RecoveryRepository, opts: { scale?: number; browser?: AuditBrowser } = {}): Promise<Measured> {
-  const site = await new Site(opts.scale).start();
+export async function audit(mode: Measured['mode'], repo: RecoveryRepository, opts: { scale?: number; together?: number; browser?: AuditBrowser } = {}): Promise<Measured> {
+  const site = await new Site(opts.scale, opts.together).start();
   const { tabs, read: readPage, memoryMB } = opts.browser ?? plainBrowser();
   const filed: Array<{ to: string; content: unknown }> = [];
   const readMs: number[] = [];

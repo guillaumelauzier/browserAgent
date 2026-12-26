@@ -280,7 +280,7 @@ describe('controlled 100-page site', () => {
   it('gives the results of the sequential run with one request per page, one action per report and bounded tabs', async () => {
     const h = new Harness();
     const one = await audit('sequential', h.repo(), { scale: 0.1 });
-    const many = await audit('scheduled', h.repo(), { scale: 0.1 });
+    const many = await audit('scheduled', h.repo(), { scale: 0.1, together: READ_LIMITS.perOrigin });
     expect(many.results).toEqual({ ...(one.results as object) });
     for (const m of [one, many]) {
       expect(m).toMatchObject({ status: 'completed', requests: PAGES, uniquePages: PAGES, actions: REPORTS, duplicateActions: 0, actionsAtOnce: 1, tabsLeft: 0 });
