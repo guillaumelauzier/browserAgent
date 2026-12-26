@@ -7,7 +7,7 @@ import type { ChatInspection, ChatPlatformId } from '../../../shared/types/messa
 import { mayTypeWithoutConfirmation, intentProblem, promptFingerprint } from '../../loop/dispatch';
 import { conversationIdentity, sameConversation } from '../../loop/identity';
 import { blockerFromUrl } from '../../loop/sessionTabs';
-import { findErrorNotice, MAX_INSPECTED_REPLY_CHARS, QUOTA_RE } from './notices';
+import { findErrorNotice, isDraftLengthNotice, MAX_INSPECTED_REPLY_CHARS, QUOTA_RE } from './notices';
 import type { AdapterState, Classification, ConversationExpectation, ReplyWatch, SubmitDecision, SubmitTurn } from './types';
 
 export const DEFAULT_REPLY_QUIET_MS = 4_000;
@@ -62,6 +62,7 @@ export function detectQuota(ins: ChatInspection, newReply = false): { evidence: 
   const reply = ins.lastAssistantText.trim();
   if (newReply && replyMayBeNotice(ins) && reply && reply.length <= MAX_NOTICE_REPLY_CHARS) sources.push(reply);
   for (const text of sources) {
+    if (isDraftLengthNotice(text)) continue;
     if (!(b?.kind === 'rate_limit' && text === b.message) && !QUOTA_RE.test(text)) continue;
     const retryAfterMs = parseCooldownMs(text);
     return { evidence: `Usage limit notice: ${short(text)}`, ...(retryAfterMs !== undefined && { retryAfterMs }) };

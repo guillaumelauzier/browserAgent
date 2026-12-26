@@ -16,6 +16,7 @@ import {
   findConfirmationRequest,
   findContextExhaustion,
   findInterruption,
+  isDraftLengthNotice,
   LIMIT_HINT_RE,
   LOGIN_NAME_RE,
   MAX_INSPECTED_REPLY_CHARS,
@@ -497,7 +498,7 @@ export class ChatPage {
     const err = this.first(p.errors) ?? Array.from(this.doc.querySelectorAll('[role="alert"]')).find((e) => isVisible(e) && ALERT_HINT_RE.test(e.textContent ?? ''));
     if (err) {
       const text = collapse(err.textContent).slice(0, 300) || 'The site shows an error.';
-      return { kind: !findContextExhaustion(text) && LIMIT_HINT_RE.test(text) ? 'rate_limit' : 'error', message: text };
+      return { kind: !isDraftLengthNotice(text) && !findContextExhaustion(text) && LIMIT_HINT_RE.test(text) ? 'rate_limit' : 'error', message: text };
     }
     return undefined;
   }

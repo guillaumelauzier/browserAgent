@@ -170,6 +170,12 @@ observed (`LoopProject.capabilities`):
 | Usage limit | No limit notice once the cooldown is over | Blocked: a rate-limit or usage-cap notice holds new messages for a cooldown (30 min by default) |
 | Page controls | The message box was found | Blocked: the message box is missing, so the site may have changed |
 
+Perplexity’s per-draft character-overflow warning is a composer error, not
+a usage quota. The agent still refuses to send while the warning is present
+and must not edit a different draft. Older direct conversation cooldowns
+stored solely from this exact warning are no longer treated as quota evidence;
+genuine and shared account/provider cooldowns remain enforced.
+
 A blocked capability holds every new message to that conversation, and
 blocked Drive publishing holds new research prompts to it. The turn is
 marked blocked with the reason, and the owner decides: *Resume* re-checks

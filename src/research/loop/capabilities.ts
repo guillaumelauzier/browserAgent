@@ -17,6 +17,7 @@
  *
  * Pure functions; the engine saves the project when they report a change.
  */
+import { isDraftLengthNotice, isMisclassifiedDraftQuota } from '../orchestration/adapters/notices';
 import type { ChatInspection } from '../../shared/types/messages';
 import { SESSION_LABEL, type CapabilityKind, type CapabilityRecord, type CapabilityState, type LoopProject, type LoopSessionKey, type TurnKind } from './types';
 
@@ -56,14 +57,15 @@ export function observeInspection(p: LoopProject, session: LoopSessionKey, ins: 
     return changed;
   }
   changed = setCapability(p, session, 'session_access', 'available', 'The conversation opened while signed in.', at) || changed;
-  if (b?.kind === 'rate_limit') {
+  if (b?.kind === 'rate_limit' && !isDraftLengthNotice(b.message)) {
     const q = capability(p, session, 'quota');
     // Keep the original cooldown while the notice stays up; do not extend it on every poll.
-    const until = q.state === 'blocked' && q.until && q.until > at ? q.until : at + cooldownMs;
+    const until = q.state === 'blocked' && !isMisclassifiedDraftQuota(q.evidence) && q.until && q.until > at ? q.until : at + cooldownMs;
     changed = setCapability(p, session, 'quota', 'blocked', `Usage limit notice: ${b.message}`, at, until) || changed;
   } else {
     const q = capability(p, session, 'quota');
-    if (q.state === 'blocked' && (!q.until || q.until <= at)) changed = setCapability(p, session, 'quota', 'available', 'No usage limit notice after the cooldown.', at) || changed;
+    if (q.state === 'blocked' && isMisclassifiedDraftQuota(q.evidence)) changed = setCapability(p, session, 'quota', 'unknown', 'The previous notice described a draft length error, not a usage quota.', at) || changed;
+    else if (q.state === 'blocked' && (!q.until || q.until <= at)) changed = setCapability(p, session, 'quota', 'available', 'No usage limit notice after the cooldown.', at) || changed;
   }
   if (!ins.composer.found && !b) changed = setCapability(p, session, 'ui', 'blocked', 'The message box was not found; the site may have changed.', at) || changed;
   else if (ins.composer.found) changed = setCapability(p, session, 'ui', 'available', 'The message box was found.', at) || changed;
@@ -101,7 +103,7 @@ export function dispatchHold(p: LoopProject, session: LoopSessionKey, kind: Turn
   const access = capability(p, session, 'session_access');
   if (access.state === 'blocked') return `${who}: ${access.evidence} Sign in, then resume.`;
   const quota = capability(p, session, 'quota');
-  if (quota.state === 'blocked' && quota.until && quota.until > at) {
+  if (quota.state === 'blocked' && !isMisclassifiedDraftQuota(quota.evidence) && quota.until && quota.until > at) {
     return `${who} is at its usage limit until about ${new Date(quota.until).toISOString().slice(11, 16)} UTC (${quota.evidence}). Nothing new is sent before then.`;
   }
   const ui = capability(p, session, 'ui');

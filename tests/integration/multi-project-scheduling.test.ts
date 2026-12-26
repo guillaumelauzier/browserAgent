@@ -397,6 +397,22 @@ describe('usage-limit cooldowns across projects sharing an account (#120, #36)',
     { provider: 'perplexity', conversationUrl: perplexityUrl(`${tag}-px`) },
   ];
 
+  it('ignores a persisted draft-only conversation cooldown, but keeps real and shared holds', () => {
+    const a = project('draft-cd', roster('draft-cd'));
+    const key = snapshotRoster(a, 'W-1', T0).agents[3]!.conversationKey;
+    const s = enqueue(emptySchedulerState(), a, 'W-1');
+    const until = T0 + HOUR;
+    const reason = 'Usage limit notice: Your query is 1,133 characters over the limit. Shorten it to submit.';
+    s.cooldowns.push({ scope: 'conversation', key, until, reason });
+    expect(activeCooldown(s, key, 'perplexity', T0)).toBeUndefined();
+    expect(planDispatch(s, config(), T0).start.some(x => x.conversationKey === key)).toBe(true);
+    const real = recordQuotaCooldown(s, { conversationKey: key, until: T0 + 300_000, reason: 'Genuine usage limit' }, T0);
+    expect(activeCooldown(real.state, key, 'perplexity', T0)).toMatchObject({ until: T0 + 300_000, reason: 'Genuine usage limit' });
+    s.cooldowns.push({ scope: 'account', key: 'perplexity', until, reason: 'Shared account limit' });
+    expect(activeCooldown(s, key, 'perplexity', T0)).toMatchObject({ scope: 'account' });
+    expect(planDispatch(s, config(), T0).start.some(x => x.conversationKey === key)).toBe(false);
+  });
+
   it('a second notice on the same account in another project makes the limit account-wide for every project', () => {
     const a = project('cd-a', roster('cd-a'));
     const b = project('cd-b', roster('cd-b'));
