@@ -1,6 +1,6 @@
 # Job search and applications
 
-Status: **implemented and tested with synthetic fixtures**. Importing, matching and the list of approved answers are on the **Applications** page. Filling and submitting a form are modules without a page yet. No live job board, employer site or Sheet has been used. Code: [`src/jobsearch/`](../src/jobsearch).
+Status: **implemented and tested with synthetic fixtures**. Importing, matching, the list of approved answers and filling in a form are on the **Applications** page. Submitting is a module without a page yet. No live job board, employer site or Sheet has been used. Code: [`src/jobsearch/`](../src/jobsearch).
 
 The modules never open a page, contact an employer or submit anything on their own. Listing text is untrusted data: it is searched for facts and warnings and is never followed as an instruction.
 
@@ -12,6 +12,14 @@ The modules never open a page, contact an employer or submit anything on their o
 2. Jobs are ranked. Each requirement shows whether a fact supports it, and which one. Suspicious or unclear jobs are listed apart.
 3. **Use for a draft** starts a CV or letter with the role, employer and requirements.
 4. **Answers for application forms** lists what you approved for forms, to copy by hand.
+5. **Fill in its form** fills in one step of the employer's form ([`FormFillCard.tsx`](../src/ui/components/candidate/FormFillCard.tsx)):
+   1. Open the form in a tab and select **Use the open tab**. A job board without a reviewed permission, a manual-only site and an unencrypted address stay manual, and the page is not read ([`site.ts`](../src/jobsearch/application/site.ts)).
+   2. Confirm that this address is the employer's and that it allows forms to be filled in with a tool. That holds for this job until you close the form card or the panel.
+   3. **Read the form** lists every answer with the fact behind it. Clear a field to leave it out. Nothing has been typed yet.
+   4. **Approve and fill in** covers exactly that list. If a fact, a file or the page changed since, nothing is typed. **Stop** ends it after the current field.
+   5. Complete the rest, attach files and press **Next** yourself, then select **Read the next step**. The page never presses Next or Submit.
+
+Nothing about the form is saved. The activity timeline, the audit log and the log keep that a field was filled in and on which site, never the answer or the page's content (`confidential` in [`BrowserController.ts`](../src/browser/BrowserController.ts)). If the policy asks for approval of a sensitive field, that prompt does show the answer.
 
 Jobs stay in the open page. They are not saved, and closing the page forgets them. Preferences (place, pay, excluded employers) have no fields yet, so they do not affect the order.
 

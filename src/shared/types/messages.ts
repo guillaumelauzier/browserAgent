@@ -72,7 +72,7 @@ export type Envelope<T> = { ok: true; data: T } | { ok: false; error: ActionErro
 export type Initiator = 'user' | 'agent' | 'workflow';
 
 export type UiRequest =
-  | { type: 'executeAction'; action: BrowserAction; initiator: Initiator }
+  | { type: 'executeAction'; action: BrowserAction; initiator: Initiator; /** Candidate data (#363): keep it out of the timeline and the logs. */ confidential?: boolean }
   | { type: 'getActiveTab' }
   | { type: 'getSettings' }
   | { type: 'updateSettings'; patch: SettingsPatch }

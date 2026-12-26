@@ -11,7 +11,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [PRIVACY.md](../PRIVACY.md) | All | Policy; release requirements not yet certified | Repository owner |
 | [Research loop security and privacy](RESEARCH-LOOP-SECURITY.md) | Developers, reviewers | Implemented (fixtures); known gaps listed | Repository owner |
 | [CRM enrichment and ICP segmentation](CRM.md) | Owner, developers, reviewers | Implemented (fake/mock Sheets fixtures); LinkedIn manual-only; not live-certified | Repository owner |
-| [Job search and applications](JOB-SEARCH.md) | Owner, developers, reviewers | Import, matching and approved answers on the Applications page; form filling and submission are modules only; synthetic fixtures, not live-certified | Repository owner |
+| [Job search and applications](JOB-SEARCH.md) | Owner, developers, reviewers | Import, matching, approved answers and form filling on the Applications page; submission is a module only; synthetic fixtures, not live-certified | Repository owner |
 | [Candidate profile and application drafts](CANDIDATE-PROFILE.md) | Owner, developers, reviewers | Implemented (synthetic tests); local only, no model, no submission | Repository owner |
 | [CRM setup guide](CRM-SETUP.md) | Owner | Procedure: Google OAuth client, wizard, worksheet and mapping, ICP segments, manual review, preview/approve/sync, statuses and fixes; labels checked against code, not live-run | Repository owner |
 | [Business facts from company websites](BUSINESS-WEBSITE-FACTS.md) | Developers, reviewers | Implemented (synthetic fixtures); not connected to the browser yet; not live-certified | Repository owner |

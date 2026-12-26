@@ -229,6 +229,16 @@ export function planStep(page: FormPage, target: ApplicationTarget, facts: reado
   return { id: hash(JSON.stringify([target.employer, target.title, target.requisitionId, target.applicantEmail, origin, entries, transmissions])), origin, entries, transmissions };
 }
 
+/** The same plan without fields the owner leaves out: a different plan, so it needs its own approval. */
+export function withoutFields(plan: StepPlan, fields: ReadonlySet<string>): StepPlan {
+  const entries = plan.entries.map((e): PlanEntry => {
+    if (!fields.has(e.field) || (e.action !== 'fill' && e.action !== 'attach')) return e;
+    const { after: _after, sourceId: _id, source: _source, ...rest } = e;
+    return { ...rest, action: 'owner', reason: 'You left this out.' };
+  });
+  return { ...plan, id: hash(JSON.stringify([plan.id, entries])), entries };
+}
+
 const pick = (page: FormPage, key: string) => page.fields.find((f) => f.key === key);
 
 function holds(f: FormField, e: PlanEntry): boolean {
