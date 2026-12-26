@@ -97,3 +97,94 @@ test('a job board stays manual, a form that saves while typing needs a second ye
   await expect(panel.getByRole('alert')).toContainText('changed since the review');
   expect((await values(page)).email).toBe('');
 });
+
+/** The last page as the owner left it: complete, and what the site answers after Submit. */
+async function lastPage(context: BrowserContext, answer: string): Promise<Page> {
+  const page = await openForm(context);
+  await page.evaluate((html) => {
+    document.getElementById('password')!.parentElement!.remove();
+    for (const [id, v] of [['first', 'Ada'], ['last', 'Sample'], ['email', 'ada@example.test']]) (document.getElementById(id!) as HTMLInputElement).value = v!;
+    (document.getElementById('terms') as HTMLInputElement).checked = true;
+    document.getElementById('application')!.addEventListener('submit', () => { document.body.innerHTML = html; });
+  }, answer);
+  return page;
+}
+async function review(panel: Page, page: Page): Promise<void> {
+  await page.bringToFront();
+  await panel.getByRole('button', { name: 'Use the open tab' }).click();
+  await panel.getByRole('checkbox', { name: /takes applications/ }).check();
+  await panel.getByRole('button', { name: 'Last page: review and send' }).click();
+  await expect(panel.getByTestId('application-review')).toContainText('ada@example.test');
+}
+async function approve(panel: Page): Promise<void> {
+  // Here the panel is a tab, and Chromium slows a tab in the background. Beside a page it is always visible.
+  await panel.bringToFront();
+  const submit = panel.getByRole('button', { name: 'Submit application' });
+  await panel.getByText(/^Send exactly this application/).click();
+  await expect(submit).toBeDisabled();
+  await panel.getByText(/^I checked every earlier step/).click();
+  await submit.click();
+}
+
+test('an approved application is sent once, confirmed from the receipt, and not offered again', async ({ context, panel, send }) => {
+  await prepare(panel, send);
+  const page = await lastPage(context, '<h1>Example Robotics GmbH</h1><p>Your application for Data Engineer has been received. Application number: AB-2027-77</p>');
+  await review(panel, page);
+  expect(await panel.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+
+  // An entry changed after the review: nothing is sent.
+  await page.evaluate(() => { (document.getElementById('city') as HTMLInputElement).value = 'Bern'; });
+  await approve(panel);
+  await expect(panel.getByTestId('form-sent')).toContainText('changed since you approved it');
+  expect(await sends(page)).toEqual([]);
+
+  // Refused at the browser's own prompt: not sent either.
+  await review(panel, page);
+  await approve(panel);
+  await panel.getByTestId('approval-bar').getByRole('button', { name: 'Reject' }).click();
+  await expect(panel.getByTestId('form-sent')).toContainText('Not sent');
+  expect(await sends(page)).toEqual([]);
+
+  await review(panel, page);
+  await approve(panel);
+  await panel.getByTestId('approval-bar').getByRole('button', { name: /Approve/ }).click();
+  await expect(panel.getByTestId('form-sent')).toContainText('reference AB-2027-77');
+  expect(await sends(page)).toEqual(['submit']);
+  await expect(panel.getByTestId('application-tracker')).toContainText('confirmed');
+  await expect(panel.getByTestId('job')).toHaveCount(0);
+
+  // What is kept names the job, never an answer.
+  const stored = await panel.evaluate(async () => JSON.stringify(await chrome.storage.local.get('jobApplications')));
+  expect(stored).toContain('Data Engineer');
+  expect(stored + JSON.stringify([await send({ type: 'getTimeline' }), await send({ type: 'getAuditLog', limit: 100 })])).not.toContain('ada@example.test');
+
+  // The same form again: refused before any approval.
+  await lastPage(context, '');
+  await panel.getByRole('button', { name: 'Use the open tab' }).click();
+  await panel.getByRole('button', { name: 'Last page: review and send' }).click();
+  await expect(panel.getByRole('alert')).toContainText('already have an application for this job (confirmed)');
+});
+
+test('without proof the result stays uncertain, survives a restart of the panel and is only checked by reading', async ({ context, panel, send }) => {
+  await prepare(panel, send);
+  const page = await lastPage(context, '<p>One moment please</p>');
+  await review(panel, page);
+  await approve(panel);
+  await panel.getByTestId('approval-bar').getByRole('button', { name: /Approve/ }).click();
+  await expect(panel.getByTestId('form-sent')).toContainText('Do not send it again', { timeout: 20_000 });
+  await panel.reload();
+  await panel.getByRole('tab', { name: 'Applications' }).click();
+  const tracker = panel.getByTestId('application-tracker');
+  await expect(tracker).toContainText('uncertain');
+  // A page on another site is refused before it is read.
+  const other = await context.newPage();
+  await other.goto(`${FIXTURE.replace('127.0.0.1', 'localhost')}/form.html`);
+  await other.bringToFront();
+  await tracker.getByRole('button', { name: 'Check the open page' }).click();
+  await expect(panel.getByRole('alert')).toContainText(`status page on ${FIXTURE}`);
+  await page.evaluate(() => { document.body.innerHTML = '<h1>Example Robotics GmbH</h1><p>Your application for Data Engineer has been received.</p>'; });
+  await page.bringToFront();
+  await tracker.getByRole('button', { name: 'Check the open page' }).click();
+  await expect(tracker).toContainText('confirmed');
+  expect(await sends(page)).toEqual(['submit']);
+});

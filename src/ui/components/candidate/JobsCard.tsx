@@ -4,7 +4,7 @@ import type { CandidateView } from '../../../candidate/service';
 import { DRAFT_LANGUAGES, type DraftInput, type DraftLanguage } from '../../../candidate/types';
 import { MARKET_LABEL } from '../../../integrations/jobs/registry';
 import { manualHandoff } from '../../../jobsearch/application/draft';
-import type { DuplicateDecision } from '../../../jobsearch/duplicates';
+import { jobKeys, type DuplicateDecision } from '../../../jobsearch/duplicates';
 import { MARKETS, type JobListing, type Market } from '../../../jobsearch/listing';
 import type { JobMatch, RequirementStatus } from '../../../jobsearch/match';
 import { buildShortlist, type RankedJob } from '../../../jobsearch/shortlist';
@@ -34,6 +34,8 @@ function forDraft(l: JobListing): JobForDraft {
 function Job({ job, fact, onDraft, onApply }: { job: RankedJob; fact: (id: string) => string; onDraft: (j: JobForDraft) => void; onApply: (j: JobToApply) => void }) {
   const l = job.group.primary;
   const fit = FIT[job.match.fit];
+  // As in the shortlist: with several dates the last one decides, and the owner sees them all.
+  const closes = [...new Set(job.group.listings.flatMap((x) => x.deadline.dates))].sort().pop();
   return (
     <details data-testid="job">
       <summary>
@@ -64,7 +66,7 @@ function Job({ job, fact, onDraft, onApply }: { job: RankedJob; fact: (id: strin
         {l.deadline.dates[0] && <div className="muted">Apply by {l.deadline.dates.join(' or ')}</div>}
         <div className="row wrap">
           <Button size="sm" onClick={() => onDraft(forDraft(l))}>Use for a draft</Button>
-          <Button size="sm" onClick={() => onApply({ title: l.title, employer: l.employer, ...(l.requisitionId && { requisitionId: l.requisitionId }) })}>Fill in its form</Button>
+          <Button size="sm" onClick={() => onApply({ title: l.title, employer: l.employer, ...(l.requisitionId && { requisitionId: l.requisitionId }), jobKeys: jobKeys(job.group), ...(closes && { deadline: closes }) })}>Fill in its form</Button>
         </div>
       </div>
     </details>
@@ -72,7 +74,7 @@ function Job({ job, fact, onDraft, onApply }: { job: RankedJob; fact: (id: strin
 }
 
 /** Jobs the owner brings, compared with verified facts (#362, #365, #366). Kept in this page only. */
-export function JobsCard({ view, onDraft, onApply }: { view: CandidateView; onDraft: (j: JobForDraft) => void; onApply: (j: JobToApply) => void }) {
+export function JobsCard({ view, applied, onDraft, onApply }: { view: CandidateView; applied?: readonly string[]; onDraft: (j: JobForDraft) => void; onApply: (j: JobToApply) => void }) {
   const [market, setMarket] = useState<Market>('europe');
   const [sourceId, setSourceId] = useState(sourcesFor('europe')[0]!.id);
   const [text, setText] = useState('');
@@ -81,7 +83,7 @@ export function JobsCard({ view, onDraft, onApply }: { view: CandidateView; onDr
   const [notes, setNotes] = useState<string[]>([]);
   const today = localDay(Date.now());
   const facts = useMemo(() => matchFacts(view), [view]);
-  const result = useMemo(() => buildShortlist({ listings, facts, preferences: {}, today, duplicates: decisions }), [listings, facts, today, decisions]);
+  const result = useMemo(() => buildShortlist({ listings, facts, preferences: {}, today, duplicates: decisions, ...(applied && { applied }) }), [listings, facts, today, decisions, applied]);
   const fact = (id: string) => factLabel(view.facts.find((f) => f.id === id));
   const title = (id: string) => {
     const l = listings.find((x) => x.id === id);

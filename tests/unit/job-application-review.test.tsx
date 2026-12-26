@@ -49,6 +49,42 @@ it('blocks problems, and asks about an earlier application', () => {
   expect(onApprove).toHaveBeenCalledWith('f1', ['app-1']);
 });
 
+it('asks about earlier steps, for this payload only', () => {
+  const onApprove = vi.fn();
+  const show = (r: PayloadReview) => act(() => root.render(<ApplicationReview review={r} busy={false} earlierSteps onApprove={onApprove} />));
+  show(review());
+  expect(host.textContent).toContain('earlier steps of the form are not shown here');
+  act(() => box(1).click());
+  expect(submit().disabled).toBe(true);
+  act(() => box(0).click());
+  expect(submit().disabled).toBe(false);
+  show(review({ fingerprint: 'f2' }));
+  act(() => box(1).click());
+  expect(submit().disabled).toBe(true);
+});
+
+it('records what the owner knows only with how they know it, and offers no way to reopen a confirmed one', () => {
+  const onDecide = vi.fn();
+  const onRemove = vi.fn();
+  act(() => root.render(<ApplicationTracker busy={false} onCheck={() => undefined} onDecide={onDecide} onRemove={onRemove} records={[record]} />));
+  const button = (name: string) => [...host.querySelectorAll('button')].find((b) => b.textContent === name)!;
+  const select = host.querySelector('select')!;
+  act(() => { select.value = 'not_sent'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+  expect(button('Save').disabled).toBe(true);
+  act(() => {
+    const input = host.querySelector<HTMLInputElement>('input')!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'They told me by phone');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  act(() => button('Save').click());
+  expect(onDecide).toHaveBeenCalledExactlyOnceWith('app-1', 'not_sent', 'They told me by phone');
+  act(() => button('Remove').click());
+  expect(onRemove).toHaveBeenCalledExactlyOnceWith(record);
+  act(() => root.render(<ApplicationTracker busy={false} onCheck={() => undefined} onDecide={onDecide} onRemove={onRemove} records={[{ ...record, status: 'confirmed' }, { ...record, id: 'app-2', status: 'submitting' }]} />));
+  expect([...host.querySelectorAll('option')].map((o) => o.textContent)).toEqual(['What happened?', 'They declined', 'I withdrew it']);
+  expect([...host.querySelectorAll('button')].filter((b) => b.textContent === 'Remove')).toHaveLength(1);
+});
+
 it('lists status and evidence, and offers a check only while the result is open', () => {
   const onCheck = vi.fn();
   act(() => root.render(<ApplicationTracker busy={false} onCheck={onCheck} records={[record, { ...record, id: 'app-2', status: 'confirmed' }]} />));

@@ -110,6 +110,8 @@ const SENT: readonly ApplicationStatus[] = ['submitting', 'submitted', 'confirme
 const KEY = 'jobApplications';
 const MAX_RECORDS = 5_000;
 
+export type OwnerDecision = 'submitted' | 'not_sent' | 'confirmed' | 'rejected' | 'withdrawn';
+
 export type RefusalCode = 'duplicate' | 'possible_duplicate' | 'approval_used' | 'not_ready';
 const refuse = (code: RefusalCode, message: string): never => {
   throw new AgentError('INVALID_STATE', message, false, { reason: code });
@@ -120,7 +122,9 @@ export class ApplicationLedger {
   private queue: Promise<unknown> = Promise.resolve();
   private recovered = false;
 
-  constructor(private readonly area: KeyValueArea, private readonly now: () => number = Date.now, private readonly newId: () => string = () => crypto.randomUUID()) {}
+  constructor(private readonly area: KeyValueArea, private readonly now: () => number = Date.now, private readonly newId: () => string = () => crypto.randomUUID(),
+    /** Runs one update at a time across windows; within one ledger the queue does. */
+    private readonly exclusive: <T>(fn: () => Promise<T>) => Promise<T> = (fn) => fn()) {}
 
   private async load(): Promise<ApplicationRecord[]> {
     const raw = (await this.area.get(KEY))[KEY] as { version?: number; records?: ApplicationRecord[] } | undefined;
@@ -134,13 +138,13 @@ export class ApplicationLedger {
   }
 
   private update<T>(fn: (records: ApplicationRecord[]) => T): Promise<T> {
-    const run = this.queue.then(async () => {
+    const run = this.queue.then(() => this.exclusive(async () => {
       const records = await this.load();
       const out = fn(records);
       await this.area.set({ [KEY]: { version: 1, records } });
       this.recovered = true;
       return structuredClone(out);
-    });
+    }));
     this.queue = run.catch(() => undefined);
     return run;
   }
@@ -170,6 +174,8 @@ export class ApplicationLedger {
       if (existing) {
         if (SENT.includes(existing.status)) refuse('duplicate', `You already have an application for this job (${existing.status}).`);
         existing.jobKeys = [...new Set([...existing.jobKeys, ...job.jobKeys])].sort();
+        // Only sites the owner confirmed this time: a receipt is looked for there.
+        existing.origins = [...job.target.origins];
         return existing;
       }
       if (records.length >= MAX_RECORDS) refuse('not_ready', 'Too many application records. Export and remove old ones.');
@@ -197,6 +203,11 @@ export class ApplicationLedger {
   private similar(records: readonly ApplicationRecord[], r: ApplicationRecord): ApplicationRecord[] {
     return records.filter((x) => x.id !== r.id && SENT.includes(x.status) && employerKey(x.employer) === employerKey(r.employer) && fold(x.title) === fold(r.title)
       && !(x.requisitionId && r.requisitionId && requisitionKey(x.requisitionId) !== requisitionKey(r.requisitionId)));
+  }
+
+  /** Earlier applications the owner must tell apart from this one before it is sent. */
+  similarTo(id: string): Promise<ApplicationRecord[]> {
+    return this.update((records) => this.similar(records, this.find(records, id)));
   }
 
   /** Stores the intent to submit. Only one caller can get past this for a job. */
@@ -233,7 +244,8 @@ export class ApplicationLedger {
   notSent(id: string, evidence: string): Promise<ApplicationRecord> {
     return this.update((records) => {
       const r = this.find(records, id);
-      if (r.status !== 'submitting') refuse('not_ready', `This application is ${r.status}.`);
+      // Another window that opened meanwhile takes a running submission for an interrupted one.
+      if (r.status !== 'submitting' && r.status !== 'uncertain') refuse('not_ready', `This application is ${r.status}.`);
       delete r.fingerprint;
       this.set(r, 'draft', evidence);
       return r;
@@ -241,18 +253,27 @@ export class ApplicationLedger {
   }
 
   /**
-   * The owner's own knowledge. `not_sent` reopens an uncertain application as a
+   * The owner's own knowledge. `submitted`: they pressed Submit themselves. `not_sent` reopens an uncertain application as a
    * draft, which needs a new review and a new approval.
    */
-  ownerDecision(id: string, decision: 'not_sent' | 'confirmed' | 'rejected' | 'withdrawn', evidence: string): Promise<ApplicationRecord> {
+  ownerDecision(id: string, decision: OwnerDecision, evidence: string): Promise<ApplicationRecord> {
     return this.update((records) => {
       const r = this.find(records, id);
       if (!evidence.trim()) refuse('not_ready', 'Say how you know.');
-      const from: ApplicationStatus[] = decision === 'not_sent' ? ['uncertain'] : ['uncertain', 'submitted', 'confirmed'];
+      const from: ApplicationStatus[] = decision === 'not_sent' ? ['uncertain'] : decision === 'submitted' ? ['draft', 'awaiting_approval'] : ['uncertain', 'submitted', 'confirmed'];
       if (!from.includes(r.status)) refuse('not_ready', `This application is ${r.status}.`);
       if (decision === 'not_sent') delete r.fingerprint;
       this.set(r, decision === 'not_sent' ? 'draft' : decision, `You: ${evidence.trim().slice(0, 300)}`);
       return r;
+    });
+  }
+
+  /** Forgets one application, and with it the protection against applying twice. */
+  remove(id: string): Promise<void> {
+    return this.update((records) => {
+      const r = this.find(records, id);
+      if (r.status === 'submitting') refuse('not_ready', 'This application is being sent.');
+      records.splice(records.indexOf(r), 1);
     });
   }
 
