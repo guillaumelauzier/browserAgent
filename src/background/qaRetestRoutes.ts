@@ -20,7 +20,7 @@ export async function routeQaRetest(req: QaRetestRequest, s: RetestService): Pro
     case 'qaRetestPlan':
       return s.plan(req.input);
     case 'qaRetestStart':
-      return s.start(req.input, req.digest);
+      return s.start(req.input, req.digest, req.confirmChanges === true);
     case 'qaRetestBuild':
       return s.buildNotified({ projectKey: req.projectKey, build: req.build });
     case 'qaRetestStop':

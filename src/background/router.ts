@@ -26,6 +26,7 @@ import { redactCrmError } from '../crm/redact';
 import { redactPanelError } from '../shared/privacy/panelError';
 import { isMemoryRequest, routeMemory, type MemoryDeps } from './memoryRoutes';
 import { isQaIssueRequest, routeQaIssue, type QaIssueDeps } from './qaIssueRoutes';
+import { isQaJourneyRequest, routeQaJourney } from './qaJourneyRoutes';
 import { isQaRetestRequest, routeQaRetest } from './qaRetestRoutes';
 import { isProjectRequest, routeProject } from './projectRoutes';
 import type { ProjectService } from '../projects/ProjectService';
@@ -73,6 +74,7 @@ export interface RouterDeps {
   qaIssues?: QaIssueDeps;
   /** Retests of QA findings (#357). Absent: their requests are refused. */
   qaRetests?: import('../qa/retest/RetestService').RetestService;
+  qaJourneys?: import('../qa/journeys/JourneyService').JourneyService;
   /** Candidate profile (#342). Absent: candidate requests are refused. */
   candidate?: CandidateDeps;
   /** Browser self-test and diagnostics export (#144). Absent: those requests are refused. */
@@ -116,7 +118,7 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
     if (!d.memory) throw new AgentError('INVALID_STATE', 'Memory is not available.', false);
     return routeMemory(req, d.memory);
   }
-  // These two come before the QA reports, whose test also matches their names.
+  // These three come before the QA reports, whose test also matches their names.
   if (isQaIssueRequest(req)) {
     if (!d.qaIssues) throw new AgentError('INVALID_STATE', 'GitHub issues are not available.', false);
     return routeQaIssue(req, d.qaIssues);
@@ -124,6 +126,10 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
   if (isQaRetestRequest(req)) {
     if (!d.qaRetests) throw new AgentError('INVALID_STATE', 'Retests are not available.', false);
     return routeQaRetest(req, d.qaRetests);
+  }
+  if (isQaJourneyRequest(req)) {
+    if (!d.qaJourneys) throw new AgentError('INVALID_STATE', 'User journeys are not available.', false);
+    return routeQaJourney(req, d.qaJourneys);
   }
   if (isProjectRequest(req)) {
     if (!d.projects) throw new AgentError('INVALID_STATE', 'Projects are not available.', false);

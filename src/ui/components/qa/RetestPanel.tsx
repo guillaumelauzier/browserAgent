@@ -165,10 +165,12 @@ const started = (r: StartResult): string => (r.status === 'ignored' ? `Nothing w
 function PlanBox({ runId, d, fingerprint, state, onDone }: { runId: string; d: RetestDetail; fingerprint: string; state: RetestState; onDone: () => Promise<void> }) {
   const [build, setBuild] = useState('');
   const [plan, setPlan] = useState<{ input: PlanInput; plan: RetestPlan } | null>(null);
+  const [changesOk, setChangesOk] = useState(false);
   const { act, busy, note } = useAction();
   const show = (all: boolean) =>
     act(async () => {
       const input: PlanInput = { runId, build: build.trim(), ...(!all && { fingerprint }) };
+      setChangesOk(false);
       setPlan({ input, plan: await request({ type: 'qaRetestPlan', input }) });
     });
   return (
@@ -213,7 +215,7 @@ function PlanBox({ runId, d, fingerprint, state, onDone }: { runId: string; d: R
           <ol>
             {plan.plan.items.map((i) => (
               <li key={i.id}>
-                {i.title}: {i.route}, {i.before.viewport}, {i.before.locale || 'locale not known'}, {i.before.userState}. {plural(i.steps.length, 'step')}, {plural(i.attempts, 'attempt')}.
+                {i.title}: {i.route}, {i.before.viewport}, {i.before.locale || 'locale not known'}, {i.before.userState}. {i.journey && `Journey ${i.journey.id}, version ${i.journey.version}. `}{plural(i.steps.length, 'step')}, {plural(i.attempts, 'attempt')}.
               </li>
             ))}
           </ol>
@@ -228,16 +230,26 @@ function PlanBox({ runId, d, fingerprint, state, onDone }: { runId: string; d: R
           {plan.plan.blocked ? (
             <div className="banner banner-warning">{plan.plan.blocked}</div>
           ) : (
-            state.canRun && <div>Start opens each page in a new tab in front, once per attempt, watches it for a few seconds and closes it. Keep the tab in front. It presses nothing.</div>
+            state.canRun && (
+              <div>
+                Start opens each page in a new tab in front, once per attempt, watches it for a few seconds and closes it. Keep the tab in front.{' '}
+                {plan.plan.items.some((i) => i.journey) ? 'A journey is run from its start to its goal and clears its data; the other checks press nothing.' : 'It presses nothing.'}
+              </div>
+            )
+          )}
+          {plan.plan.changes.length > 0 && !plan.plan.blocked && (
+            <Check checked={changesOk} onChange={setChangesOk}>
+              This retest may change data on {plan.plan.environment}: {plan.plan.changes.join('; ')}
+            </Check>
           )}
           <div className="row">
             <Button
               size="sm"
               variant="primary"
-              disabled={busy || !state.canRun || state.stopped || !!plan.plan.problem || !!plan.plan.blocked}
+              disabled={busy || (plan.plan.changes.length > 0 && !changesOk) || !state.canRun || state.stopped || !!plan.plan.problem || !!plan.plan.blocked}
               onClick={() =>
                 void act(async () => {
-                  const r = await request({ type: 'qaRetestStart', input: plan.input, digest: plan.plan.digest });
+                  const r = await request({ type: 'qaRetestStart', input: plan.input, digest: plan.plan.digest, ...(changesOk && { confirmChanges: true }) });
                   setPlan(null);
                   await onDone();
                   return started(r);

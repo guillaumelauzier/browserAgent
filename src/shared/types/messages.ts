@@ -57,6 +57,7 @@ import type { ProjectRequest, ProjectResponseMap } from './projectMessages';
 import type { CapabilityRequest, CapabilityResponseMap } from './capabilityMessages';
 import type { CapabilityRunView } from '../../capabilities/types';
 import type { QaRequest, QaResponseMap } from './qaMessages';
+import type { QaJourneyRequest, QaJourneyResponseMap } from './qaJourneyMessages';
 import type { QaRetestRequest, QaRetestResponseMap } from './qaRetestMessages';
 import type { BuildInfo } from '../buildInfo';
 import type { DiagnosticsFile, SelfTestResult } from './diagnostics';
@@ -341,6 +342,7 @@ export type UiRequest =
   | QaIssueRequest
   // Retests of QA findings (#357).
   | QaRetestRequest
+  | QaJourneyRequest
   // Project profiles and run plans (#344).
   | ProjectRequest
   // Runs of a registered feature (#370).
@@ -348,7 +350,7 @@ export type UiRequest =
   // Candidate profile (#342).
   | CandidateRequest;
 
-export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap, QaResponseMap, QaIssueResponseMap, QaRetestResponseMap, CapabilityResponseMap, CandidateResponseMap {
+export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap, QaResponseMap, QaIssueResponseMap, QaRetestResponseMap, QaJourneyResponseMap, CapabilityResponseMap, CandidateResponseMap {
   executeAction: ActionResult;
   getActiveTab: TabInfo | null;
   getSettings: Settings;

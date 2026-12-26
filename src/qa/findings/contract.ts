@@ -46,6 +46,16 @@ export type RawEvidence =
   /** Anything with no redaction (video, network capture, HTML dump). Always withheld. */
   | { kind: 'other'; ref: string };
 
+/** Which stored journey (#349) made an observation, so that a retest can run exactly that one again. */
+export interface JourneyRef {
+  id: string;
+  version: number;
+  /** Of the whole definition: the same version with other steps is another test. */
+  digest: string;
+  /** The step this is about, `goal` or `read-back` for the end. */
+  step: string;
+}
+
 export interface RawObservation {
   /** Unique within the run. Letters, digits, `-` and `_`. */
   id: string;
@@ -85,6 +95,7 @@ export interface RawObservation {
   /** Values in form fields or other customer data on the page. Removed from every text; only field names are kept. */
   formValues?: readonly { field: string; value: string }[];
   evidence: readonly RawEvidence[];
+  journey?: JourneyRef;
 }
 
 const PROJECT_KEY_RE = /^qp_[0-9a-f]{32}$/;
