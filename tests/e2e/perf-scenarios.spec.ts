@@ -198,6 +198,7 @@ test.describe('slow provider', () => {
   /** Stands before the mock model and answers late. It sees everything the extension sends to a provider. */
   let provider: Server;
   let requests: { from: number; to: number; body: string; cutOff?: true }[] = [];
+  const stopDelayMs = 5_000;
   let delayMs = 0;
   test.beforeAll(async () => {
     provider = createServer((req, res) => {
@@ -206,11 +207,25 @@ test.describe('slow provider', () => {
         const body = Buffer.concat(parts).toString();
         const seen: (typeof requests)[number] = { from: Date.now(), to: Date.now(), body };
         res.on('close', () => { if (!res.writableFinished) seen.cutOff = true; });
-        if (req.method === 'POST') requests.push(seen);
-        if (req.method === 'POST') await pause(delayMs);
+        if (req.method === 'POST') {
+          const delay = delayMs;
+          if (delay === stopDelayMs) {
+            // Establish a dedicated, unfinished response before signalling readiness.
+            // JSON whitespace starts the body without delivering the answer. Stop
+            // must close this response, even if the browser reuses other sockets.
+            res.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
+            res.write(' ');
+          }
+          requests.push(seen);
+          await pause(delay);
+          if (res.destroyed) return;
+        }
         const r = await fetch(FIXTURE + req.url!, { method: req.method!, ...(req.method === 'POST' && { body, headers: { 'content-type': 'application/json' } }) });
         const text = await r.text();
-        if (!res.destroyed) res.writeHead(r.status, { 'content-type': 'application/json' }).end(text);
+        if (!res.destroyed) {
+          if (!res.headersSent) res.writeHead(r.status, { 'content-type': 'application/json' });
+          res.end(text);
+        }
         seen.to = Date.now();
       })().catch(() => res.destroy()));
     });
@@ -279,21 +294,27 @@ test.describe('slow provider', () => {
       const j = await startJob(send, tabId);
       delayMs = 100;
       await until(j.job, (r) => r.stats.done >= 1);
-      delayMs = 5_000;
+      delayMs = stopDelayMs;
       const before = requests.length;
       await until(async () => requests.length, (n) => n > before);
+      // Pin the delayed POST and the count before Stop. Looking up the last
+      // request after Stop could grade a different call and hide an extra POST.
+      const waiting = requests[before]!;
+      expect(waiting.cutOff).toBeUndefined();
+      const sent = before + 1;
       const from = Date.now();
       await j.call({ type: 'jobStop', id: j.id });
       await until(j.job, (r) => r.status === 'stopped');
       const end = Date.now();
-      const sent = requests.length;
-      const waiting = requests.at(-1)!;
       const kept = await j.table();
       delayMs = 0;
       await pause(700);
       const expected = new Map([['the waiting request', 'cut off'], ['first row', `${PAGES[0][1]}|done`], ['requests after Stop', '0'], ['table after Stop', JSON.stringify(kept)], ['last row', '']]);
       const table = await j.table();
       const actual = new Map([['the waiting request', waiting.cutOff ? 'cut off' : 'still open'], ['first row', `${table[0]![1]}|${table[0]![3]}`], ['requests after Stop', String(requests.length - sent)], ['table after Stop', JSON.stringify(table)], ['last row', table[3]![3] ?? '']]);
+      // Log only the check names. Never print request bodies or table contents.
+      const mismatches = [...expected.keys()].filter(key => expected.get(key) !== actual.get(key));
+      if (mismatches.length) console.error('stop-slow-job mismatches:', mismatches);
       samples.push({ wallMs: end - from, activeMs: end - from, firstVerifiedMs: end - from, approvalMs: 0, networkMs: 0, overlapMs: 0, modelCalls: 0, modelTokens: 0, tabs: 1, items: 1, ...grade(expected, actual) });
     }
     finish('stop-slow-job', 'stops', samples);
