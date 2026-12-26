@@ -30,6 +30,7 @@
  *    accepted; researchers added later are eligible from the next wave.
  */
 import { STORES, requestToPromise, transactionDone } from '../../storage/indexeddb/db';
+import { isMisclassifiedDraftQuota } from './adapters/notices';
 import type { WaveEnvelope } from './assignmentProtocol';
 import type { ConversationLease, LeaseStore } from './leases';
 import { RESEARCHER_PROVIDERS, type ResearcherProvider, type RosterSnapshot } from './registry';
@@ -133,6 +134,18 @@ export interface Cooldown {
   key: string;
   until: number;
   reason: string;
+}
+
+/** Ignore only direct Perplexity conversation holds whose persisted evidence
+ * positively identifies the old draft-length misclassification. Account and
+ * provider holds (including inferred/shared holds) are preserved.
+ */
+function isInvalidDraftCooldown(c: Cooldown): boolean {
+  return c.scope === 'conversation' && c.key.startsWith('perplexity:') && isMisclassifiedDraftQuota(c.reason);
+}
+
+function liveCooldown(c: Cooldown, now: number): boolean {
+  return c.until > now && !isInvalidDraftCooldown(c);
 }
 
 export interface BlockedAgent {
@@ -272,7 +285,7 @@ export function planDispatch(state: SchedulerState, config: SchedulerConfig, now
 
   const blockedProjects = new Set(state.blockedProjects);
   const blockedAgents = new Set(state.blockedAgents.map((b) => `${b.projectId}/${b.agentId}`));
-  const cooling = new Set(state.cooldowns.filter((c) => c.until > now).map((c) => `${c.scope}:${c.key}`));
+  const cooling = new Set(state.cooldowns.filter((c) => liveCooldown(c, now)).map((c) => `${c.scope}:${c.key}`));
   const busy = new Set([...state.running.map((r) => r.item.conversationKey), ...leases.filter((l) => l.expiresAt > now).map((l) => l.conversationKey)]);
 
   const runningByProvider = new Map<ResearcherProvider, number>();
@@ -415,6 +428,7 @@ export function markFinished(state: SchedulerState, itemId: string, opts: { requ
 export function applyCooldown(state: SchedulerState, c: Cooldown, now: number): SchedulerState {
   if (!c.key || !Number.isFinite(c.until) || c.until - now > SCHEDULER_LIMITS.maxCooldownMs) throw new SchedulerError('The cooldown is not valid.', 'invalid');
   const next = clone(state);
+  next.cooldowns = next.cooldowns.filter((x) => !isInvalidDraftCooldown(x));
   const cur = next.cooldowns.find((x) => x.scope === c.scope && x.key === c.key);
   if (cur) {
     if (c.until > cur.until) Object.assign(cur, { until: c.until, reason: c.reason });
@@ -437,7 +451,7 @@ export function recordQuotaCooldown(
   now: number,
   siblings: readonly string[] = [],
 ): { state: SchedulerState; scope?: 'conversation' | 'account' } {
-  const live = state.cooldowns.filter((x) => x.until > now);
+  const live = state.cooldowns.filter((x) => liveCooldown(x, now));
   if (live.some((x) => x.scope === 'conversation' && x.key === c.conversationKey)) return { state };
   let next = applyCooldown(state, { scope: 'conversation', key: c.conversationKey, until: c.until, reason: c.reason }, now);
   const account = accountKeyOf(c.conversationKey);
@@ -452,7 +466,7 @@ export function recordQuotaCooldown(
 /** The live cooldown that holds a conversation (its own, its account's or its provider's), or undefined. */
 export function activeCooldown(state: Pick<SchedulerState, 'cooldowns'>, conversationKey: string, provider: string, now: number): Cooldown | undefined {
   const account = accountKeyOf(conversationKey);
-  return state.cooldowns.find((x) => x.until > now && ((x.scope === 'conversation' && x.key === conversationKey) || (x.scope === 'account' && x.key === account) || (x.scope === 'provider' && x.key === provider)));
+  return state.cooldowns.find((x) => liveCooldown(x, now) && ((x.scope === 'conversation' && x.key === conversationKey) || (x.scope === 'account' && x.key === account) || (x.scope === 'provider' && x.key === provider)));
 }
 
 /**
@@ -492,7 +506,7 @@ export function setProjectBlocked(state: SchedulerState, projectId: string, bloc
 
 function prune(s: SchedulerState, now: number, config: SchedulerConfig): SchedulerState {
   const maxWindow = Math.max(...RESEARCHER_PROVIDERS.map((p) => config.budgets[p]?.windowMs ?? 0));
-  s.cooldowns = s.cooldowns.filter((c) => c.until > now);
+  s.cooldowns = s.cooldowns.filter((c) => liveCooldown(c, now));
   s.starts = s.starts.filter((x) => x.at > now - maxWindow);
   return s;
 }

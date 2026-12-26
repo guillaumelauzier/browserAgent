@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decideSubmit, parseCooldownMs } from '../../src/research/orchestration/adapters/common';
+import { decideSubmit, detectQuota, parseCooldownMs } from '../../src/research/orchestration/adapters/common';
 import { perplexityAdapter } from '../../src/research/orchestration/adapters/perplexity';
 import { detectDriveCapability, extractReceipt } from '../../src/research/orchestration/adapters/researcher';
 import { MARKER, inspection, sealedTurn } from '../adapterFixtures';
@@ -74,6 +74,18 @@ describe('Perplexity adapter (#33)', () => {
     const watch = { baseline, now: 0 };
     expect(classify(inspection(URL, { assistantCount: 2, lastAssistantText: 'You are out of Research queries. Upgrade to Pro for more.' }), expected, watch).state).toBe('quota_limited');
     expect(classify(inspection(URL, { assistantCount: 2, lastAssistantText: `Quota systems ${'x'.repeat(600)}` }), expected, watch).state).toBe('generating');
+  });
+
+  it('never cools a conversation down for the exact draft character-overflow warning, even from an older content script', () => {
+    const message = 'Your query is 1,133 characters over the limit. Shorten it to submit.';
+    for (const kind of ['rate_limit', 'error'] as const) {
+      const ins = inspection(URL, { blocker: { kind, message } });
+      expect(detectQuota(ins)).toBeUndefined();
+      expect(classify(ins, expected).state).toBe('error');
+      expect(decideSubmit(sealedTurn(URL), ins, expected, classify(ins, expected)).action).toBe('manual');
+    }
+    const combined = inspection(URL, { blocker: { kind: 'rate_limit', message: message + ' Usage limit reached. Try again in 5 minutes.' } });
+    expect(detectQuota(combined)?.retryAfterMs).toBe(300_000);
   });
 
   it('keeps generic errors apart from quota', () => {

@@ -71,6 +71,24 @@ describe('single-write researcher drafts', () => {
     expect(click).not.toHaveBeenCalled();
   });
 
+  it('reports the accessible character-overflow banner as a draft error, not a usage quota', async () => {
+    const { page, box, click } = mount('perplexity');
+    box.textContent = 'draft';
+    const warning = 'Your query is 1,133 characters over the limit. Shorten it to submit.';
+    box.insertAdjacentHTML('beforebegin', '<div role="alert">' + warning + '</div>');
+    expect(page.inspect('perplexity').blocker).toEqual({ kind: 'error', message: warning });
+    await expect(page.insert('perplexity', 'draft')).rejects.toThrow(/characters over the limit/);
+    await expect(page.submit('perplexity', 'draft')).rejects.toThrow(/characters over the limit/);
+    expect(click).not.toHaveBeenCalled();
+    box.previousElementSibling!.remove();
+    expect(page.inspect('perplexity').blocker).toBeUndefined();
+    expect(await page.insert('perplexity', 'draft')).toMatchObject({ verified: true, length: 5 });
+    box.insertAdjacentHTML('beforebegin', '<div role="alert">You have reached your usage limit. Try again in 5 minutes.</div>');
+    expect(page.inspect('perplexity').blocker?.kind).toBe('rate_limit');
+    await expect(page.submit('perplexity', 'draft')).rejects.toThrow(/usage limit/);
+    expect(click).not.toHaveBeenCalled();
+  });
+
   it('reads each Quill chip destination, preserving blank lines, and checks again immediately before Send', async () => {
     const { page, box, click } = mount('gemini');
     const url = 'https://docs.example.test/file/123?x=1';

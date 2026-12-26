@@ -44,6 +44,19 @@ describe('capabilities', () => {
     expect(capability(p, 'gemini', 'ui').state).toBe('blocked');
   });
 
+  it('does not retain an old draft-specific quota capability or remove real cooldown evidence', () => {
+    const p = project();
+    const message = 'Your query is 1,133 characters over the limit. Shorten it to submit.';
+    setCapability(p, 'perplexity', 'quota', 'blocked', 'Usage limit notice: ' + message, 1, 1000);
+    expect(dispatchHold(p, 'perplexity', 'research', 10)).toBeUndefined();
+    observeInspection(p, 'perplexity', { ...ok, blocker: { kind: 'rate_limit', message } }, 20);
+    expect(capability(p, 'perplexity', 'quota').state).toBe('unknown');
+    observeInspection(p, 'perplexity', { ...ok, blocker: { kind: 'rate_limit', message: 'Usage limit reached' } }, 30, 1000);
+    observeInspection(p, 'perplexity', { ...ok, blocker: { kind: 'error', message } }, 40);
+    expect(capability(p, 'perplexity', 'quota')).toMatchObject({ state: 'blocked', until: 1030 });
+    expect(dispatchHold(p, 'perplexity', 'research', 50)).toMatch(/usage limit/);
+  });
+
   it('learn Drive publishing from verification, never from claims alone', () => {
     const p = project();
     observePublication(p, 'perplexity', { kind: 'not_found', reported: true, message: 'missing' }, 1);

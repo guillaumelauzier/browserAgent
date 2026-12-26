@@ -198,6 +198,20 @@ export const QUOTA_RE = new RegExp(
   'iu',
 );
 
+/** Perplexity's per-draft length error is not an account or conversation quota.
+ * Match only the whole notice (including its optional instruction), not a
+ * report mentioning character limits or a combined genuine quota warning.
+ */
+export function isDraftLengthNotice(text: string): boolean {
+  return /^your query is [\d,]+ characters? over the limit\.?(?:\s+shorten it to submit\.?)?$/i.test(text.replace(/\s+/g, ' ').trim());
+}
+
+/** Older builds stored the draft warning with this exact quota evidence prefix. */
+export function isMisclassifiedDraftQuota(evidence: string): boolean {
+  const prefix = 'Usage limit notice: ';
+  return evidence.startsWith(prefix) && isDraftLengthNotice(evidence.slice(prefix.length));
+}
+
 /** Wording ChatPage uses to label a banner a usage limit rather than an error. */
 export const LIMIT_HINT_RE = /limit|too many|limite|límite|trop de|zu viele|demasiadas/i;
 
