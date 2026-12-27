@@ -165,6 +165,11 @@ export class PageController {
     switch (action.type) {
       case 'click': {
         const { element, description } = this.locator.locate(action.target);
+        if (action.noWait) {
+          const at = Date.now();
+          this.clicker.click(element);
+          return { target: description, result: { at }, verification: { status: 'not_applicable', evidence: ['clicked; its effect was not waited for'] } };
+        }
         const obs = this.observer.start(element);
         this.clicker.click(element);
         await this.settle(obs);

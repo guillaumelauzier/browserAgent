@@ -7,6 +7,7 @@ No version has been published, tagged or submitted to the Chrome Web Store. Entr
 ## [Unreleased]
 
 ### Added
+- User journeys can click quickly (#352, #371): `quickAfter` clicks other controls right before a step without waiting, and `holdMs` says how long the result must stay. This finds a late answer that replaces the result of a newer choice ([docs/QA-JOURNEYS.md](docs/QA-JOURNEYS.md#quick-clicks)).
 - A time limit for pictures (#352, #371) in the smoke check and the full audit, set by the owner in **Run a check**. A slow page is loaded again without the browser's stored files, and only repeated slowness is reported ([docs/RUN-PANEL.md](docs/RUN-PANEL.md)).
 - User journeys can check a drawing area (#352, #371): `{ "kind": "canvas", "context": "2d" }` fails when a canvas stays blank although the page says it worked. What cannot be told, as with many WebGL canvases, is uncertain and never a failure ([docs/QA-JOURNEYS.md](docs/QA-JOURNEYS.md#drawing-areas)).
 - Certification of the QA loop on five synthetic sites (#371): `npm run certify:qa` runs the installed build on both builds of each site and scores the reports against a separate answer key. The proposed gate is not met; missed problems and false alarms are named. A new end-to-end test goes from a finding to a mock issue, a fixed build, a regression and interrupted posts, and there is a checklist for the owner's own projects ([docs/QA-CERTIFICATION.md](docs/QA-CERTIFICATION.md)).

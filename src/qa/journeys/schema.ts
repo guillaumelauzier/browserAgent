@@ -12,7 +12,9 @@ import type { StepCheck, WorkflowDefinition, WorkflowStep } from '../../workflow
 import type { QaScopeAction } from '../types';
 import { JOURNEY_ACTIONS, JOURNEY_CONDITIONS, JOURNEY_SCHEMA_VERSION, type CanvasCheck, type JourneyCheck, type JourneyDefinition, type JourneyStep, type NeverCheck, type TextCheck } from './types';
 
-export const JOURNEY_LIMITS = { maxSteps: 100, maxTeardownSteps: 20, maxChecks: 10, minBudgetMs: 100, maxStepBudgetMs: 5 * 60_000, maxBudgetMs: 30 * 60_000, defaultStepBudgetMs: 10_000, maxRecoveries: 5, defaultRecoveries: 2 } as const;
+/** Clicks further apart than this do not count as quick: a site may have answered by then. Usual are 10 to 20 ms. */
+const QUICK_GAP = 100;
+export const JOURNEY_LIMITS = { maxSteps: 100, maxTeardownSteps: 20, maxChecks: 10, minBudgetMs: 100, maxStepBudgetMs: 5 * 60_000, maxBudgetMs: 30 * 60_000, defaultStepBudgetMs: 10_000, maxRecoveries: 5, defaultRecoveries: 2, maxQuickClicks: 3, maxHoldMs: 10_000, defaultHoldMs: 1_000, quickGapMs: QUICK_GAP } as const;
 export const BUILT_IN = ['baseUrl', 'runId'] as const;
 
 export interface JourneyProblem {
@@ -171,7 +173,7 @@ export function validateJourney(raw: unknown): JourneyValidation {
     v.forEach((s: unknown, i) => {
       const p = `${path}[${i}]`;
       if (!isObj(s)) return add(p, 'Must be a step.');
-      keys(p, s, ['id', 'title', 'action', 'effect', 'expect', 'during', 'budgetMs', 'maxRecoveries', 'covers']);
+      keys(p, s, ['id', 'title', 'action', 'effect', 'expect', 'quickAfter', 'holdMs', 'during', 'budgetMs', 'maxRecoveries', 'covers']);
       if (typeof s.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$/.test(s.id)) add(`${p}.id`, 'Must be letters, digits, "-" or "_" (max 60).');
       else if (ids.has(s.id) || ['start', 'preconditions', 'goal', 'read-back'].includes(s.id)) add(`${p}.id`, `"${s.id}" is already used.`);
       else ids.add(s.id);
@@ -185,6 +187,21 @@ export function validateJourney(raw: unknown): JourneyValidation {
       viaWorkflow(`${p}.action`, s.action, []);
       checks(`${p}.expect`, s.expect, NEEDS_EXPECT.has(step.action.type));
       checks(`${p}.during`, s.during);
+      int(`${p}.holdMs`, s.holdMs, 0, JOURNEY_LIMITS.maxHoldMs);
+      if (s.holdMs !== undefined && s.expect === undefined) add(`${p}.holdMs`, 'Needs an expected state to hold.');
+      if (s.quickAfter !== undefined) {
+        if (!Array.isArray(s.quickAfter) || !s.quickAfter.length || s.quickAfter.length > JOURNEY_LIMITS.maxQuickClicks) add(`${p}.quickAfter`, `Must be a list of 1 to ${JOURNEY_LIMITS.maxQuickClicks} controls.`);
+        else if (step.action.type !== 'click' || step.effect !== 'view') add(`${p}.quickAfter`, 'Only for a click declared "view": quick clicks may not change data.');
+        else
+          s.quickAfter.forEach((target: unknown, n) => {
+            const q = `${p}.quickAfter[${n}]`;
+            if (!isObj(target)) return add(q, 'Must be a control, for example { "role": "button", "name": "Next" }.');
+            const click = { type: 'click', target } as BrowserAction;
+            viaWorkflow(q, click, []);
+            const why = consequential(click);
+            if (why) add(q, `This control may change data, so it cannot be clicked quickly: ${why}`);
+          });
+      }
       if (step.effect === 'view') {
         const why = consequential(step.action);
         if (why) add(`${p}.effect`, `This step may change data, so it cannot be declared "view": ${why}`);

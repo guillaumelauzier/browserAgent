@@ -43,6 +43,13 @@ export interface JourneyStep {
   effect?: 'view' | 'mutates';
   /** What the page must show afterwards. Required for clicks, keys and page loads. */
   expect?: JourneyCheck[];
+  /**
+   * Controls to click immediately before the action, without waiting for their result: an impatient user who changes
+   * their mind. Only for clicks declared `view`.
+   */
+  quickAfter?: ElementTarget[];
+  /** The expected state must still show after this time. Default: 1 s with `quickAfter`, otherwise 0. */
+  holdMs?: number;
   /** Transient states that should show on the way (a loading message). Not seeing one is reported, never a failure. */
   during?: JourneyCheck[];
   budgetMs?: number;

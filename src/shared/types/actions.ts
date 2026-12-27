@@ -70,7 +70,12 @@ export interface SnapshotAction extends ActionBase {
    */
   includeHidden?: boolean;
 }
-export interface ClickAction extends ActionBase { type: 'click'; target: ElementTarget }
+export interface ClickAction extends ActionBase {
+  type: 'click';
+  target: ElementTarget;
+  /** Answers at once instead of waiting for the page to become quiet. The effect is then not verified; the result is `{ at }`, the time of the click. */
+  noWait?: boolean;
+}
 export interface TypeAction extends ActionBase {
   type: 'type';
   target: ElementTarget;
