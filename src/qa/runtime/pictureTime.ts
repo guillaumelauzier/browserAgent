@@ -53,7 +53,7 @@ export function pictureObservation(samples: readonly RuntimeSample[], limitMs: n
   const undecided = all.filter((p) => p.state === 'open' || p.state === 'unmeasured');
   const hidden = samples.some((s) => s.hidden);
   const actual = hidden ? 'The page was in the background during the check, where loading can take longer.'
-    : slow.length ? `Over the limit of ${seconds(limitMs)} in ${SLOW_LOADS} or more of ${samples.length} loads: ${listed(slow)}.`
+    : slow.length ? `Over the limit of ${seconds(limitMs)} in repeated loads: ${listed(slow)}.`
     : undecided.length ? `Could not be timed often enough: ${listed(undecided)}.`
     : `Every picture arrived within ${seconds(limitMs)}, or was late only once in ${MAX_LOADS} loads.`;
   const expected = `Every picture arrives within ${seconds(limitMs)}, the limit set by the owner`;
