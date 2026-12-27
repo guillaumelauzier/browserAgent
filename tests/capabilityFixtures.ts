@@ -33,11 +33,13 @@ const sample = (failed: string[], observedAt: number, build: string): RuntimeSam
   label: 'lab observation', build, route: '/', profile: { name: 'warm', how: 'synthetic' }, viewport: { width: 800, height: 600 }, window: { fromMs: 0, toMs: 3_000 },
   observedAt, hidden: false, reducedMotion: false, sources: [], values: [], missing: [], steps: [], contributors: [],
   assets: { seen: 5, cached: 0, failed: failed.map((path) => ({ kind: 'script', path, external: false })) },
-  errors: [], targets: [], images: [], videos: [], contextEvents: [], fonts: [],
+  errors: [], targets: [], images: [], pictures: [], videos: [], contextEvents: [], fonts: [],
 });
 
 export interface PageFake {
   status?: number;
+  /** How long its picture takes in each load, in ms; the last one repeats. */
+  pictureMs?: number[];
   /** Files that do not load. */
   failed?: string[];
   /** Thrown instead of an answer, one per visit. */
@@ -71,6 +73,8 @@ export async function world(options: Partial<CapabilityRunsDeps> = {}) {
   const base = await setup({ readAccount: async () => (account.shown === undefined ? { matches: 0 } : { matches: 1, text: account.shown }), accountWaitMs: 0 });
   const pages: Record<string, PageFake> = {};
   const visits: string[] = [];
+  /** Loads without the browser's stored files; also in `visits`. */
+  const reloads: string[] = [];
   const views: CapabilityRunView[] = [];
   const alarms: (number | undefined)[] = [];
   const area = memoryArea();
@@ -80,13 +84,14 @@ export async function world(options: Partial<CapabilityRunsDeps> = {}) {
   const smoke: SmokeDeps = {
     // Stands in for BrowserController: asks the real project guard, then loads.
     execute: async (action, run) => {
-      const { tabId, url } = action as { tabId: number; url: string };
+      const { tabId, url = base.tabs.tabs.get(tabId)?.url ?? '' } = action as { tabId: number; url?: string };
       const result = (error?: AgentError) => ({ success: !error, action, ...(error && { error: error.toActionError() }) }) as ActionResult;
       const current = base.tabs.tabs.get(tabId);
       if (!current) return result(new AgentError('TAB_NOT_FOUND', 'No such tab.'));
       const refusal = await base.service.check({ phase: 'commit', action, tab: current, url, run });
       if (refusal) return result(refusal);
       visits.push(url);
+      if (action.type === 'reload' && action.bypassCache) reloads.push(url);
       base.tabs.tabs.set(tabId, { ...current, url });
       return result(page(tabId).errors?.shift());
     },
@@ -97,7 +102,9 @@ export async function world(options: Partial<CapabilityRunsDeps> = {}) {
       const p = page(tabId);
       if (p.gate) await Promise.race([p.gate, new Promise((r) => signal?.addEventListener('abort', r))]);
       base.clock.now += 4_000;
-      return { status: 'complete', sample: sample(p.failed ?? [], base.clock.now, build), agent: { totalMs: 4_000 } };
+      const taken = p.pictureMs && (p.pictureMs.length > 1 ? p.pictureMs.shift()! : p.pictureMs[0]!);
+      const pictures = taken === undefined ? [] : [{ asset: { kind: 'image', path: '/hero.jpg', external: false }, ms: taken }];
+      return { status: 'complete', sample: { ...sample(p.failed ?? [], base.clock.now, build), pictures }, agent: { totalMs: 4_000 } };
     },
   };
   /** What is read next to each page. Unset: the owner did not say where the build is shown. */
@@ -226,6 +233,6 @@ export async function world(options: Partial<CapabilityRunsDeps> = {}) {
     }
     throw new Error(`The run did not get there: ${JSON.stringify(await get(planId, on))}`);
   };
-  return Object.assign(w, { ...base, pictures: pictureReview, shots: () => shots, bg, background, session, pages, visits, views, alarms, area, recovery: repo, runs, create, smoke, shows, scanned, domains, account, rememberEditor, reviewAs, reports, site, review, get, until });
+  return Object.assign(w, { ...base, pictures: pictureReview, shots: () => shots, bg, background, session, pages, visits, reloads, views, alarms, area, recovery: repo, runs, create, smoke, shows, scanned, domains, account, rememberEditor, reviewAs, reports, site, review, get, until });
 }
 export const over = (v: CapabilityRunView): boolean => v.status === 'finished' || v.status === 'stopped';

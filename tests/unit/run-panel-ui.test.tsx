@@ -197,6 +197,18 @@ describe('RunPanel', () => {
     expect(w.visits).toEqual([]);
   });
 
+  it('times pictures only when a limit is entered, and not in background tabs', async () => {
+    await press('Review the plan');
+    expect(review()!.textContent).not.toContain('picture takes');
+    await fill('A picture may take, in seconds', '1.5');
+    await press('Review the plan');
+    expect(review()!.textContent).toContain('Allowed: 1.5 s');
+    await act(async () => (host.querySelector('input[type=checkbox]') as HTMLInputElement).click());
+    expect(host.textContent).not.toContain('A picture may take');
+    await press('Review the plan');
+    expect(review()!.textContent).not.toContain('Allowed: 1.5 s');
+  });
+
   it('starts once on a double click and shows the last setup again', async () => {
     await fill('Pages to check', w.site('alpha', '/shop'));
     await press('Review the plan');

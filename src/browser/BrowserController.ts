@@ -391,7 +391,7 @@ export class BrowserController {
       case 'back':
       case 'forward':
       case 'reload': {
-        const after = await navigation[action.type](tab!.id, navTimeout);
+        const after = action.type === 'reload' ? await navigation.reload(tab!.id, navTimeout, action.bypassCache === true) : await navigation[action.type](tab!.id, navTimeout);
         return { verification: verifyNavigation(action, tab, after), result: after };
       }
       case 'snapshot':

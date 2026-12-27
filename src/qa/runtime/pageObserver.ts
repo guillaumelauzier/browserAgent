@@ -51,6 +51,8 @@ export async function observePage(options: ObserverOptions): Promise<PageCapture
   const contextEvents: { type: 'lost' | 'restored'; at: number; canvas: Element }[] = [];
   const videos = new Map<HTMLVideoElement, { time: number; run: number; longest: number; progressed: boolean }>();
   let hidden = document.visibilityState !== 'visible';
+  // A picture that loads only when it comes into view may never have been asked for.
+  const pending = new Set(Array.from(document.images).filter((i) => i.currentSrc && !i.complete && i.loading !== 'lazy'));
   let installMs = 0;
   let ended: PageCapture['ended'];
 
@@ -249,7 +251,7 @@ export async function observePage(options: ObserverOptions): Promise<PageCapture
     elementErrors: elementErrors.map((e) => ({ tag: e.tag, url: text(e.url) })),
     contextEvents: contextEvents.map((e) => ({ type: e.type, at: e.at, canvas: canvases.indexOf(e.canvas), target: targetOf(e.canvas) })),
     targets,
-    images: images.map((i) => ({ target: targetOf(i), url: text(i.currentSrc), complete: i.complete, width: i.naturalWidth })),
+    images: images.map((i) => ({ target: targetOf(i), url: text(i.currentSrc), complete: i.complete, width: i.naturalWidth, ...(!i.complete && pending.has(i) ? { waitedMs: endedAtMs - startedAtMs } : {}) })),
     videos: [...videos].map(([v, s]) => {
       const captions = Array.from(v.textTracks).filter((t) => t.kind === 'captions' || t.kind === 'subtitles');
       return {

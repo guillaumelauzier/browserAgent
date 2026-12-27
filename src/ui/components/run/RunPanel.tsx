@@ -11,8 +11,8 @@ import { NO_PICTURES, PictureOptions, pictureFormOf, pictureSettings, type Pictu
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const lines = (s: string) => s.split('\n').map((x) => x.trim()).filter(Boolean);
 
-interface Form { capability: CapabilityId; projectId: string; environmentId: string; roleId: string; pages: string; seconds: string; audience: string; maxPages: string; maxDepth: string; critical: string; changed: string; background: boolean; shots: PictureForm }
-const EMPTY: Form = { capability: 'quick_smoke', projectId: '', environmentId: '', roleId: '', pages: '', seconds: '3', audience: '', maxPages: '50', maxDepth: '4', critical: '', changed: '', background: false, shots: NO_PICTURES };
+interface Form { capability: CapabilityId; projectId: string; environmentId: string; roleId: string; pages: string; seconds: string; pictureSeconds: string; audience: string; maxPages: string; maxDepth: string; critical: string; changed: string; background: boolean; shots: PictureForm }
+const EMPTY: Form = { capability: 'quick_smoke', projectId: '', environmentId: '', roleId: '', pages: '', seconds: '3', pictureSeconds: '', audience: '', maxPages: '50', maxDepth: '4', critical: '', changed: '', background: false, shots: NO_PICTURES };
 
 /** Start a run without writing JSON (#370). The background resolves the scope and decides; this is a form and a view. */
 export function RunPanel() {
@@ -40,8 +40,8 @@ export function RunPanel() {
   };
   const setupOf = useCallback((o: CapabilityOverview | null, projectId: string, capability: CapabilityId): Partial<Form> => {
     const s = o?.saved.find((x) => x.projectId === projectId && x.capability === capability);
-    const settings = (s?.settings ?? {}) as { watchSeconds?: number; audience?: string; maxPages?: number; maxDepth?: number; critical?: string[]; background?: boolean };
-    return { projectId, capability, environmentId: s?.environmentId ?? '', roleId: s?.roleId ?? '', pages: s?.startUrls.join('\n') ?? '', seconds: String(settings.watchSeconds ?? 3), audience: settings.audience ?? '', maxPages: String(settings.maxPages ?? 50), maxDepth: String(settings.maxDepth ?? 4), critical: settings.critical?.join('\n') ?? '', changed: '', background: settings.background === true, shots: pictureFormOf(settings) };
+    const settings = (s?.settings ?? {}) as { watchSeconds?: number; pictureSeconds?: number; audience?: string; maxPages?: number; maxDepth?: number; critical?: string[]; background?: boolean };
+    return { projectId, capability, environmentId: s?.environmentId ?? '', roleId: s?.roleId ?? '', pages: s?.startUrls.join('\n') ?? '', seconds: String(settings.watchSeconds ?? 3), pictureSeconds: String(settings.pictureSeconds ?? ''), audience: settings.audience ?? '', maxPages: String(settings.maxPages ?? 50), maxDepth: String(settings.maxDepth ?? 4), critical: settings.critical?.join('\n') ?? '', changed: '', background: settings.background === true, shots: pictureFormOf(settings) };
   }, []);
 
   const showRun = useCallback((run: CapabilityRunView) => setView((o) => o && { ...o, runs: [run, ...o.runs.filter((r) => r.planId !== run.planId)].sort((a, b) => b.startedAt - a.startedAt) }), []);
@@ -95,7 +95,7 @@ export function RunPanel() {
     const pages = lines(f.pages);
     const r = await request({
       type: 'capabilityReview', capability: f.capability, projectId: p.id, environmentId: env.id, ...(f.roleId && { roleId: f.roleId }), startUrls: pages.length ? pages : [`${env.sites[0]!.origin}/`],
-      settings: f.capability === 'site_map' ? { maxPages: Number(f.maxPages), maxDepth: Number(f.maxDepth), critical: lines(f.critical), changed: lines(f.changed) } : { watchSeconds: Number(f.seconds), ...(f.audience.trim() && { audience: f.audience.trim() }), ...(f.background && { background: true }), ...(f.capability === 'ux_audit' && pictureSettings(f.shots)) },
+      settings: f.capability === 'site_map' ? { maxPages: Number(f.maxPages), maxDepth: Number(f.maxDepth), critical: lines(f.critical), changed: lines(f.changed) } : { watchSeconds: Number(f.seconds), ...(f.pictureSeconds.trim() && !f.background && { pictureSeconds: Number(f.pictureSeconds) }), ...(f.audience.trim() && { audience: f.audience.trim() }), ...(f.background && { background: true }), ...(f.capability === 'ux_audit' && pictureSettings(f.shots)) },
     });
     if (at === edition.current) setReview(r);
   });
@@ -180,6 +180,7 @@ export function RunPanel() {
                 ) : (
                   <>
                     <Toggle checked={form.background} onChange={(on) => change({ background: on, ...(on && { shots: { ...form.shots, pictures: false } }) })} label="Check several pages at once, in background tabs" description="Faster for many pages, and your tab stays as it is. Fonts, videos and images that load only when visible may not be checked." />
+                    {!form.background && <Field label="A picture may take, in seconds" hint="Empty: pictures are not timed. A slower page is loaded up to 3 times, to be sure."><Input type="number" min={0.1} max={15} step={0.1} value={form.pictureSeconds} onChange={(e) => change({ pictureSeconds: e.target.value })} /></Field>}
                     {/* Chrome only takes a picture of the tab in front. */}
                     {form.capability === 'ux_audit' && <PictureOptions value={form.shots} onChange={(p) => change({ shots: { ...form.shots, ...p }, ...(p.pictures && { background: false }) })} />}
                     <Field label="Audience" hint="Only a label on the findings."><Input value={form.audience} maxLength={80} onChange={(e) => change({ audience: e.target.value })} /></Field>

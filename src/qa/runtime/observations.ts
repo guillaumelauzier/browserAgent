@@ -131,7 +131,7 @@ function filesOutcome(sample: RuntimeSample): Outcome {
   return sample.sources.some((s) => s.source === 'resource' && (!s.supported || s.dropped)) ? unknown('Not every file could be looked at.') : pass(`None of ${seen} files reported a failure.`);
 }
 
-const contextText = (s: RuntimeSample) => {
+export const contextText = (s: RuntimeSample) => {
   const unsupported = s.sources.filter((x) => !x.supported).map((x) => x.source);
   const dropped = s.sources.filter((x) => x.dropped).map((x) => `${x.source} (${x.dropped})`);
   return [
