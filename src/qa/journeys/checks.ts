@@ -1,18 +1,20 @@
 /**
  * Journey checks on one reading of the page. Element, title and url checks are the workflow engine's own; this adds
- * visible text and a third answer: `unknown`, when the reading cannot settle the check. Unknown is never a pass, and
+ * visible text, drawing areas and a third answer: `unknown`, when the reading cannot settle the check. Unknown is never a pass, and
  * never blamed on the site.
  */
 import { scrubSecrets } from '../../security/credentials';
 import type { ElementTarget } from '../../shared/types/actions';
 import { baselineTargets, describeCheck, describeTarget, evaluateChecks, matching, type PageView } from '../../workflows/checks';
-import { asStepChecks, isTextCheck } from './schema';
-import type { JourneyCheck, NeverCheck } from './types';
+import type { CanvasReading, CanvasSeen } from './canvas';
+import { asStepChecks, isCanvasCheck, isTextCheck } from './schema';
+import type { CanvasCheck, JourneyCheck, NeverCheck } from './types';
 
 export interface JourneyView extends PageView {
   /** Visible text of the top page. */
   text?: string;
   textTruncated?: boolean;
+  canvas?: CanvasReading;
 }
 
 export type Verdict = { state: 'met' } | { state: 'unmet' | 'unknown'; expected: string; actual: string };
@@ -27,6 +29,7 @@ export function clean(text: string): string {
 }
 
 export function describeJourneyCheck(c: JourneyCheck): string {
+  if (isCanvasCheck(c)) return clean(`the canvas${c.name ? ` "${c.name}"` : ''} ${c.blank ? 'is blank' : 'shows a drawing'}`);
   if (!isTextCheck(c)) return clean(describeCheck(c));
   return clean(c.absent ? `the page does not show "${c.contains}"` : c.count !== undefined ? `the page shows "${c.contains}" ${c.count} time(s)` : `the page shows "${c.contains}"`);
 }
@@ -36,13 +39,37 @@ export function describeNever(c: NeverCheck): string {
 }
 
 export const needsText = (checks: readonly JourneyCheck[]): boolean => checks.some(isTextCheck);
+export const needsCanvas = (checks: readonly JourneyCheck[]): boolean => checks.some(isCanvasCheck);
 
 function occurrences(text: string, wanted: string): number {
   const w = norm(wanted);
   return w ? norm(text).split(w).length - 1 : 0;
 }
 
+const SHOWS: Record<CanvasSeen['pixels'], string> = {
+  drawn: 'it shows more than one colour',
+  uniform: 'it is blank: every pixel has the same colour',
+  empty: 'it is blank: it has no width or height',
+  unreadable: 'its pixels cannot be read, because it is too large or holds content from another site',
+};
+
+function drawing(c: CanvasCheck, seen: CanvasReading | undefined): Verdict {
+  const expected = describeJourneyCheck(c);
+  const unknown = (actual: string): Verdict => ({ state: 'unknown', expected, actual });
+  if (!seen) return unknown('the canvas could not be read');
+  if (seen.hidden) return unknown('the page was in the background, where pages stop drawing');
+  const { name } = c;
+  const those = name === undefined ? seen.canvases : seen.canvases.filter((x) => norm(x.name) === norm(name));
+  if (those.length > 1 || (seen.more && name === undefined)) return unknown(`${those.length} such canvases are visible, so it is not clear which one is meant`);
+  const it = those[0];
+  if (!it) return seen.frames || seen.more ? unknown('it was not found, and not every part of the page can be read') : { state: 'unmet', expected, actual: 'no such canvas is visible' };
+  if (it.pixels === 'unreadable') return unknown(SHOWS.unreadable);
+  if (it.pixels === 'uniform' && c.context === 'webgl') return unknown('it reads as one colour, which is common for a WebGL canvas that shows something; a person has to look');
+  return (it.pixels === 'drawn') === !c.blank ? { state: 'met' } : { state: 'unmet', expected, actual: SHOWS[it.pixels] };
+}
+
 function one(c: JourneyCheck, view: JourneyView, before: ReadonlyMap<string, number>): Verdict {
+  if (isCanvasCheck(c)) return drawing(c, view.canvas);
   const expected = describeJourneyCheck(c);
   if (isTextCheck(c)) {
     if (view.text === undefined) return { state: 'unknown', expected, actual: 'the page text could not be read' };

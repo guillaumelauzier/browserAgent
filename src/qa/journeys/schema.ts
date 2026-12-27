@@ -10,7 +10,7 @@ import { classifyAction } from '../../security/policy/SecurityPolicy';
 import { validateWorkflowDefinition } from '../../workflows/schema';
 import type { StepCheck, WorkflowDefinition, WorkflowStep } from '../../workflows/types';
 import type { QaScopeAction } from '../types';
-import { JOURNEY_ACTIONS, JOURNEY_CONDITIONS, JOURNEY_SCHEMA_VERSION, type JourneyCheck, type JourneyDefinition, type JourneyStep, type NeverCheck, type TextCheck } from './types';
+import { JOURNEY_ACTIONS, JOURNEY_CONDITIONS, JOURNEY_SCHEMA_VERSION, type CanvasCheck, type JourneyCheck, type JourneyDefinition, type JourneyStep, type NeverCheck, type TextCheck } from './types';
 
 export const JOURNEY_LIMITS = { maxSteps: 100, maxTeardownSteps: 20, maxChecks: 10, minBudgetMs: 100, maxStepBudgetMs: 5 * 60_000, maxBudgetMs: 30 * 60_000, defaultStepBudgetMs: 10_000, maxRecoveries: 5, defaultRecoveries: 2 } as const;
 export const BUILT_IN = ['baseUrl', 'runId'] as const;
@@ -54,7 +54,7 @@ function consequential(action: BrowserAction): string | undefined {
   return STORES.test(name) ? 'its name says it stores data' : undefined;
 }
 
-const asStepChecks = (checks: readonly JourneyCheck[]): StepCheck[] => checks.filter((c): c is StepCheck => c.kind !== 'text');
+const asStepChecks = (checks: readonly JourneyCheck[]): StepCheck[] => checks.filter((c): c is StepCheck => !isTextCheck(c) && !isCanvasCheck(c));
 
 /** One workflow action step. Repeating it without asking is safe only for a step that sets a state and changes no data. */
 export function compileStep(step: JourneyStep, expect?: StepCheck[]): Extract<WorkflowStep, { type: 'action' }> {
@@ -112,7 +112,7 @@ export function validateJourney(raw: unknown): JourneyValidation {
     at.push(path);
     flow.push({ id: `s${flow.length}`, type: 'action', action: action as BrowserAction, idempotent: false, ...(expect.length && { expect: expect as StepCheck[] }) });
   };
-  /** Text checks are validated as title checks (same fields and templates), the others as they are. */
+  /** Text and canvas checks are validated as title checks (same templates), the others as they are. */
   const checks = (path: string, v: unknown, required = false, action: unknown = { type: 'reload' }): JourneyCheck[] => {
     if (v === undefined && !required) return [];
     if (!Array.isArray(v) || !v.length || v.length > JOURNEY_LIMITS.maxChecks) {
@@ -126,6 +126,13 @@ export function validateJourney(raw: unknown): JourneyValidation {
         if (c.absent !== undefined && c.absent !== true) add(`${path}[${i}].absent`, 'Must be true, or left out.');
         if (c.absent && c.count !== undefined) add(`${path}[${i}]`, 'Use only one of count and absent.');
         return { kind: 'title', contains: c.contains };
+      }
+      if (isObj(c) && c.kind === 'canvas') {
+        keys(`${path}[${i}]`, c, ['kind', 'context', 'name', 'blank']);
+        if (c.context !== '2d' && c.context !== 'webgl') add(`${path}[${i}].context`, 'Must be "2d" or "webgl": how the site draws on it.');
+        if (c.blank !== undefined && c.blank !== true) add(`${path}[${i}].blank`, 'Must be true, or left out.');
+        if (c.name !== undefined) text(`${path}[${i}].name`, c.name, 200);
+        return { kind: 'title', contains: typeof c.name === 'string' && c.name ? c.name : 'canvas' };
       }
       // The snapshot does not know selectors, positions or exact case: such a check would never match, and its negation always hold.
       if (isObj(c) && isObj(c.target)) for (const f of ['selector', 'nth', 'exact']) if (c.target[f] !== undefined) add(`${path}[${i}].target.${f}`, 'A check finds elements by role and name only.');
@@ -246,4 +253,5 @@ export function validateJourney(raw: unknown): JourneyValidation {
 }
 
 export const isTextCheck = (c: JourneyCheck): c is TextCheck => c.kind === 'text';
+export const isCanvasCheck = (c: JourneyCheck): c is CanvasCheck => c.kind === 'canvas';
 export { asStepChecks };

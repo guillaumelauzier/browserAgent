@@ -19,10 +19,11 @@ import { WorkflowRunner, type WorkflowTaskPort } from '../../workflows/WorkflowR
 import { MemoryWorkflowRunRepository } from '../../workflows/WorkflowRunRepository';
 import type { WorkflowDefinitionRepository } from '../../workflows/WorkflowDefinitionRepository';
 import type { QaOutcome, QaScope, QaScopeAction } from '../types';
-import { clean, countBefore, describeJourneyCheck, describeNever, evaluate, firstNever, needsText, type JourneyView } from './checks';
+import { clean, countBefore, describeJourneyCheck, describeNever, evaluate, firstNever, needsCanvas, needsText, type JourneyView } from './checks';
 import { isManualOnlyDomain } from '../../security/policy/SecurityPolicy';
 import { toCheckResults, withChecks, type Reading, type StepDraft } from './results';
 import { asStepChecks, compileStep, compileWorkflow, JOURNEY_LIMITS, mutates, neverAsAbsent, scopeActions, validateJourney } from './schema';
+import type { CanvasReading } from './canvas';
 import type { JourneyStore } from './store';
 import type { JourneyAttempt, JourneyCheck, JourneyDefinition, JourneyEvidence, JourneyPhase, JourneyRecord, JourneyReport, JourneyStep, JourneyStepReport, NeverCheck } from './types';
 
@@ -35,6 +36,8 @@ export interface JourneyPorts {
   /** The browser controller, called with initiator `workflow` so that approvals apply. */
   executeAction: (action: BrowserAction, options?: ExecuteExtras) => Promise<ActionResult>;
   getTab: (tabId: number) => Promise<TabInfo | undefined>;
+  /** What the drawing areas of the page at this address show. Undefined when it cannot be read. */
+  readCanvases?: (tabId: number, url: string) => Promise<CanvasReading | undefined>;
   store: JourneyStore;
   /** Other work that holds the browser, as a short description. */
   otherWork?: () => string | undefined;
@@ -566,11 +569,8 @@ export class JourneyRunner {
     });
   }
 
-  /** The only way to the browser: the scope first, and no scope, no answer or an error is a refusal. */
-  private async guarded(ctx: Ctx, action: BrowserAction, asks: readonly QaScopeAction[]): Promise<ActionResult> {
-    const no = (code: ErrorCode, message: string): ActionResult => ({ success: false, action, verification: { status: 'not_applicable', evidence: [] }, error: { code, message, retryable: false }, timestamp: this.now(), durationMs: 0 });
-    const url = action.type === 'navigate' ? action.url : (await this.p.getTab(ctx.tabId).catch(() => undefined))?.url;
-    if (!url) return no('TAB_NOT_FOUND', 'The tab of this journey is gone.');
+  /** Asks the scope. No scope, no answer or an error is a refusal, kept in `ctx.refusal`. */
+  private async refused(ctx: Ctx, url: string, asks: readonly QaScopeAction[]): Promise<boolean> {
     for (const ask of asks) {
       let answer: Awaited<ReturnType<QaScope['check']>>;
       try {
@@ -580,9 +580,18 @@ export class JourneyRunner {
       }
       if (!answer.ok) {
         ctx.refusal = clean(`the project scope refuses to ${ask} here (${answer.code}): ${answer.reason}`);
-        return no('POLICY_BLOCKED', ctx.refusal);
+        return true;
       }
     }
+    return false;
+  }
+
+  /** The only way to act in the browser: the scope first. */
+  private async guarded(ctx: Ctx, action: BrowserAction, asks: readonly QaScopeAction[]): Promise<ActionResult> {
+    const no = (code: ErrorCode, message: string): ActionResult => ({ success: false, action, verification: { status: 'not_applicable', evidence: [] }, error: { code, message, retryable: false }, timestamp: this.now(), durationMs: 0 });
+    const url = action.type === 'navigate' ? action.url : (await this.p.getTab(ctx.tabId).catch(() => undefined))?.url;
+    if (!url) return no('TAB_NOT_FOUND', 'The tab of this journey is gone.');
+    if (await this.refused(ctx, url, asks)) return no('POLICY_BLOCKED', ctx.refusal!);
     try {
       const r = await (ctx.executeOptions ? this.p.executeAction(action, ctx.executeOptions) : this.p.executeAction(action));
       ctx.approvalMs += r.approvalWaitMs ?? 0;
@@ -608,6 +617,10 @@ export class JourneyRunner {
       const r = await this.guarded(ctx, { type: 'inspectPage', include: ['text'], maxTextLength: MAX_TEXT, tabId: ctx.tabId }, ['observe']);
       const page = r.success ? (r.result as PageInspection) : undefined;
       if (page?.text !== undefined) Object.assign(view, { text: page.text, textTruncated: page.textTruncated === true });
+    }
+    if (!ctx.refusal && needsCanvas(checks) && this.p.readCanvases && !(await this.refused(ctx, tab.url, ['observe']))) {
+      const canvas = await this.p.readCanvases(ctx.tabId, tab.url).catch(() => undefined);
+      if (canvas) view.canvas = canvas;
     }
     return view;
   }

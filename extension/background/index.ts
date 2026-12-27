@@ -108,6 +108,7 @@ import { GitHubTokenStore } from '../../src/integrations/github/GitHubTokenStore
 import { IssuePublisher } from '../../src/qa/issues/IssuePublisher';
 import { IssueStore, openQaIssuesDatabase } from '../../src/qa/issues/IssueStore';
 import { LocalProjectRepositories } from '../../src/qa/issues/projectRepository';
+import { readCanvases } from '../../src/qa/journeys/canvas';
 import { JourneyService } from '../../src/qa/journeys/JourneyService';
 import { IndexedDbJourneyLibrary, IndexedDbJourneyStore, openJourneyDatabase } from '../../src/qa/journeys/store';
 import { RetestService } from '../../src/qa/retest/RetestService';
@@ -398,6 +399,10 @@ const qaJourneys = new JourneyService({
   area: chromeLocalArea(),
   execute: (action, options) => controller.executeAction(action, { ...options, initiator: 'workflow' }),
   getTab: (tabId) => tabs.get(tabId).catch(() => undefined),
+  readCanvases: async (tabId, url) => {
+    if (!(await domainAllowed(url))) return undefined;
+    return (await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: readCanvases, args: [new URL(url).origin] }))[0]?.result ?? undefined;
+  },
   openTab: () => openEmptyTab(true),
   closeTab: (tabId) => tabs.close(tabId),
   readPage: async ({ projectKey, tabId, url }) => {
