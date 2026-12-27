@@ -21,6 +21,16 @@ and images that load only when visible may not be checked, and nothing is
 reported about them. The QA report of an audit names this gap. Choose the active
 tab for a page where these matter.
 
+**A picture may take, in seconds** is your own time limit for pictures, in a smoke
+check and an audit. There is no default: empty means that pictures are not
+timed. It counts from the request of a picture to its end, as this browser on
+this computer sees it, so choose what you accept there. A page over the limit is
+loaded again without the browser's stored files, 3 loads at most. Only a picture
+over the limit in two of them is a problem, so one hiccup of the network is not.
+Each load counts towards the page limit of the project. It needs the page in
+front, and at least that many seconds per page. See
+[time of pictures](QA-RUNTIME-CHECKS.md#time-of-pictures).
+
 After a run, **Review unfinished pages again** prepares a new plan with only
 the pages that have no result. It needs its own approval.
 

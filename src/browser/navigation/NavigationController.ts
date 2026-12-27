@@ -5,7 +5,7 @@ export interface NavigationPort {
   navigate(tabId: number, url: string, timeoutMs: number): Promise<TabInfo>;
   back(tabId: number, timeoutMs: number): Promise<TabInfo>;
   forward(tabId: number, timeoutMs: number): Promise<TabInfo>;
-  reload(tabId: number, timeoutMs: number): Promise<TabInfo>;
+  reload(tabId: number, timeoutMs: number, bypassCache?: boolean): Promise<TabInfo>;
   waitForLoad(tabId: number, timeoutMs: number): Promise<TabInfo>;
 }
 
@@ -59,8 +59,8 @@ export class NavigationController implements NavigationPort {
     await (delta < 0 ? this.tabs.goBack(tabId) : this.tabs.goForward(tabId));
   }
 
-  reload(tabId: number, timeoutMs: number): Promise<TabInfo> {
-    return this.run(tabId, timeoutMs, () => this.tabs.reload(tabId), true);
+  reload(tabId: number, timeoutMs: number, bypassCache = false): Promise<TabInfo> {
+    return this.run(tabId, timeoutMs, () => (bypassCache ? this.tabs.reload(tabId, { bypassCache }) : this.tabs.reload(tabId)), true);
   }
 
   /** Waits until the tab is no longer loading. */

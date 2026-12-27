@@ -9,7 +9,7 @@ export interface TabsApi {
   remove(tabId: number): Promise<void>;
   goBack(tabId: number): Promise<void>;
   goForward(tabId: number): Promise<void>;
-  reload(tabId: number): Promise<void>;
+  reload(tabId: number, options?: { bypassCache?: boolean }): Promise<void>;
   onUpdated: {
     addListener(cb: (tabId: number, info: chrome.tabs.OnUpdatedInfo, tab: chrome.tabs.Tab) => void): void;
     removeListener(cb: (tabId: number, info: chrome.tabs.OnUpdatedInfo, tab: chrome.tabs.Tab) => void): void;

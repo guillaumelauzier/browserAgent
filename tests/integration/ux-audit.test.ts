@@ -203,3 +203,38 @@ describe('scope', () => {
     expect(await w.until(planId, done)).toMatchObject({ status: 'finished', items: [{ state: 'completed' }] });
   });
 });
+
+describe('time limit for pictures', () => {
+  const timed = async (pictureMs: number[], settings: Record<string, unknown> = { pictureSeconds: 1 }, kind = 'ux_audit') => {
+    w.pages['/'] = { pictureMs };
+    const { ref, plan } = await w.review(['/'], 'alpha', { watchSeconds: 2, ...settings }, w.runs, kind);
+    await w.runs.start(ref, 1);
+    return { plan, view: await w.until(ref.planId, done) };
+  };
+
+  it('loads a slow page again, says so in the plan, and reports it once', async () => {
+    const { plan, view } = await timed([1_500]);
+    expect(plan.steps.join(' ')).toContain('Allowed: 1 s');
+    expect(w.reloads).toHaveLength(1);
+    expect(view.defects.map((d) => d.title)).toEqual(['Picture loads slowly']);
+  });
+
+  it('does not report a single slow load', async () => {
+    const { view } = await timed([1_500, 90, 80], undefined, 'quick_smoke');
+    expect(w.reloads).toHaveLength(2);
+    expect(view.defects).toEqual([]);
+  });
+
+  it('times nothing and loads once without a limit', async () => {
+    const { plan, view } = await timed([1_500], {});
+    expect(plan.steps.join(' ')).not.toContain('picture takes');
+    expect([w.visits.length, view.defects]).toEqual([1, []]);
+  });
+
+  it('counts every load towards the page limit of the project', async () => {
+    await w.edit('alpha', { limits: { maxPages: 1, maxActions: 50, maxMinutes: 10, maxModelCalls: 0 } });
+    const { view } = await timed([1_500]);
+    expect(w.reloads).toEqual([]);
+    expect(view.status).toBe('stopped');
+  });
+});

@@ -18,6 +18,7 @@ runRuntimeCheck ──▶ observePage (in the page) ──▶ PageCapture ──
 | `runCheck.ts` | Clearance, start, stop, interruption |
 | `sample.ts` | Address and text redaction, one value per metric |
 | `budgets.ts` | Repeated samples against an owner budget |
+| `pictureTime.ts` | How long pictures take, over up to 3 loads, against a limit of the owner |
 | `observations.ts` | The adapter to the findings model |
 
 ## Access and safety
@@ -80,10 +81,24 @@ The owner sets a limit per metric and load profile: `cold`, `warm` or `slow-netw
 
 **The extension cannot clear the cache or slow the network.** The caller arranges the profile and describes it in `profile.how`. In the tests, `slow-network` is a fixed delay per file in the synthetic server, not a throttled connection.
 
+## Time of pictures
+
+Rule `image-in-time`, one result per page. Used by [Run a check](RUN-PANEL.md) when the owner sets a limit; there is no default.
+
+- **Measured:** the time from the request of an `<img>` picture to its end, as the browser reports it. A picture that was asked for and is still missing counts by the time it was waited for.
+- **Repeated:** a page with a picture over the limit is loaded again with `chrome.tabs.reload({ bypassCache: true })`. Over the limit in 2 loads: failed. Once over and twice within: passed. A picture from the browser's own store shows no time, so it is loaded again too.
+- **Untested:** the page was in the background, or the picture could not be timed often enough.
+- **Left out:** pictures up to 2 pixels wide, which only count visits; broken ones, which `image-loads` reports; CSS backgrounds; pictures not asked for because they are below the visible part.
+- Chrome hides the size of pictures from another site. A stored one of those looks like a quick one, so a slow one can be missed.
+- Pictures whose addresses differ only in an identifier share a name, and the slowest of them counts.
+
+It is a measurement on one computer and one network, not what visitors experience.
+
 ## Tests
 
 - `tests/e2e/qa-runtime.spec.ts`: one synthetic page (`tests/fixtures/qa-runtime/gallery.html`) in real Chromium. Without a fault it must give no finding of any kind; each fault changes one thing and must give exactly the expected finding. The spec bundles the modules like the extension and runs them in its page.
 - `tests/unit/qa-runtime-*.test.ts`: limits, disconnecting, refusals, redaction, aggregation, budgets.
+- `tests/unit/qa-picture-time.test.ts` and `tests/e2e/qa-picture-time.spec.ts`: the time of pictures, stored ones and one slow load included.
 
 ## Measured
 

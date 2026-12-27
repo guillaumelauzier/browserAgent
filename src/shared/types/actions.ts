@@ -50,7 +50,11 @@ interface ActionBase {
 export interface NavigateAction extends ActionBase { type: 'navigate'; url: string }
 export interface BackAction extends ActionBase { type: 'back' }
 export interface ForwardAction extends ActionBase { type: 'forward' }
-export interface ReloadAction extends ActionBase { type: 'reload' }
+export interface ReloadAction extends ActionBase {
+  type: 'reload';
+  /** Fetches the files of the page again instead of using the browser's stored ones. */
+  bypassCache?: boolean;
+}
 export interface OpenTabAction extends ActionBase { type: 'openTab'; url: string; active?: boolean }
 export interface CloseTabAction extends ActionBase { type: 'closeTab' }
 export interface SwitchTabAction extends ActionBase { type: 'switchTab' }

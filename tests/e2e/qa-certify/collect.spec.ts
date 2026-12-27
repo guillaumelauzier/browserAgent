@@ -5,7 +5,7 @@ import type { FindingView, ReportView } from '../../../src/qa/report/view';
 import { expect, test } from '../fixtures';
 import { QA_LOCALES } from '../qa-sites/catalog.mjs';
 import { BASE, buildOf } from './deployment.mjs';
-import { MEMBER, journeysOf, must, openPortfolio, runCapability, runJourney, signIn, tabOf, watchOutside, type Member } from './portfolio';
+import { AUDIT_SETTINGS, MEMBER, journeysOf, must, openPortfolio, runCapability, runJourney, signIn, tabOf, watchOutside, type Member } from './portfolio';
 
 /**
  * First half of the certification (#371): the installed build checks five sites and what it says is written down.
@@ -65,7 +65,7 @@ for (const [device, width] of [['mobile', 390], ['desktop', 1440]] as const) {
             runs.push({ project: m.id, revision, build: buildOf(revision), device, width, check, ...how, ...result, reports: reports.length, writes, findings });
           };
           const audit = (locale: string, role: 'anonymous' | 'member', pages: string[]) => record('ux_audit', { locale, role }, async () => {
-            const v = await runCapability(send, m, await tabOf(panel, tab), 'ux_audit', pages.map((p) => `${origin}${BASE}/${locale}/${p}`), {}, role === 'member' ? role : undefined);
+            const v = await runCapability(send, m, await tabOf(panel, tab), 'ux_audit', pages.map((p) => `${origin}${BASE}/${locale}/${p}`), AUDIT_SETTINGS[m.id] ?? {}, role === 'member' ? role : undefined);
             return { status: v.status, ms: v.activeMs, note: v.message };
           });
 

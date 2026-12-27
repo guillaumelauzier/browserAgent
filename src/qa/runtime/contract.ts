@@ -114,7 +114,8 @@ export interface PageCapture {
   elementErrors: { tag: string; url: string }[];
   contextEvents: { type: 'lost' | 'restored'; at: number; canvas: number; target?: number }[];
   targets: { matches: number; signal?: string; pixels?: PixelState; moving: number }[];
-  images: { target?: number; url: string; complete: boolean; width: number }[];
+  /** `waitedMs`: it was missing for the whole window although the page had asked for it. */
+  images: { target?: number; url: string; complete: boolean; width: number; waitedMs?: number }[];
   videos: CapturedVideo[];
   fonts: { family: string; status: string }[];
   observer: { installMs: number; collectMs: number };
@@ -188,6 +189,8 @@ export interface RuntimeSample {
   errors: { type: string; message: string; file: string; line: number }[];
   targets: (Omit<PageCapture['targets'][number], 'signal'> & { signal?: 'ready' | 'failed' | 'other' })[];
   images: { target?: number; asset: AssetRef; state: 'shown' | 'broken' | 'loading' }[];
+  /** Time from the request of each picture to its end. `stored`: it came from the browser's own store. `waiting`: it had not arrived. */
+  pictures: { asset: AssetRef; ms: number; stored?: true; waiting?: true }[];
   videos: (Omit<CapturedVideo, 'url'> & { asset: AssetRef })[];
   contextEvents: PageCapture['contextEvents'];
   fonts: { family: string; status: string }[];

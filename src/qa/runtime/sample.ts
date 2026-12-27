@@ -62,6 +62,9 @@ export function sessionShift(shifts: readonly { at: number; value: number }[]): 
   return best;
 }
 
+/** Pictures up to this width only count visits. */
+const MAX_COUNTER_PX = 2;
+
 const add = (map: Map<string, number>, name: string, amount: number) => map.set(name, (map.get(name) ?? 0) + amount);
 const top = (metric: MetricName, map: Map<string, number>): Contributor[] =>
   [...map]
@@ -220,6 +223,13 @@ export function toSample(raw: PageCapture, pageErrors: PageErrorCapture | undefi
       asset: assetRef('image', i.url, page),
       state: !i.complete ? 'loading' : i.width > 0 ? 'shown' : 'broken',
     })),
+    pictures: raw.images.flatMap((i): RuntimeSample['pictures'] => {
+      const asset = assetRef('image', i.url, page);
+      if (i.waitedMs !== undefined) return [{ asset, ms: ms(i.waitedMs), waiting: true }];
+      const file = resources.find((r) => r.url === i.url);
+      // Broken ones have a check of their own. One of a pixel or two is there to count visits.
+      return file && i.complete && i.width > MAX_COUNTER_PX ? [{ asset, ms: ms(file.duration), ...(file.cached ? { stored: true as const } : {}) }] : [];
+    }),
     videos: raw.videos.map(({ url, ...v }) => ({ ...v, stalledMs: ms(v.stalledMs), asset: assetRef('video', url, page) })),
     contextEvents: raw.contextEvents.map((e) => ({ ...e, at: ms(e.at) })),
     fonts: raw.fonts.map((f) => ({ family: redactText(f.family.replace(/^["']|["']$/g, ''), 60), status: f.status })),

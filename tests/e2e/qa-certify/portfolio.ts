@@ -20,6 +20,9 @@ export const ENVIRONMENT = 'staging';
 export const JOURNEYS = JSON.parse(readFileSync(join(import.meta.dirname, 'journeys.json'), 'utf8')) as JourneyDefinition[];
 export const journeysOf = (site: string) => JOURNEYS.filter((j) => j.id.startsWith(`${site}-`));
 
+/** The settings of the audit on each site, chosen by somebody in the same position, before the run. */
+export const AUDIT_SETTINGS = JSON.parse(readFileSync(join(import.meta.dirname, 'audit-settings.json'), 'utf8')) as Record<string, unknown>;
+
 export async function must<T>(send: Send, msg: Record<string, unknown>): Promise<T> {
   const r = await send<T>(msg);
   if (!r.ok) throw new Error(`${String(msg['type'])}: ${r.error.message}`);
