@@ -81,6 +81,8 @@ export const PRIVATE_FIELD_INVENTORY: readonly PrivateFieldEntry[] = [
   { path: 'qa.projectRepositories', store: 'chrome.storage.local', what: 'GitHub repository and labels per QA project (#356)' },
   { path: 'QA issue links and open posts (repository, issue number, account, digests)', store: 'IndexedDB browser-intelligence-agent-qa-issues', what: 'Which finding went to which GitHub issue (#356)' },
   { path: 'QA retest setup, run conditions and results (site address, environment, audience, builds)', store: 'IndexedDB browser-intelligence-agent-qa-retests', what: 'Which build of the owner\'s sites was retested, and how it ended (#357)' },
+  { path: 'jobApplications (employer, role, status, dates, evidence, file names)', store: 'chrome.storage.local', what: 'Applications the owner sent or prepared (#364); never the answers' },
+  { path: 'jobApplicationSheet (spreadsheet ID and title, account ID, exported cells)', store: 'chrome.storage.local', what: 'The Google Sheet the owner chose for application statuses (#364)' },
   { path: 'Candidate profiles (facts, file references, drafts)', store: 'IndexedDB browser-intelligence-agent-candidate', what: 'CV facts and application drafts (#342); file content is not stored' },
   { path: 'Local tables (rows)', store: 'IndexedDB tables', what: 'Imported CSV data' },
   { path: 'Workflow runs and checkpoints (inputs, step results)', store: 'IndexedDB checkpoints', what: 'Workflow run history' },
