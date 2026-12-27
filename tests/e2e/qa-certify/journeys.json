@@ -3,7 +3,7 @@
     "schemaVersion": 1,
     "id": "kiln-main-en",
     "name": "Add a cube and export the model",
-    "version": 1,
+    "version": 2,
     "start": "{{baseUrl}}/app/en/",
     "preconditions": [
       {
@@ -26,6 +26,11 @@
           {
             "kind": "text",
             "contains": "Objects in scene: 1"
+          },
+          {
+            "kind": "canvas",
+            "context": "2d",
+            "name": "3D scene preview"
           }
         ],
         "budgetMs": 5000
@@ -71,7 +76,7 @@
     "schemaVersion": 1,
     "id": "kiln-main-fr",
     "name": "Add a cube and export the model (French)",
-    "version": 1,
+    "version": 2,
     "start": "{{baseUrl}}/app/fr/",
     "preconditions": [
       {
@@ -94,6 +99,11 @@
           {
             "kind": "text",
             "contains": "Objets dans la scène : 1"
+          },
+          {
+            "kind": "canvas",
+            "context": "2d",
+            "name": "Aperçu de la scène 3D"
           }
         ],
         "budgetMs": 5000
@@ -139,7 +149,7 @@
     "schemaVersion": 1,
     "id": "kiln-empty-export-en",
     "name": "Exporting an empty scene explains what to do, and then works",
-    "version": 1,
+    "version": 2,
     "start": "{{baseUrl}}/app/en/",
     "preconditions": [
       {
@@ -194,6 +204,11 @@
             "kind": "text",
             "contains": "Add a cube before exporting",
             "absent": true
+          },
+          {
+            "kind": "canvas",
+            "context": "2d",
+            "name": "3D scene preview"
           }
         ],
         "budgetMs": 5000
@@ -238,7 +253,7 @@
     "schemaVersion": 1,
     "id": "kiln-build-clear-en",
     "name": "Build a scene, turn it, clear it and start again",
-    "version": 1,
+    "version": 2,
     "start": "{{baseUrl}}/app/en/",
     "preconditions": [
       {
@@ -261,6 +276,11 @@
           {
             "kind": "text",
             "contains": "Objects in scene: 1"
+          },
+          {
+            "kind": "canvas",
+            "context": "2d",
+            "name": "3D scene preview"
           }
         ],
         "budgetMs": 5000
@@ -279,6 +299,11 @@
           {
             "kind": "text",
             "contains": "Objects in scene: 2"
+          },
+          {
+            "kind": "canvas",
+            "context": "2d",
+            "name": "3D scene preview"
           }
         ],
         "budgetMs": 5000
@@ -297,6 +322,11 @@
           {
             "kind": "text",
             "contains": "Objects in scene: 2"
+          },
+          {
+            "kind": "canvas",
+            "context": "2d",
+            "name": "3D scene preview"
           }
         ],
         "budgetMs": 5000
@@ -315,6 +345,12 @@
           {
             "kind": "text",
             "contains": "Objects in scene: 0"
+          },
+          {
+            "kind": "canvas",
+            "context": "2d",
+            "name": "3D scene preview",
+            "blank": true
           }
         ],
         "budgetMs": 5000,
@@ -336,6 +372,11 @@
           {
             "kind": "text",
             "contains": "Objects in scene: 1"
+          },
+          {
+            "kind": "canvas",
+            "context": "2d",
+            "name": "3D scene preview"
           }
         ],
         "budgetMs": 5000
@@ -347,6 +388,11 @@
         {
           "kind": "text",
           "contains": "Objects in scene: 1"
+        },
+        {
+          "kind": "canvas",
+          "context": "2d",
+          "name": "3D scene preview"
         }
       ],
       "budgetMs": 5000
