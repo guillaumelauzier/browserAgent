@@ -12,8 +12,17 @@ export interface TextCheck {
   absent?: boolean;
   count?: number;
 }
-/** A workflow step check (role and name, url, title), or a check of the visible text. */
-export type JourneyCheck = StepCheck | TextCheck;
+/** A drawing area must show a drawing, or with `blank` only one colour. */
+export interface CanvasCheck {
+  kind: 'canvas';
+  /** How the site draws on it. A WebGL canvas often reads as blank although it shows something, so there blank proves nothing. */
+  context: '2d' | 'webgl';
+  /** Its accessible name. Needed when the page shows more than one. */
+  name?: string;
+  blank?: boolean;
+}
+/** A workflow step check (role and name, url, title), or a check of the visible text or of a drawing area. */
+export type JourneyCheck = StepCheck | TextCheck | CanvasCheck;
 /** Something that must not be seen at any reading of the journey. */
 export type NeverCheck = { kind: 'text'; contains: string } | { kind: 'element'; target: ElementTarget };
 

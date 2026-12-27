@@ -70,7 +70,23 @@ Code: [src/qa/journeys](../src/qa/journeys/JourneyService.ts). Examples for five
 | `never` | Must not show at any reading, from the start page on. |
 | `teardown` | Steps that clean up. Starts with a navigation. |
 
-Checks are the [workflow step checks](WORKFLOWS.md) (`url`, `title`, `element` by role and name) plus `text` with `contains`, and optionally `absent` or `count`. Say what must *not* show with `absent: true`. To prove that something was submitted once, count it: `count: 1` on a name only this journey uses.
+Checks are the [workflow step checks](WORKFLOWS.md) (`url`, `title`, `element` by role and name) plus `text` with `contains`, and optionally `absent` or `count`. A drawing area is checked with [`canvas`](#drawing-areas). Say what must *not* show with `absent: true`. To prove that something was submitted once, count it: `count: 1` on a name only this journey uses.
+
+### Drawing areas
+
+Text says what a page claims, not what it draws. When the user is meant to see a drawing, for example a chart, a map or a signature, check the canvas too:
+
+```json
+{ "kind": "canvas", "context": "2d", "name": "Revenue chart" }
+```
+
+| Field | Meaning |
+|---|---|
+| `context` | How the site draws: `2d` or `webgl`. Required. In the developer tools, `document.querySelector("canvas").getContext("2d")` gives an object after the site has drawn in 2D, and `null` for WebGL. |
+| `name` | The accessible name of the canvas: `aria-labelledby`, `aria-label` or `title`. Needed when more than one is visible. |
+| `blank` | `true`: the canvas must show nothing, for example after "Clear". |
+
+It passes when the canvas has more than one colour, and waits for that as long as the step may take. A canvas in one colour fails, whatever the colour. **A WebGL canvas that reads as one colour is uncertain, not failed**, because browsers often give a blank reading of one that shows something. So is one that holds pictures of another site, is in a frame, or is larger than 16 million pixels. The check does not know what is drawn: a grid that is always there counts as a drawing. No picture is kept or sent.
 
 ## Results
 
@@ -99,7 +115,7 @@ Each step also says what a run record (#337) needs: its effect (`read`, `local` 
 ## Limits
 
 - Clicks and keys are page events, not real input. The extension has no debugger permission. A browser "Leave site?" prompt needs real input, so it is not tested. Unsaved-work messages drawn by the page are.
-- Only buttons, links, fields and similar controls can be found as elements. Everything else is checked as text of the top page. Text inside embedded frames, images, canvas and video is not read, so "playing" means that the page says so.
+- Only buttons, links, fields and similar controls can be found as elements. Everything else is checked as text of the top page. Text inside embedded frames, images, canvas and video is not read, and of a canvas only [whether it shows anything](#drawing-areas), so "playing" means that the page says so.
 - Element and text checks see the moments when the page is read, not the time between.
 - An address check ignores the query, the fragment and the port, and accepts longer paths.
 - A reload shows what the site loads again, which can include a copy kept in the browser. A second page, or another place that lists the data, is stronger evidence.
@@ -120,4 +136,5 @@ await journeys.cleanUp(report.runId);                                 // only wh
 ## Tests
 
 - [tests/unit/qa-journeys.test.ts](../tests/unit/qa-journeys.test.ts): the rules, on a fake application with a fake clock.
+- [tests/unit/qa-journey-canvas.test.ts](../tests/unit/qa-journey-canvas.test.ts) and [tests/e2e/qa-journey-canvas.spec.ts](../tests/e2e/qa-journey-canvas.spec.ts): drawing areas.
 - [tests/e2e/qa-journeys.spec.ts](../tests/e2e/qa-journeys.spec.ts): the real extension on [synthetic pages](../tests/e2e/fixtures/qa-journeys/pages.js): editor, gallery, player, dashboard and community. Each seeded defect (false success, stale state, duplicate submit and others) has a clean twin that passes with the same definition. The runner itself runs in an extension page there, because no background route exists yet.

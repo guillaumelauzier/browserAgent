@@ -19,7 +19,7 @@ import { LOCALE_RE, redactObservation, type RedactedObservation } from '../findi
 import type { RawRunFacts } from '../report/contract';
 import { isKnownBuild, sameBuild } from '../retest/pins';
 import type { QaOutcome, QaScope } from '../types';
-import { checkBaseUrl, JourneyRunner, type ExecuteExtras } from './JourneyRunner';
+import { checkBaseUrl, JourneyRunner, type ExecuteExtras, type JourneyPorts } from './JourneyRunner';
 import { journeyCoverage, journeyObservations } from './observations';
 import { mutates, scopeActions, validateJourney, type JourneyProblem } from './schema';
 import type { JourneyLibrary, JourneyStore, StoredJourney } from './store';
@@ -49,6 +49,7 @@ export interface JourneyServiceDeps {
   /** The browser controller with initiator `workflow`: policy, approvals and audit apply. */
   execute(action: BrowserAction, options?: ExecuteExtras): Promise<ActionResult>;
   getTab(tabId: number): Promise<TabInfo | undefined>;
+  readCanvases?: JourneyPorts['readCanvases'];
   /** An empty tab in front. No site is contacted. */
   openTab(): Promise<number>;
   closeTab(tabId: number): Promise<void>;
@@ -191,6 +192,7 @@ export class JourneyService {
         return r;
       },
       getTab: d.getTab,
+      ...(d.readCanvases && { readCanvases: d.readCanvases }),
       store: d.store,
       cancelApprovals: d.cancelApprovals,
       ...(d.now && { now: d.now }),
