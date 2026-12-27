@@ -1243,6 +1243,418 @@
   },
   {
     "schemaVersion": 1,
+    "id": "harbour-change-mind-en",
+    "name": "Choose a section and at once another",
+    "version": 1,
+    "start": "{{baseUrl}}/app/en/",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Not signed in"
+      }
+    ],
+    "steps": [
+      {
+        "id": "science-then-culture",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Culture"
+          }
+        },
+        "quickAfter": [
+          {
+            "role": "button",
+            "name": "Science"
+          }
+        ],
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Harbour choir announces its season"
+            },
+            "count": 1
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Night market returns"
+            },
+            "count": 1
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Bridge reopens after repairs"
+            },
+            "absent": true
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Library extends opening hours"
+            },
+            "absent": true
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Tide sensors installed in the bay"
+            },
+            "absent": true
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Volunteers count seabirds"
+            },
+            "absent": true
+          }
+        ],
+        "budgetMs": 5000
+      },
+      {
+        "id": "science-then-news",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "News"
+          }
+        },
+        "quickAfter": [
+          {
+            "role": "button",
+            "name": "Science"
+          }
+        ],
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Bridge reopens after repairs"
+            },
+            "count": 1
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Library extends opening hours"
+            },
+            "count": 1
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Tide sensors installed in the bay"
+            },
+            "absent": true
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Volunteers count seabirds"
+            },
+            "absent": true
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Harbour choir announces its season"
+            },
+            "absent": true
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Night market returns"
+            },
+            "absent": true
+          }
+        ],
+        "budgetMs": 5000
+      }
+    ],
+    "goal": {
+      "description": "A reader who changes their mind sees the stories of the section chosen last, and no others.",
+      "checks": [
+        {
+          "kind": "element",
+          "target": {
+            "role": "link",
+            "name": "Bridge reopens after repairs"
+          },
+          "count": 1
+        },
+        {
+          "kind": "element",
+          "target": {
+            "role": "link",
+            "name": "Library extends opening hours"
+          },
+          "count": 1
+        },
+        {
+          "kind": "element",
+          "target": {
+            "role": "link",
+            "name": "Tide sensors installed in the bay"
+          },
+          "absent": true
+        },
+        {
+          "kind": "element",
+          "target": {
+            "role": "link",
+            "name": "Volunteers count seabirds"
+          },
+          "absent": true
+        },
+        {
+          "kind": "element",
+          "target": {
+            "role": "link",
+            "name": "Harbour choir announces its season"
+          },
+          "absent": true
+        },
+        {
+          "kind": "element",
+          "target": {
+            "role": "link",
+            "name": "Night market returns"
+          },
+          "absent": true
+        }
+      ],
+      "budgetMs": 5000
+    },
+    "budgetMs": 60000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "harbour-change-mind-fr",
+    "name": "Choose a section and at once another (French)",
+    "version": 1,
+    "start": "{{baseUrl}}/app/fr/",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Non connecté"
+      }
+    ],
+    "steps": [
+      {
+        "id": "science-then-culture",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Culture"
+          }
+        },
+        "quickAfter": [
+          {
+            "role": "button",
+            "name": "Science"
+          }
+        ],
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "La chorale du port annonce sa saison"
+            },
+            "count": 1
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Le marché de nuit revient"
+            },
+            "count": 1
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Le pont rouvre après les travaux"
+            },
+            "absent": true
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "La bibliothèque élargit ses horaires"
+            },
+            "absent": true
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Des capteurs de marée dans la baie"
+            },
+            "absent": true
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Des bénévoles comptent les oiseaux marins"
+            },
+            "absent": true
+          }
+        ],
+        "budgetMs": 5000
+      },
+      {
+        "id": "science-then-news",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Actualités"
+          }
+        },
+        "quickAfter": [
+          {
+            "role": "button",
+            "name": "Science"
+          }
+        ],
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Le pont rouvre après les travaux"
+            },
+            "count": 1
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "La bibliothèque élargit ses horaires"
+            },
+            "count": 1
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Des capteurs de marée dans la baie"
+            },
+            "absent": true
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Des bénévoles comptent les oiseaux marins"
+            },
+            "absent": true
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "La chorale du port annonce sa saison"
+            },
+            "absent": true
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "link",
+              "name": "Le marché de nuit revient"
+            },
+            "absent": true
+          }
+        ],
+        "budgetMs": 5000
+      }
+    ],
+    "goal": {
+      "description": "A reader who changes their mind sees the stories of the section chosen last, and no others.",
+      "checks": [
+        {
+          "kind": "element",
+          "target": {
+            "role": "link",
+            "name": "Le pont rouvre après les travaux"
+          },
+          "count": 1
+        },
+        {
+          "kind": "element",
+          "target": {
+            "role": "link",
+            "name": "La bibliothèque élargit ses horaires"
+          },
+          "count": 1
+        },
+        {
+          "kind": "element",
+          "target": {
+            "role": "link",
+            "name": "Des capteurs de marée dans la baie"
+          },
+          "absent": true
+        },
+        {
+          "kind": "element",
+          "target": {
+            "role": "link",
+            "name": "Des bénévoles comptent les oiseaux marins"
+          },
+          "absent": true
+        },
+        {
+          "kind": "element",
+          "target": {
+            "role": "link",
+            "name": "La chorale du port annonce sa saison"
+          },
+          "absent": true
+        },
+        {
+          "kind": "element",
+          "target": {
+            "role": "link",
+            "name": "Le marché de nuit revient"
+          },
+          "absent": true
+        }
+      ],
+      "budgetMs": 5000
+    },
+    "budgetMs": 60000
+  },
+  {
+    "schemaVersion": 1,
     "id": "ledger-main-en",
     "name": "Change the budget alert and find it after a reload",
     "version": 1,

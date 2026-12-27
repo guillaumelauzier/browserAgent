@@ -9,7 +9,8 @@ export const MATCHES = {
   // 'image-in-time' was added with the check itself, before the first run with it.
   'QAT-340-03': [{ rules: ['image-in-time', 'image-loads', 'budget-lcp-cold', 'budget-lcp-warm'] }],
   'QAT-340-04': [{ rules: ['page-reachable', 'page-opens'], page: 'artists/:id' }, { journey: 'lumen-main', rules: ['step-open-artist'] }, { journey: 'lumen-back', rules: ['step-open-artist'] }],
-  'QAT-340-05': [{ journey: 'harbour-main', rules: ['step-culture'] }, { journey: 'harbour-return', rules: ['step-news-again'] }],
+  // 'harbour-change-mind' was added when the format learned quick clicks, before the first run with it.
+  'QAT-340-05': [{ journey: 'harbour-main', rules: ['step-culture'] }, { journey: 'harbour-return', rules: ['step-news-again'] }, { journey: 'harbour-change-mind', rules: ['step-science-then-culture', 'step-science-then-news'] }],
   // A judgement: neither a hit nor a false alarm.
   'QAT-340-06': [{ journey: 'harbour-plans', rules: ['step-open-plans'] }],
   'QAT-340-07': [{ rules: ['a11y-error-text', 'a11y-keyboard-error-focus'] }, { journey: 'ledger-period', rules: ['step-save-wrong'] }],
