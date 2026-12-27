@@ -542,15 +542,21 @@ function mockGoogle(req, res, url, body) {
     const fbook = spreadsheets[decodeURIComponent(fm[1])];
     if (!fbook) return send(404, { error: { message: 'Requested entity was not found.' } });
     for (const rq of body.requests ?? []) {
+      if (rq.addSheet) {
+        const { sheetId, title } = rq.addSheet.properties;
+        if (fbook.sheets.some((s) => s.sheetId === sheetId || s.title.toLowerCase() === title.toLowerCase())) return send(400, { error: { message: 'A sheet with that name or ID already exists.' } });
+        fbook.sheets.push({ sheetId, title, values: [] });
+        continue;
+      }
       if (rq.updateCells) {
         const { start, rows, fields } = rq.updateCells;
         const sheet = fbook.sheets.find(s => s.sheetId === start.sheetId);
-        const value = rows?.[0]?.values?.[0]?.userEnteredValue?.stringValue;
-        if (!sheet || typeof value !== 'string' || fields !== 'userEnteredValue' || rows.length !== 1 || rows[0].values.length !== 1)
+        const texts = rows?.[0]?.values?.map((v) => v.userEnteredValue?.stringValue);
+        if (!sheet || !texts?.length || texts.some((v) => typeof v !== 'string') || fields !== 'userEnteredValue' || rows.length !== 1)
           return send(400, { error: { message: 'unsupported project cell' } });
         const row = sheet.values[start.rowIndex] ??= [];
         while (row.length < start.columnIndex) row.push('');
-        row[start.columnIndex] = value;
+        texts.forEach((v, i) => { row[start.columnIndex + i] = v; });
         continue;
       }
       const rc = rq.repeatCell;
