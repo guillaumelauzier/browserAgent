@@ -6,7 +6,8 @@ export const MATCHES = {
   'QAT-340-01': [{ rules: ['visual-clipped', 'visual-hit-target'] }],
   // The journeys were added when the format learned to check a canvas, before the first run with it: the step that adds the first cube.
   'QAT-340-02': [{ rules: ['canvas-draws'] }, ...['kiln-main', 'kiln-empty-export'].map((journey) => ({ journey, rules: ['step-add-cube'] })), { journey: 'kiln-build-clear', rules: ['step-add-first'] }],
-  'QAT-340-03': [{ rules: ['image-loads', 'budget-lcp-cold', 'budget-lcp-warm'] }],
+  // 'image-in-time' was added with the check itself, before the first run with it.
+  'QAT-340-03': [{ rules: ['image-in-time', 'image-loads', 'budget-lcp-cold', 'budget-lcp-warm'] }],
   'QAT-340-04': [{ rules: ['page-reachable', 'page-opens'], page: 'artists/:id' }, { journey: 'lumen-main', rules: ['step-open-artist'] }, { journey: 'lumen-back', rules: ['step-open-artist'] }],
   'QAT-340-05': [{ journey: 'harbour-main', rules: ['step-culture'] }, { journey: 'harbour-return', rules: ['step-news-again'] }],
   // A judgement: neither a hit nor a false alarm.
