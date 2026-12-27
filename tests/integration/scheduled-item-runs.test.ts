@@ -79,13 +79,23 @@ describe('item runs through the read scheduler', () => {
     const s = setup();
     const scheduler = new ReadScheduler({ authorize: s.grants.authorize });
     let reads = 0;
+    // Hold the read until the second run has joined it: on a busy runner that
+    // run can start later than any fixed response time.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
     const p = scheduledPorts<Payload>({ ...ports(s.h.world), read: async () => {
       reads++;
-      await wait(5);
+      await gate;
       return 'page';
     } }, scheduler, access);
     const [a, b] = [await s.h.open(plan([page(1)], { runId: 'a' }), { ports: p }), await s.h.open(plan([page(1)], { runId: 'b' }), { ports: p })];
-    await Promise.all([driveRun(a, scheduler, access), driveRun(b, scheduler, { ...access, grant: 'run-2' })]);
+    const running = Promise.all([driveRun(a, scheduler, access), driveRun(b, scheduler, { ...access, grant: 'run-2' })]);
+    try {
+      await vi.waitFor(() => expect(scheduler.stats().joined).toBe(1), { timeout: 2000, interval: 10 });
+    } finally {
+      release();
+    }
+    await running;
     expect([a.item('page-1')!.result, b.item('page-1')!.result]).toEqual(['page', 'page']);
     expect(reads).toBe(1);
   });
