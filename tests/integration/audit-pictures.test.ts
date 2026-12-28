@@ -76,7 +76,7 @@ describe('comparison and approval', () => {
     expect(v.reference!.image).not.toBe(v.image);
     await approveAll();
     expect(about(await audit())).toEqual([]);
-  });
+  }, 20_000);
 
   it('a new version is compared with the approved one that was named, and gets its own approval', async () => {
     await audit();

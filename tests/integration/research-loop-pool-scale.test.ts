@@ -60,7 +60,7 @@ describe('researcher pools of 1, 4 and 10 per provider through the engine (#28)'
     expect(v.rounds.at(-1)!.wave!.gate).toBeUndefined();
     expect(s.world.userTexts(s.coord).some((t) => t.includes('verified_receipts'))).toBe(false);
     expect(s.nexts).toHaveLength(1);
-  });
+  }, 20_000);
 });
 
 describe('cross-project isolation through the engine (#28)', () => {

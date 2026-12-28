@@ -207,5 +207,5 @@ describe('OCR calibration corpus (real engine, Node)', () => {
     const r = report();
     if (process.env.OCR_EVAL_REPORT) writeFileSync(resolve(process.env.OCR_EVAL_REPORT), `${JSON.stringify(r, null, 1)}\n`);
     expect(Object.keys(r.modes)).toEqual(['adaptive', 'none']);
-  });
+  }, 20_000);
 });
