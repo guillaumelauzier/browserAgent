@@ -10,6 +10,20 @@ Point-in-time evidence record for the gates defined in [RELEASE-CERTIFICATION.md
 - **Environment:** Linux x64, Node 22.23.5, npm 10.9.9, Playwright 1.66.0 with the preinstalled Chromium build, `xvfb-run`.
 - **Scope:** mission tasks 18–20 (release gates, dependency and package validation, Chromium E2E, reproducible package, this report); the round 2 re-run also covers the status of mission items 1–20. Part of #46.
 
+## Repeatable synthetic certificate
+
+From a separate clean test checkout with the pinned Node version (do not replace the installed extension's build or browser profile), install the locked dependencies and browser, then execute the complete synthetic suite:
+
+```bash
+npm ci
+npx playwright install chromium
+npm run certify:all
+```
+
+On Linux the installed-extension tests require an available display (for example `xvfb-run -a npm run certify:all` after installing Chromium system dependencies). Use `npm run certify:all -- --list` for the fixed command list. The default local report is `qa-certification/full-report.json` (ignored by Git). It contains a candidate commit, dirty flag, stage durations and exit codes, and failed or blocked prerequisites; it deliberately contains no child output, account details, live task evidence or credentials. Independent stages continue after a failure. The command exits unsuccessfully if any stage failed or was blocked.
+
+The suite covers unit/integration behavior, the private synthetic connector, privacy and dependency scans, the complete Node benchmark suite, installed-extension E2E, cold and warm synthetic browser workloads, QA runtime and tab timing, five-site QA scoring, and production build/integrity checks. Ordinary E2E omits opt-in benchmarks; separate stages execute those against mock providers. No live model or external account switch is inherited. A passing run means the synthetic commands succeeded and does not assert live provider behavior or authorize release. For the live stage, follow [real service certification](REAL-SERVICE-CERTIFICATION.md), including the eight-researcher wave, independent Drive readback, register, restart and multi-project checks.
+
 ## Gate register on main `84cb433` (2026-12-20)
 
 A status register, not a re-run of the gate table below: it records where each production gate stands on `main` @ `84cb433b2013c6f4b23554d8301bcdd50b15e7d6` (merge of #276). Each gate is marked **fixture/mock-tested in CI**, **owner live step pending** or **owner approval required**; most are more than one. **No gate is live-certified**: no owner-executed run is documented for any of them. Synthetic benchmarks are never presented as live Apple Silicon certification.
