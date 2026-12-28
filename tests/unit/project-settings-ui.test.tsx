@@ -91,7 +91,12 @@ describe('ProjectSettings', () => {
       select.dispatchEvent(new Event('change', { bubbles: true }));
     });
     await press('Preview run');
-    expect(host.querySelector('[data-testid=run-preview]')!.textContent).toContain('another one stops the run');
+    // The preview involves asynchronous digest/storage work: wait for the real
+    // result rather than relying on the fixed 10 ms after the click.
+    await vi.waitFor(async () => {
+      await settle();
+      expect(host.querySelector('[data-testid=run-preview]')?.textContent).toContain('another one stops the run');
+    }, { timeout: 2_000, interval: 20 });
   });
 
   it('the text form keeps every field', () => {

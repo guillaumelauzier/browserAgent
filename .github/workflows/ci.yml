@@ -12,7 +12,7 @@ concurrency:
 jobs:
   checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       # Actions are pinned to full commit SHAs (tag in the trailing comment).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -38,8 +38,10 @@ jobs:
         run: npm run typecheck
         timeout-minutes: 5
       - name: Unit and integration tests
+        # Over 490 test files; runner contention reached the old 10-minute deadline.
+        # Functional tests remain mandatory; performance budget steps below are unchanged.
         run: npm test
-        timeout-minutes: 10
+        timeout-minutes: 15
       - name: Private synthetic QA connector regression and reporter contract
         run: node --test qa-mcp.test.mjs
         timeout-minutes: 2

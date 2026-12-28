@@ -203,7 +203,7 @@ describe('D3: scheduler compare-and-set under concurrent projects (synthetic)', 
     const st = (await all[0]!.schedulerStore.load())!;
     expect(st.queue).toEqual([]);
     expect(st.running).toEqual([]);
-  });
+  }, 20_000);
 
   it('16 concurrent projects, two engines racing on the shared scheduler state: 0 owner blocks, 0 duplicate sends', async () => {
     const all = await projects(16, 'cas2');
@@ -218,7 +218,7 @@ describe('D3: scheduler compare-and-set under concurrent projects (synthetic)', 
     expect(A.durability.schedulerCasRetries + B.durability.schedulerCasRetries).toBeGreaterThan(0);
     expect(await all[0]!.leases.live(all[0]!.clock.t)).toEqual([]);
     console.log('[d3] two engines', JSON.stringify({ ticks: r.ticks, a: A.durability, b: B.durability }));
-  });
+  }, 20_000);
 
   it('retries with jittered backoff; on exhaustion the step is deferred, not blocked', async () => {
     const store = new MemorySchedulerStateStore();
