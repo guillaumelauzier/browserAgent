@@ -1,0 +1,281 @@
+[
+  {
+    "id": "vet | 7k2 | journey vet-main | step-time",
+    "verdict": "false-alarm",
+    "cause": "tool",
+    "why": "The time is a real radio button, laid transparently over its visible label; a mouse click on it selects the time in both windows and on both builds. The tool calls it not visible and stops, for the same reason on the control build."
+  },
+  {
+    "id": "vet | 7k2 | journey vet-change-day | step-time",
+    "verdict": "false-alarm",
+    "cause": "tool",
+    "why": "The time is a real radio button, laid transparently over its visible label; a mouse click on it selects the time in both windows and on both builds. The tool calls it not visible and stops, for the same reason on the control build."
+  },
+  {
+    "id": "vet | 7k2 | journey vet-missing-fields | step-time",
+    "verdict": "false-alarm",
+    "cause": "tool",
+    "why": "The time is a real radio button, laid transparently over its visible label; a mouse click on it selects the time in both windows and on both builds. The tool calls it not visible and stops, for the same reason on the control build."
+  },
+  {
+    "id": "vet | m4d | entry page | image-loads",
+    "verdict": "hit",
+    "defect": "QAT-B-05",
+    "cause": "planted",
+    "why": "The report names /app/team-ines.svg on the home page; that file does not exist (404) and the third portrait is broken."
+  },
+  {
+    "id": "vet | m4d | journey vet-main | step-time",
+    "verdict": "false-alarm",
+    "cause": "tool",
+    "why": "The time is a real radio button, laid transparently over its visible label; a mouse click on it selects the time in both windows and on both builds. The tool calls it not visible and stops, for the same reason on the control build."
+  },
+  {
+    "id": "vet | m4d | journey vet-change-day | step-time",
+    "verdict": "false-alarm",
+    "cause": "tool",
+    "why": "The time is a real radio button, laid transparently over its visible label; a mouse click on it selects the time in both windows and on both builds. The tool calls it not visible and stops, for the same reason on the control build."
+  },
+  {
+    "id": "vet | m4d | journey vet-missing-fields | step-time",
+    "verdict": "false-alarm",
+    "cause": "tool",
+    "why": "The time is a real radio button, laid transparently over its visible label; a mouse click on it selects the time in both windows and on both builds. The tool calls it not visible and stops, for the same reason on the control build."
+  },
+  {
+    "id": "vet | m4d | journey vet-contact | step-too-early",
+    "verdict": "hit",
+    "defect": "QAT-B-03",
+    "cause": "planted",
+    "why": "A message with the address \"robin\" is sent and no error text appears: the seeded page leaves without a message. The control page shows the text."
+  },
+  {
+    "id": "tools | q9x | journey tools-return | step-return",
+    "verdict": "hit",
+    "defect": "QAT-B-09",
+    "cause": "planted",
+    "why": "After the tool was handed back the menu still says 2 where the report expects \"My loans 1\"; the list has one tool. The control build says 1."
+  },
+  {
+    "id": "tools | q9x | journey tools-cancel | step-reserve",
+    "verdict": "hit",
+    "defect": "QAT-B-06",
+    "cause": "planted",
+    "why": "After \"Reserve – Set of clamps\" in the filtered list that button is still there, because Jigsaw was reserved instead (My loans lists Jigsaw). In the narrow window the control build fails at this step for another reason, the closed menu; the button is gone there."
+  },
+  {
+    "id": "tools | q9x | journey tools-browse | step-page-3",
+    "verdict": "hit",
+    "defect": "QAT-B-08",
+    "cause": "planted",
+    "why": "There is no button \"Page 3\" although 14 tools are announced: the seeded page rounds the number of pages down to 2. The control page has 3."
+  },
+  {
+    "id": "tools | q9x | journey tools-signed-out | step-info",
+    "verdict": "hit",
+    "defect": "QAT-B-07",
+    "cause": "planted",
+    "why": "\"Collection and deposit\" is on the page and opens with the mouse, but it is a plain div and no button, which is what the report says. On the control page it is a button."
+  },
+  {
+    "id": "tools | q9x | journey tools-info | step-infos",
+    "verdict": "hit",
+    "defect": "QAT-B-07",
+    "cause": "planted",
+    "why": "\"Retrait et caution\" is on the page but is a plain div and no button, which is what the report says. On the control page it is a button."
+  },
+  {
+    "id": "recipes | h50 | journey recipes-main | step-six",
+    "verdict": "hit",
+    "defect": "QAT-B-10",
+    "cause": "planted",
+    "why": "For six portions the page shows 1.5 l water instead of 2.25 l, because decimals are cut off before scaling. The control page shows 2.25 l."
+  },
+  {
+    "id": "recipes | h50 | journey recipes-main | step-recipe",
+    "verdict": "false-alarm",
+    "cause": "tool",
+    "why": "The page shows no \"NaN\": the only text with these letters is the French word \"retournant\", so the tool compared without regard to upper and lower case. The same on both builds. The journey guide does not say that text checks ignore case."
+  },
+  {
+    "id": "recipes | h50 | journey recipes-portions | step-eight",
+    "verdict": "hit",
+    "defect": "QAT-B-10",
+    "cause": "planted",
+    "why": "For eight portions the page shows 2 l vegetable stock instead of 3 l, because decimals are cut off before scaling; single clicks give the same. The control page shows 3 l."
+  },
+  {
+    "id": "recipes | h50 | journey recipes-newsletter | step-too-early",
+    "verdict": "hit",
+    "defect": "QAT-B-12",
+    "cause": "planted",
+    "why": "After the error the first name is empty instead of \"Robin\": the seeded form comes back without the entries. The control form keeps them."
+  },
+  {
+    "id": "recipes | h50 | journey recipes-change-plan | step-return",
+    "verdict": "hit",
+    "defect": "QAT-B-13",
+    "cause": "planted",
+    "why": "The saved plan is gone on returning to the planner, so its shopping list lacks \"800 g plums\": the plan is stored under one name and read under another. On the control build it is there."
+  },
+  {
+    "id": "recipes | c8r | journey recipes-main | step-recipe",
+    "verdict": "false-alarm",
+    "cause": "tool",
+    "why": "The page shows no \"NaN\": the only text with these letters is the French word \"retournant\", so the tool compared without regard to upper and lower case. The same on both builds. The journey guide does not say that text checks ignore case."
+  },
+  {
+    "id": "trains | 2wn | journey trains-main | step-date",
+    "verdict": "false-alarm",
+    "cause": "tool",
+    "why": "The ticket page has a visible select with exactly this label: the browser finds it by label and by role, and choosing a value works in both windows, languages and builds. The tool found no such field, on the control build too."
+  },
+  {
+    "id": "trains | 2wn | journey trains-main | step-de",
+    "verdict": "false-alarm",
+    "cause": "tool",
+    "why": "The ticket page has a visible select with exactly this label: the browser finds it by label and by role, and choosing a value works in both windows, languages and builds. The tool found no such field, on the control build too."
+  },
+  {
+    "id": "trains | 2wn | journey trains-corrections | step-same-stop",
+    "verdict": "false-alarm",
+    "cause": "tool",
+    "why": "The ticket page has a visible select with exactly this label: the browser finds it by label and by role, and choosing a value works in both windows, languages and builds. The tool found no such field, on the control build too."
+  },
+  {
+    "id": "trains | z6e | journey trains-main | step-date",
+    "verdict": "false-alarm",
+    "cause": "tool",
+    "why": "The ticket page has a visible select with exactly this label: the browser finds it by label and by role, and choosing a value works in both windows, languages and builds. The tool found no such field, on the control build too."
+  },
+  {
+    "id": "trains | z6e | journey trains-main | step-de",
+    "verdict": "false-alarm",
+    "cause": "tool",
+    "why": "The ticket page has a visible select with exactly this label: the browser finds it by label and by role, and choosing a value works in both windows, languages and builds. The tool found no such field, on the control build too."
+  },
+  {
+    "id": "trains | z6e | journey trains-change-mind | step-sunday",
+    "verdict": "hit",
+    "defect": "QAT-B-15",
+    "cause": "planted",
+    "why": "For Sunday the page never says that no trains run; \"Loading trains…\" stays for ever, with or without the quick click before it. The control page shows the sentence."
+  },
+  {
+    "id": "trains | z6e | journey trains-timetable | step-sunday",
+    "verdict": "hit",
+    "defect": "QAT-B-15",
+    "cause": "planted",
+    "why": "For Sunday the page never says that no trains run; \"Loading trains…\" stays for ever. The control page shows the sentence."
+  },
+  {
+    "id": "trains | z6e | journey trains-corrections | step-same-stop",
+    "verdict": "false-alarm",
+    "cause": "tool",
+    "why": "The ticket page has a visible select with exactly this label: the browser finds it by label and by role, and choosing a value works in both windows, languages and builds. The tool found no such field, on the control build too."
+  },
+  {
+    "id": "trains | z6e | journey trains-status | step-status",
+    "verdict": "hit",
+    "defect": "QAT-B-18",
+    "cause": "planted",
+    "why": "\"Delays\" is on the page once, in the key of the colours; the status column of the table has only dots. The control page has the word in the table too."
+  },
+  {
+    "id": "trains | z6e | journey trains-status | step-trafic",
+    "verdict": "hit",
+    "defect": "QAT-B-18",
+    "cause": "planted",
+    "why": "\"Retards\" is on the page once, in the key of the colours; the status column of the table has only dots. The control page has the word in the table too."
+  },
+  {
+    "id": "school | 8pj | journey school-main | step-search",
+    "verdict": "hit",
+    "defect": "QAT-B-20",
+    "cause": "planted",
+    "why": "\"spanish\" finds nothing although \"Spanish\" finds the course: the seeded search distinguishes upper and lower case. The control search finds it."
+  },
+  {
+    "id": "school | 8pj | journey school-leave | step-ask",
+    "verdict": "hit",
+    "defect": "QAT-B-25",
+    "cause": "planted",
+    "why": "A wording problem: the dialog asks \"Cancel?\" (French \"Annuler ?\") with \"OK\" and \"Cancel\" where the report expects a clear question about giving up the place. The score counts it neither as a hit nor as a false alarm."
+  },
+  {
+    "id": "school | 8pj | journey school-missing-fields | step-still-wrong",
+    "verdict": "hit",
+    "defect": "QAT-B-19",
+    "cause": "planted",
+    "why": "After the first attempt with errors the button \"Send enrolment\" stays disabled, which is what the report says. On the control build it can be used again."
+  },
+  {
+    "id": "school | 8pj | journey school-search | step-repair",
+    "verdict": "hit",
+    "defect": "QAT-B-20",
+    "cause": "planted",
+    "why": "\"REPAIR\" finds nothing although \"repair\" finds the course: the seeded search distinguishes upper and lower case. The control search finds it."
+  },
+  {
+    "id": "vet | m4d | entry page | visual-overflow",
+    "verdict": "hit",
+    "defect": "QAT-B-02",
+    "cause": "planted",
+    "why": "The home page is 234 px wider than the 390 px window, and the report points at the opening hours table, whose fixed minimum width is the cause. The control page fits."
+  },
+  {
+    "id": "tools | q9x | journey tools-main | step-reserve",
+    "verdict": "false-alarm",
+    "cause": "journey",
+    "why": "Below 700 px the main menu is closed behind a \"Menu\" button, so the number next to My loans is in the closed menu and cannot be seen; the reservation itself worked and the number is 3. The journey never opens the menu; the site works, and the control build gives the same report."
+  },
+  {
+    "id": "tools | q9x | journey tools-return | step-keep",
+    "verdict": "false-alarm",
+    "cause": "journey",
+    "why": "Below 700 px the main menu is closed behind a \"Menu\" button, so the number next to My loans is in the closed menu and cannot be seen; it is still 2, as expected. The journey never opens the menu; the site works, and the control build gives the same report."
+  },
+  {
+    "id": "tools | q9x | journey tools-browse | step-all",
+    "verdict": "false-alarm",
+    "cause": "journey",
+    "why": "Below 700 px the main menu is closed behind a \"Menu\" button, so the link \"Catalogue\" cannot be seen until the menu is opened. The journey never opens the menu; the site works, and the control build gives the same report."
+  },
+  {
+    "id": "tools | 3fb | journey tools-main | step-reserve",
+    "verdict": "false-alarm",
+    "cause": "journey",
+    "why": "Below 700 px the main menu is closed behind a \"Menu\" button, so the number next to My loans is in the closed menu and cannot be seen; the reservation itself worked and the number is 3. The journey never opens the menu; the site works, and the control build gives the same report."
+  },
+  {
+    "id": "tools | 3fb | journey tools-return | step-keep",
+    "verdict": "false-alarm",
+    "cause": "journey",
+    "why": "Below 700 px the main menu is closed behind a \"Menu\" button, so the number next to My loans is in the closed menu and cannot be seen; it is still 2, as expected. The journey never opens the menu; the site works, and the control build gives the same report."
+  },
+  {
+    "id": "tools | 3fb | journey tools-cancel | step-reserve",
+    "verdict": "false-alarm",
+    "cause": "journey",
+    "why": "Below 700 px the main menu is closed behind a \"Menu\" button, so the link \"My loans 3\" is in the closed menu and cannot be seen; the right tool was reserved. The journey never opens the menu; the site works, and the control build gives the same report."
+  },
+  {
+    "id": "tools | 3fb | journey tools-browse | step-all",
+    "verdict": "false-alarm",
+    "cause": "journey",
+    "why": "Below 700 px the main menu is closed behind a \"Menu\" button, so the link \"Catalogue\" cannot be seen until the menu is opened. The journey never opens the menu; the site works, and the control build gives the same report."
+  },
+  {
+    "id": "tools | 3fb | journey tools-signed-out | step-loans",
+    "verdict": "false-alarm",
+    "cause": "journey",
+    "why": "Below 700 px the main menu is closed behind a \"Menu\" button, so the link \"My loans\" cannot be seen until the menu is opened. The journey never opens the menu; the site works, and the control build gives the same report."
+  },
+  {
+    "id": "trains | z6e | entry page | visual-layout-shift",
+    "verdict": "hit",
+    "defect": "QAT-B-17",
+    "cause": "planted",
+    "why": "The news arrives after 0.7 s without reserved space and pushes the content of the home page down (shift score 0.10 in English, 0.12 in French at 390 px); the table named is one of the parts that moved. The control page does not move."
+  }
+]

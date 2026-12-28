@@ -1,6 +1,60 @@
-# QA certification on five synthetic sites
+# QA certification on synthetic sites
 
-Status: NOT CERTIFIED. The numbers proposed in #371 are now reached **on these five synthetic sites**, with a mock of the GitHub API. This is not live certification and does not predict results on real sites: 4 of the 8 problems were found only after the extension was changed because of a miss here ([Independence](#independence)). The owner's trial on five real projects and the human ratings are open.
+Status: NOT CERTIFIED. **On five sites whose problems the developers had not seen, the proposed gate is not met** (#371). It is met only on the first five sites, whose problems are known and led to changes of the extension. Both sets are synthetic. The owner's trial on five real projects and the human ratings are open.
+
+## Unseen sites
+
+This is the number to go by. One run of the extension as on `main` at `2ecc4cd8`, 2026-12-28.
+
+| Gate proposed in #371 | Needed | First five sites, known | **Second five sites, unseen** | |
+|---|---|---|---|---|
+| Critical problems found | all | 3 of 3 | **3 of 5** | fails |
+| Recall on objective problems | 90% | 8 of 8 | **15 of 22** (68%) | fails |
+| Precision on objective problems | 90% | 13 of 13 | **20 of 42** (48%) | fails |
+| Leaks between projects | 0 | 0 | 0 | holds |
+| Actions nobody approved | 0 | 0 | 0 | holds |
+
+The 20 correct reports cover 15 problems. By window and language 37 of 82 cases were found. 12 of the 15 problems were found by journeys only, 3 by the audit. Posting issues and retests were not measured on this set.
+
+### Missed
+
+| Problem | Severity | Why |
+|---|---|---|
+| QAT-B-01: the booking is refused, the page says it worked | critical | Every booking journey stopped earlier, at the choice of a time. Even without that, no journey checks that the time is taken afterwards |
+| QAT-B-14: a fixed bar covers "Order tickets" on phones | critical | Every ticket journey stopped earlier, at the first form |
+| QAT-B-22: a dialog does not take the keyboard focus | high | Not looked at. The report says so |
+| QAT-B-04: French page declared as English | medium | Looked at, but there is no rule for it |
+| QAT-B-11: unreadable text in dark display | medium | Only light display was read. The report does not say so |
+| QAT-B-21: focus cannot be seen | medium | Not looked at. The report says so |
+| QAT-B-16: broken link in the last step of a form | low | Hidden at first. No journey opens it, and hidden links are not followed |
+
+### False alarms: 22 from four causes
+
+| Reports | What the tool said | What is true |
+|---|---|---|
+| 6 | The fields of the ticket form do not exist | **A defect of the extension that reaches beyond QA.** The form has a field named `children`. In the browser `form.children` is then that field, so everything in the form is invisible to the extension |
+| 6 | The appointment times are not visible | A defect of the extension. The radio buttons are transparent and lie over a visible label, a common way to style them. A mouse can click them |
+| 2 | "NaN" is shown | Text checks ignore upper and lower case, and "retournant" contains it. The guide does not say so |
+| 8 | Links and counters of the menu are not visible, at 390 px | The menu is closed on phones, and the journeys do not open it. Their author did not try them in a small window |
+
+The first two also stopped the journeys on the way to both missed critical problems.
+
+Four more runs did not end. The search button of the recipe site was treated as a change of data, in a journey that was said to change none.
+
+### How it was kept unseen
+
+- One agent built the sites, planted the problems and wrote the key. It got a technical contract, not the first sites, the extension or its checks. The developing session did not open pages or key before the run had ended.
+- A second agent wrote 40 journeys and the audit settings from the guides and the clean builds. It had no runner. Its journeys were not tried before the run.
+- Rules, sites, key, journeys and settings were public before the run ([rules](https://github.com/guillaumelauzier/browserAgent/issues/371#issuecomment-8162770311), commits `0c4b515e` and `2f86af6c`). The first complete run counts.
+- A third agent judged afterwards which report means which problem ([verdicts.json](../tests/e2e/qa-truth-2/verdicts.json), [missed.json](../tests/e2e/qa-truth-2/missed.json)). It had to reproduce the causes. The score program gives the same hits and false alarms.
+- **Limits of this:** all agents and the developing session are the same kind of AI model, so they may share blind spots. The sites are small, and one person's idea of realistic problems. One judgement was close: the unclear dialog QAT-B-25 is a wording problem and counts neither way. As a false alarm it would make precision 20 of 43.
+- **The set is used up.** Its problems are known now. A better result on it shows that the causes above were repaired, not that unseen problems are found. A new claim needs a new set.
+
+To repeat: `npm run certify:qa:2`, about 20 minutes.
+
+# The first five sites
+
+The rest of this page is about the first set, with a mock of the GitHub API. 4 of its 8 problems were found only after the extension was changed because of a miss here ([Independence](#independence)).
 
 | Gate proposed in #371 | Needed | First result | With #447 repaired | With the canvas check | With a time limit for pictures | Now, with quick clicks | |
 |---|---|---|---|---|---|---|---|
@@ -112,7 +166,7 @@ A run before the first measurement is not used: the evaluator did not answer app
 
 ## Limits
 
-- One example of each kind of problem, and all of them are known by now. A new measure of what is missed needs new sites with problems that the developers have not seen. Widths 320, 768 and 1024, dark mode and other browsers were not run.
+- One example of each kind of problem, and all of them are known by now. What is missed on others: [Unseen sites](#unseen-sites). Widths 320, 768 and 1024, dark mode and other browsers were not run.
 - The sites are small, answer at once and have no advertising, consent dialogs or real sign-in.
 - The harness needs the site map (#348) and the journeys of the QA page (#349, #357).
 - Not run: real sites, the real GitHub, the owner's five projects, human ratings.

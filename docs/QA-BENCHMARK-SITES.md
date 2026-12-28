@@ -24,6 +24,8 @@ Five fictional websites with planted frontend problems, a clean control of each,
 
 To look at the pages: `node tests/e2e/qa-sites/server.mjs` (port 4180, or give another as argument), then open a printed address.
 
+A second set of five sites, built by an agent that had not seen this one, is in `qa-sites-2/` and `qa-truth-2/`: a clinic, a tool library, recipes, a railway and a school, with 22 objective and 3 wording problems. It was used once, unseen ([result](QA-CERTIFICATION.md#unseen-sites)). The same rules apply to it.
+
 ## Answer key
 
 Each entry has an ID, type, site, page, role, severity, affected widths, expected and actual result, and reproduction steps. There are two kinds:

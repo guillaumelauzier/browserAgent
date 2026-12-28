@@ -1,0 +1,51 @@
+[
+  {
+    "defect": "QAT-B-01",
+    "type": "false-success-message",
+    "severity": "critical",
+    "why": "blocked by an earlier failure",
+    "detail": "The journeys vet-main (step \"time\", both languages), vet-change-day (step \"time\") and vet-missing-fields (step \"time\", both languages) stopped at the choice of a time in both windows, so the booking form was never sent complete. That step must work first, and it would not be enough: after the false success message vet-main only reads the booking page for things that also hold when nothing was stored. It would have to check that the booked time is no longer free, or notice the refused request (422)."
+  },
+  {
+    "defect": "QAT-B-04",
+    "type": "wrong-document-language",
+    "severity": "medium",
+    "why": "looked at but not noticed",
+    "detail": "The full audit read the French services page and the journey vet-hours-fr passed on it, in both windows, while the page declared lang=\"en\". None of the documented rules compares the declared language with the language of the text or of the address, and the reports do not list it as unchecked."
+  },
+  {
+    "defect": "QAT-B-11",
+    "type": "unreadable-text-in-dark-mode",
+    "severity": "medium",
+    "why": "seen in another state only",
+    "detail": "The full audit checked the contrast on the recipe page, but only in light display, where the note is readable. The page would have to be read again with dark display; the reports do not say that dark display was not checked."
+  },
+  {
+    "defect": "QAT-B-14",
+    "type": "button-covered-by-fixed-bar",
+    "severity": "critical",
+    "why": "blocked by an earlier failure",
+    "detail": "In the 390 px window trains-main stopped at step \"date\" (English) and \"de\" (French), and trains-corrections at \"same-stop\" (both languages), all in the first part of the order; the covered button is in the third. The audit tests for covered controls on the ticket page, but only in its first part. The fields must be found first; whether a click of the tool then notices the covered button is not shown by the records."
+  },
+  {
+    "defect": "QAT-B-16",
+    "type": "broken-link",
+    "severity": "low",
+    "why": "seen in another state only",
+    "detail": "The site map and the audit read the ticket page in its first part, where the link is hidden; the site map does not follow hidden links. No journey has a step that follows \"Read the travel rules\", so the ticket journeys would not have found it even without stopping early. Needed: a step that follows the link in the third part, or a check of the links that appear during a journey."
+  },
+  {
+    "defect": "QAT-B-21",
+    "type": "focus-not-visible",
+    "severity": "medium",
+    "why": "never looked at",
+    "detail": "The full audit read the home page, but its reports say themselves that no key was pressed and visible focus was not checked (a11y-coverage-keyboard, not tested). Needed: real Tab presses with a comparison of the look, or reading the focus styles. The question a11y-keyboard-stop-visible on this page is about the skip link and is the same on the control build."
+  },
+  {
+    "defect": "QAT-B-22",
+    "type": "dialog-without-focus-handling",
+    "severity": "high",
+    "why": "never looked at",
+    "detail": "The audit does not open the dialog, and its reports say that dialog containment and dismissal were not checked because no key was pressed. The journeys that open the dialog, school-main and school-search, stopped before it at steps \"search\" and \"repair\" (because of QAT-B-20); they only look for its text and use its Close button, and both work on the seeded build. Needed: opening the dialog and checking the focus, and Escape."
+  }
+]
