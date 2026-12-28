@@ -79,7 +79,7 @@ You do not need to remove the extension and add it again; doing so deletes its d
 scripts/update-local.sh
 ```
 
-It refuses to run when tracked files have uncommitted changes, when the active Node major version differs from `.nvmrc`, and when the installed `dist/manifest.json` has an `oauth2` section but `BIA_GOOGLE_CLIENT_ID` is not set. It switches to `main`, fast-forwards, runs `npm ci` and `npm run build`, and prints the old and new commit. It never touches Chrome or your data: clicking Reload is still up to you.
+It refuses to run when tracked files have uncommitted changes, when the active Node major version differs from `.nvmrc`, or when an installed or explicitly supplied OAuth client is malformed. If no override is supplied, it preserves the valid public Chrome-extension client ID from the existing `dist/manifest.json` without printing it. A Web-application client saved in extension Settings remains unchanged. This does not register a new Google client or change its authorized extension ID. It switches to `main`, fast-forwards, runs `npm ci` and `npm run build`, and prints the old and new commit. It never touches Chrome or your data: clicking Reload is still up to you.
 
 ## 4. Verify the update
 
@@ -93,7 +93,7 @@ It refuses to run when tracked files have uncommitted changes, when the active N
 `src/integrations/google-sheets/GoogleAuth.ts` supports two methods. Which one you use depends on how you build:
 
 - **Default build (no `BIA_GOOGLE_CLIENT_ID`): `chrome.identity.launchWebAuthFlow`.** The built manifest has no `oauth2` section. You enter a *Web application* client ID in **Settings → Google account**; it is stored in `chrome.storage.local` and survives updates. Google only accepts the redirect URI registered on that client. Settings shows it, and it has the form `https://<extension-id>.chromiumapp.org/`. **Keep the extension ID stable (same folder)**, or add the new redirect URI to the OAuth client in Google Cloud Console.
-- **Build with `BIA_GOOGLE_CLIENT_ID=… npm run build`: `chrome.identity.getAuthToken`.** The build writes that *Chrome extension* client into the manifest's `oauth2` section. That kind of client is tied to one extension ID (its "Item ID"). **Keep the same folder, and export the same `BIA_GOOGLE_CLIENT_ID` for every rebuild.** A rebuild without it produces a manifest without `oauth2`, and sign-in falls back to the Web-application method above. That method only works if you also saved a client ID in Settings.
+- **Build with `BIA_GOOGLE_CLIENT_ID=… npm run build`: `chrome.identity.getAuthToken`.** The build writes that *Chrome extension* client into the manifest's `oauth2` section. That kind of client is tied to one extension ID (its "Item ID"). **Keep the same folder and client ID.** The helper preserves the existing client when rebuilding. If you run `npm run build` directly, export the same `BIA_GOOGLE_CLIENT_ID` each time. A rebuild without it produces a manifest without `oauth2`, and sign-in falls back to the Web-application method above. That method only works if you also saved a client ID in Settings.
 
 Client IDs are not secrets, but keep them out of GitHub issues and commits anyway, like every other local configuration value.
 
