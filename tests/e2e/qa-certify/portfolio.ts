@@ -7,8 +7,8 @@ import type { ProjectProfile } from '../../../src/projects/types';
 import type { JourneyDefinition } from '../../../src/qa/journeys/types';
 import type { JourneyEnd, JourneyState } from '../../../src/qa/journeys/JourneyService';
 import type { ApprovalRequest, Envelope } from '../../../src/shared/types/messages';
-import { QA_SITES } from '../qa-sites/catalog.mjs';
 import { BASE, startDeployment } from './deployment.mjs';
+import { QA_SITES, SET } from './set.mjs';
 
 export type Deployment = Awaited<ReturnType<typeof startDeployment>>;
 export type Send = <T>(msg: Record<string, unknown>) => Promise<Envelope<T>>;
@@ -17,11 +17,11 @@ export interface Member { id: string; deployment: Deployment; projectId: string 
 export const MEMBER = 'Demo Member';
 export const ENVIRONMENT = 'staging';
 /** Written by somebody who had seen neither the answer key nor the page sources (docs/QA-CERTIFICATION.md). */
-export const JOURNEYS = JSON.parse(readFileSync(join(import.meta.dirname, 'journeys.json'), 'utf8')) as JourneyDefinition[];
+export const JOURNEYS = JSON.parse(readFileSync(join(import.meta.dirname, SET.journeys), 'utf8')) as JourneyDefinition[];
 export const journeysOf = (site: string) => JOURNEYS.filter((j) => j.id.startsWith(`${site}-`));
 
 /** The settings of the audit on each site, chosen by somebody in the same position, before the run. */
-export const AUDIT_SETTINGS = JSON.parse(readFileSync(join(import.meta.dirname, 'audit-settings.json'), 'utf8')) as Record<string, unknown>;
+export const AUDIT_SETTINGS = JSON.parse(readFileSync(join(import.meta.dirname, SET.settings), 'utf8')) as Record<string, unknown>;
 
 export async function must<T>(send: Send, msg: Record<string, unknown>): Promise<T> {
   const r = await send<T>(msg);

@@ -3,19 +3,17 @@ import { join } from 'node:path';
 import type { RunSummary } from '../../../src/qa/store/QaReportStore';
 import type { FindingView, ReportView } from '../../../src/qa/report/view';
 import { expect, test } from '../fixtures';
-import { QA_LOCALES } from '../qa-sites/catalog.mjs';
 import { BASE, buildOf } from './deployment.mjs';
+import { QA_LOCALES } from './set.mjs';
 import { AUDIT_SETTINGS, MEMBER, journeysOf, must, openPortfolio, runCapability, runJourney, signIn, tabOf, watchOutside, type Member } from './portfolio';
 
 /**
  * First half of the certification (#371): the installed build checks five sites and what it says is written down.
  * Nothing here knows which revision has problems, or what they are; the scoring is a program of its own that starts
- * afterwards. `npm run certify:qa`. Takes about ten minutes, so it is not part of the suite.
+ * afterwards. `npm run certify:qa`, or `certify:qa:2` for the second set. Takes about ten minutes, so it is not part of the suite.
  */
 const OUT = process.env.CERTIFY_QA_OUT;
 test.skip(!OUT, 'Opt-in certification: npm run certify:qa.');
-/** What each site calls itself on every page. */
-const NAMES: Record<string, string> = { kiln: 'Kiln Studio', lumen: 'Lumen Rooms', harbour: 'Harbour Post', ledger: 'Ledgerline', commons: 'Common Table' };
 test.describe.configure({ mode: 'parallel' });
 
 interface Found extends Pick<FindingView, 'fingerprint' | 'state' | 'rule' | 'component' | 'title' | 'actual' | 'expected' | 'routes'> { severity: string }
@@ -55,7 +53,7 @@ for (const [device, width] of [['mobile', 390], ['desktop', 1440]] as const) {
               seen.add(r.id);
               findings.push(...(await must<ReportView>(send, { type: 'qaReportView', runId: r.id, filter: {} })).findings.map(found));
               const { text } = await must<{ text: string }>(send, { type: 'qaReportExport', runId: r.id, filter: {}, format: 'json' });
-              for (const x of others) for (const mark of [new URL(x.deployment.origin).host, x.projectId, NAMES[x.id]!]) if (text.includes(mark)) leaks.push(`A report of ${m.id} names ${mark} of ${x.id}`);
+              for (const x of others) for (const mark of [new URL(x.deployment.origin).host, x.projectId, x.deployment.site.name]) if (text.includes(mark)) leaks.push(`A report of ${m.id} names ${mark} of ${x.id}`);
               for (const [, k] of text.matchAll(/"projectKey": ?"([^"]+)"/g)) {
                 if (keys.get(k!) && keys.get(k!) !== m.id) leaks.push(`${m.id} and ${keys.get(k!)} share the project key ${k}`);
                 keys.set(k!, m.id);
