@@ -63,7 +63,7 @@ function scopeOf(raw: unknown): SessionTabScope {
 function exactActionOf(raw: unknown): ExactOwnerAction {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const id = (v: unknown) => (typeof v === 'string' && ID.test(v) ? v : undefined);
-  if (r.kind === 'skip' || r.kind === 'accept_submitted' || r.kind === 'confirm_sent' || r.kind === 'confirm_not_sent') return { kind: r.kind };
+  if (r.kind === 'skip' || r.kind === 'recheck_submission' || r.kind === 'accept_submitted' || r.kind === 'confirm_sent' || r.kind === 'confirm_not_sent') return { kind: r.kind };
   const researcherId = id(r.researcherId);
   if (r.kind === 'assign' && researcherId) return { kind: 'assign', researcherId };
   const fileId = id(r.fileId);
@@ -140,7 +140,7 @@ export async function routeLoop(req: LoopRequest, d: LoopDeps): Promise<UiRespon
     case 'loopRetryCoordinator':
       return e.retryCoordinator(req.id, { confirmDuplicate: req.confirmDuplicate === true });
     case 'loopRetryAgent':
-      return e.retryAgent(req.id, req.agent, { confirmDuplicate: req.confirmDuplicate === true });
+      return e.retryAgent(req.id, req.agent, { assignmentId: req.assignmentId, turnId: req.turnId, confirmDuplicate: req.confirmDuplicate === true });
     case 'loopResolveUncertain':
       return e.resolveUncertain(req.turnId, req.sent);
     case 'loopRequestPublication':

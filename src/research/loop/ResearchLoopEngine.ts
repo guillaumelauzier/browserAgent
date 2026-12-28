@@ -223,22 +223,12 @@ const fnv = (s: string) => {
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193) >>> 0;
   return `${h.toString(16)}:${s.length}`;
 };
-const norm = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
-/** The page reports at most 500 characters of the last user message: compare what both have. */
-const sameStart = (shown: string, sent: string) => {
-  const a = norm(shown);
-  const b = norm(sent);
-  const n = Math.min(a.length, b.length, 400);
-  return n > 0 && a.slice(0, n) === b.slice(0, n) && (a.length >= b.length || a.length >= 400);
-};
 /** Strong evidence of a new message since the saved attempt, not merely an increased count. */
 function newPromptInHistory(turn: ChatTurn, ins: ChatInspection): boolean {
   if (!turn.baseline || ins.userCount !== turn.baseline.userCount + 1) return false;
   if (turn.marker) return ins.markers.includes(turn.marker) && ins.lastUserText.includes(turn.marker);
-  // Inspections cap the newest user message at 500 characters. Don't mistake
-  // a shared prefix or unrelated message for an exact unmarked prompt.
-  const expected = turn.text.replace(/\s+/g, ' ').trim();
-  return expected.length > 0 && expected.length < 500 && ins.lastUserText === expected;
+  // A full-message fingerprint detects long-message changes beyond the preview.
+  return submittedMatches(ins.lastUserText, turn.text, ins.lastUserFingerprint);
 }
 const clampMinutes = (m: number | undefined, def: number, min: number, max: number) => (m === undefined || !Number.isFinite(m) ? def : Math.min(max, Math.max(min, m)) * 60_000);
 
@@ -816,15 +806,22 @@ export class ResearchLoopEngine {
    * Drive again once the research is in. A message that may have been sent, or
    * that was answered with an error, is sent again only with `confirmDuplicate`.
    */
-  retryAgent(projectId: string, agent: LoopAgent, opts: { confirmDuplicate?: boolean } = {}): Promise<LoopProject> {
+  retryAgent(projectId: string, agent: LoopAgent, opts: { assignmentId?: string; turnId?: string; confirmDuplicate?: boolean } = {}): Promise<LoopProject> {
     return this.locked(projectId, async () => {
       const p = await this.project(projectId);
-      const a = (await this.unresolved(p)).filter((x) => x.agent === agent).sort((x, y) => x.createdAt - y.createdAt || x.order - y.order)[0];
-      if (!a) throw new AgentError('INVALID_STATE', `${SESSION_LABEL[agent]} has nothing to retry.`);
-      // The owner acted on this agent: its blocked capabilities are checked again (#41).
-      resetBlocked(p, this.now(), agent);
+      const candidates = (await this.unresolved(p)).filter((x) => x.agent === agent && x.roundId === p.currentRoundId && !x.exact?.skipped);
+      if (opts.assignmentId === undefined && candidates.length > 1) throw new AgentError('INVALID_STATE', 'Several assignments are waiting. Select the researcher card to retry.');
+      const a = opts.assignmentId === undefined ? candidates[0] : candidates.find(x => x.id === opts.assignmentId);
+      if (!a) throw new AgentError('INVALID_STATE', `${SESSION_LABEL[agent]} has nothing to retry for that assignment.`);
       const turn = await this.d.repo.getTurn(a.turnIds.at(-1)!);
       if (!turn) throw new AgentError('NOT_FOUND', 'Message not found.');
+      if (opts.turnId !== undefined && turn.id !== opts.turnId) throw new AgentError('INVALID_STATE', 'The message changed. Refresh the researcher card before retrying.');
+      if (a.exact?.hold) throw new AgentError('INVALID_STATE', 'Resolve the hold in the Exact wave card before retrying.');
+      if (a.exact && (turn.state === 'uncertain' || (turn.state === 'failed' && (turn.submittedAt || turn.ack || a.exact.submitVerified || a.exact.send?.state === 'unknown' || a.exact.send?.state === 'sent' || a.exact.send?.state === 'intent')))) {
+        throw new AgentError('INVALID_STATE', 'This Exact prompt may already have been delivered. Reconcile its conversation before retrying.');
+      }
+      // The owner acted on this agent: its blocked capabilities are checked again (#41).
+      resetBlocked(p, this.now(), agent);
       if (turn.state === 'replied') {
         // The research reply is in: retry means checking Drive again now.
         a.verification.nextAt = this.now();
@@ -2293,7 +2290,7 @@ export class ResearchLoopEngine {
 
     if (turn.state === 'submitting') {
       // Interrupted while sending (worker or browser restart). The page decides.
-      const seen = turn.marker ? ins.markers.includes(turn.marker) : !!turn.baseline && ins.userCount > turn.baseline.userCount && sameStart(ins.lastUserText, turn.text);
+      const seen = turn.marker ? ins.markers.includes(turn.marker) : !!turn.baseline && ins.userCount > turn.baseline.userCount && submittedMatches(ins.lastUserText, turn.text, ins.lastUserFingerprint);
       recordAttempt(turn, 'interrupted', this.now());
       recordAttempt(turn, seen ? 'found_in_history' : 'not_found_after_restart', this.now());
       if (seen) acknowledge(turn, 'found_in_history', this.now());
@@ -3028,7 +3025,7 @@ export class ResearchLoopEngine {
     let out: RolloverIntent;
     // EXACT MODE HOOK: a verbatim master prompt carries no marker; the page's newest user message (after the write-ahead counts) shows it.
     const verbatim = !!i.handoff?.verbatim;
-    const shown = (x: ChatInspection) => (verbatim ? !!run.baseline && x.userCount > run.baseline.userCount && submittedMatches(x.lastUserText, i.handoff!.text) : x.markers.includes(i.marker));
+    const shown = (x: ChatInspection) => (verbatim ? !!run.baseline && x.userCount > run.baseline.userCount && submittedMatches(x.lastUserText, i.handoff!.text, x.lastUserFingerprint) : x.markers.includes(i.marker));
     if (shown(ins)) {
       out = await rolloverCall(() => r.recordSubmit(i.id, 'sent'));
       run.baseline = { userCount: ins.userCount - 1, assistantCount: Math.min(ins.assistantCount, ins.userCount - 1) };
@@ -3146,7 +3143,7 @@ export class ResearchLoopEngine {
       if (i.state === 'submit_uncertain') {
         // EXACT MODE HOOK: a verbatim master prompt is reconciled by the page's newest user message, never re-sent blindly.
         const base = run.baseline;
-        const verbatimSeen = !i.handoff?.verbatim ? undefined : base && ins.userCount > base.userCount && submittedMatches(ins.lastUserText, i.handoff.text) ? 'shown' : 'unclear';
+        const verbatimSeen = !i.handoff?.verbatim ? undefined : base && ins.userCount > base.userCount && submittedMatches(ins.lastUserText, i.handoff.text, ins.lastUserFingerprint) ? 'shown' : 'unclear';
         i = await rolloverCall(() => (verbatimSeen ? r.reconcileVerbatim(i!.id, verbatimSeen) : r.reconcileSubmit(i!.id, ins.markers)));
         if (i.state === 'submit_uncertain') {
           this.d.schedule?.(this.t.pollIntervalMs);
@@ -3158,7 +3155,7 @@ export class ResearchLoopEngine {
       } else {
         const base = run.baseline ?? { userCount: 0, assistantCount: 0 };
         const text = ins.lastAssistantText;
-        const masterPresent = !i.handoff?.verbatim || (ins.userCount > base.userCount && submittedMatches(ins.lastUserText, i.handoff.text));
+        const masterPresent = !i.handoff?.verbatim || (ins.userCount > base.userCount && submittedMatches(ins.lastUserText, i.handoff.text, ins.lastUserFingerprint));
         if (masterPresent && ins.assistantCount > base.assistantCount && text.trim() && !ins.generating) {
           const hash = fnv(text);
           if (run.poll?.hash === hash && this.now() - run.poll.since >= this.t.replyQuietMs) {

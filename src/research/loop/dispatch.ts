@@ -38,6 +38,16 @@ export function promptFingerprint(text: string): string {
   return `v1:${text.length}:${fnv1a(text, 0x811c9dc5)}${fnv1a(text, 0x01000193 ^ text.length)}`;
 }
 
+/** The displayed history can reflow paragraphs and add zero-width editor artifacts. */
+export function normalizePostedText(text: string): string {
+  return text.replace(/[\u200b-\u200d\ufeff]/g, '').replace(/\s+/g, ' ').trim();
+}
+
+/** Full-message proof for local comparison; never expose the complete message in diagnostics. */
+export function postedFingerprint(text: string): string {
+  return promptFingerprint(normalizePostedText(text));
+}
+
 /** `platform:key` of the conversation a URL identifies, or undefined. */
 export function conversationKey(url: string | undefined): string | undefined {
   const id = conversationIdentity(url);

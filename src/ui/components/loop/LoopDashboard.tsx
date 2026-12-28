@@ -602,13 +602,11 @@ function AgentCard({ agent, view, assignments, busy, act }: { agent: LoopAgent; 
   const p = view.project;
   const [attestFor, setAttestFor] = useState<string | null>(null);
   const [attestUrl, setAttestUrl] = useState('');
-  const open = assignments.find((a) => a.status !== 'completed');
-  const lastTurn = open ? view.turns.find((t) => t.id === open.turnIds.at(-1)) : undefined;
   const label = SESSION_LABEL[agent as LoopSessionKey];
-  const retry = () => {
-    const needsConfirm = lastTurn && (lastTurn.state === 'uncertain' || (lastTurn.state === 'failed' && !!lastTurn.submittedAt));
-    if (needsConfirm && !window.confirm(`${label} may already have received this prompt. Send it again?`)) return;
-    void act({ type: 'loopRetryAgent', id: p.id, agent, ...(needsConfirm && { confirmDuplicate: true }) });
+  const retry = (a: LoopAssignment, turn: ChatTurn) => {
+    const needsConfirm = turn.state === 'uncertain' || (turn.state === 'failed' && !!turn.submittedAt);
+    if (needsConfirm && !window.confirm(`${a.exact?.researcherLabel ?? label} may already have received this prompt. Send it again?`)) return;
+    void act({ type: 'loopRetryAgent', id: p.id, agent, assignmentId: a.id, turnId: turn.id, ...(needsConfirm && { confirmDuplicate: true }) });
   };
   return (
     <Card title={label} actions={<Button size="sm" variant="ghost" onClick={() => void act({ type: 'loopOpenSession', id: p.id, session: agent })}>Open {label} conversation</Button>}>
@@ -665,11 +663,12 @@ function AgentCard({ agent, view, assignments, busy, act }: { agent: LoopAgent; 
               )}
               {a.status !== 'completed' && (
                 <div className="row wrap">
-                  {t?.state === 'uncertain' ? (
+                  {a.exact?.hold ? <span className="muted">Use the Exact wave card to resolve this assignment.</span> : t?.state === 'uncertain' ? (
                     <UncertainActions turn={t} act={act} />
                   ) : (
-                    ['failed', 'timed_out', 'auth_required', 'manual_intervention'].includes(a.status) && (
-                      <Button size="sm" disabled={busy} onClick={retry}>
+                    t && ['failed', 'timed_out', 'auth_required', 'manual_intervention'].includes(a.status) &&
+                    !(a.exact && t.state === 'failed' && (t.submittedAt || t.ack || a.exact.submitVerified || ['intent', 'unknown', 'sent'].includes(a.exact.send?.state ?? ''))) && (
+                      <Button size="sm" disabled={busy} onClick={() => retry(a, t)}>
                         Retry {label}
                       </Button>
                     )

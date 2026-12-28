@@ -1,3 +1,4 @@
+import { postedFingerprint } from '../../src/research/loop/dispatch';
 import type { ChatDriver } from '../../src/research/loop/ChatDriver';
 import { DrivePublicationVerifier } from '../../src/research/loop/DriveVerifier';
 import { conversationIdentity, sameConversation } from '../../src/research/loop/identity';
@@ -125,7 +126,8 @@ export class FakeChatWorld implements ChatDriver {
       generating: !!c.pending,
       userCount: users.length,
       assistantCount: assistants.length,
-      lastUserText: (users.at(-1)?.text ?? '').replace(/\s+/g, ' ').slice(0, 500),
+      lastUserText: (users.at(-1)?.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 500),
+      ...(users.length && { lastUserFingerprint: postedFingerprint(users.at(-1)?.text ?? '') }),
       markers: [...new Set(users.flatMap((u) => u.text.match(/bia-[0-9a-f]{12}/g) ?? []))],
       lastAssistantText: assistants.at(-1)?.text ?? '',
       quietMs: this.clock.now() - c.lastChange,

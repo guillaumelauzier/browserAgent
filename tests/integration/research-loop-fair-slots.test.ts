@@ -68,7 +68,9 @@ describe('a project that is not stepped does not stall another', () => {
     await a.engine.resume(a.id);
     // Its research passed the time limit while paused: the owner keeps waiting (nothing is sent again).
     await a.step(1);
-    for (const agent of ['perplexity', 'gemini'] as const) await a.engine.retryAgent(a.id, agent);
+    const timedOut = (await a.engine.view(a.id)).assignments.filter(x => x.status === 'timed_out');
+    expect(timedOut).toHaveLength(2);
+    for (const assignment of timedOut) await a.engine.retryAgent(a.id, assignment.agent, { assignmentId: assignment.id, turnId: assignment.turnIds.at(-1) });
     for (let k = 0; k < 100; k++) await a.step();
     expect((await a.engine.view(a.id)).assignments.map((x) => x.status)).toEqual(Array(4).fill('completed'));
     expect(sent(a)).toEqual([1, 1, 1, 1]);

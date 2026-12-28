@@ -446,3 +446,24 @@ describe('ChatPage page variants (#32–#34)', () => {
     }
   });
 });
+
+describe('full posted-message proof', () => {
+  it.each(['chatgpt', 'perplexity', 'gemini'] as const)('compares the whole %s message, including a changed tail beyond the preview', async platform => {
+    const { submittedMatches } = await import('../../src/research/loop/exactLoop');
+    mount(platform);
+    const page = new ChatPage(document);
+    const prompt = 'Synthetic research task\n\n' + 'Long assignment café 🚀. '.repeat(320) + 'Final requirement.';
+    const node = document.querySelector<HTMLElement>({ chatgpt: '[data-message-author-role=user]', perplexity: '[data-testid=user-query]', gemini: 'user-query' }[platform])!;
+    node.textContent = prompt;
+    const correct = page.inspect(platform);
+    expect(correct.lastUserText.length).toBe(500);
+    expect(correct.lastUserFingerprint).toBeTruthy();
+    expect(submittedMatches(correct.lastUserText, prompt, correct.lastUserFingerprint)).toBe(true);
+    // Older content builds have only a preview, which cannot verify this prompt.
+    expect(submittedMatches(correct.lastUserText, prompt)).toBe(false);
+    node.textContent = prompt.replace('Final requirement.', 'Wrong last sentence.');
+    const wrong = page.inspect(platform);
+    expect(wrong.lastUserText).toBe(correct.lastUserText);
+    expect(submittedMatches(wrong.lastUserText, prompt, wrong.lastUserFingerprint)).toBe(false);
+  });
+});

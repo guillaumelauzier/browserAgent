@@ -1,5 +1,6 @@
 import { AgentError } from '../../../shared/types/results';
 import { BUILD_INFO } from '../../../shared/buildInfo';
+import { postedFingerprint } from '../../../research/loop/dispatch';
 import type { ChatConfirmResult, ChatInsertResult, ChatInspection, ChatSubmitResult } from '../../../shared/types/messages';
 import { sleep } from '../../../shared/util/timeout';
 import { accessibleName, collapse } from '../../dom/accessibility';
@@ -591,6 +592,7 @@ export class ChatPage {
       userCount: users.length,
       assistantCount: assistants.length,
       lastUserText: norm(userTexts.at(-1) ?? '').slice(0, 500),
+      ...(users.length && { lastUserFingerprint: postedFingerprint(userTexts.at(-1) ?? '') }),
       markers,
       lastAssistantText: lastText.slice(0, MAX_REPLY_CHARS),
       quietMs: Date.now() - this.lastMutation,

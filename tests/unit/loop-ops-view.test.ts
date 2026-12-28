@@ -70,3 +70,14 @@ describe('deriveOps', () => {
     expect(deriveOps(detail({ autoContinue: false }), NOW).mode.kind).toBe('one_wave');
   });
 });
+
+it('identifies different missing Exact deliveries without inventing filenames or mutating assignments', () => {
+  const d = detail();
+  d.assignments = [
+    { ...asg('first', 'manual_intervention'), expectedFile: '', exact: { index: 0, source: 'code_block', researcherLabel: 'Researcher A' } },
+    { ...asg('second', 'timed_out'), expectedFile: '  ', order: 1, exact: { index: 1, source: 'code_block', researcherLabel: 'Researcher A' } },
+    asg('third', 'waiting_for_publication'),
+  ];
+  expect(deriveOps(d, NOW).verification.missing).toEqual(['Prompt #1 · Researcher A', 'Prompt #2 · Researcher A', 'third.doc']);
+  expect(d.assignments.map(a => a.expectedFile)).toEqual(['', '  ', 'third.doc']);
+});

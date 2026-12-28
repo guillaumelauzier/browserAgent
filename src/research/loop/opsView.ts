@@ -117,7 +117,7 @@ export function deriveOps(d: LoopProjectDetail, now: number, staleAfterMs = 10 *
       apiVerified: current.filter((a) => a.artifact?.method === 'drive_api').length,
       contentChecked: current.filter((a) => a.artifact?.content === 'checked').length,
       userAttested: current.filter((a) => a.artifact?.method === 'user_attested').length,
-      missing: current.filter((a) => !a.artifact).map((a) => a.expectedFile),
+      missing: current.filter((a) => !a.artifact).map((a) => a.expectedFile.trim() || (a.exact ? `Prompt #${a.exact.index + 1} · ${a.exact.researcherLabel ?? SESSION_LABEL[a.agent]}` : `Assignment #${a.order + 1} · ${SESSION_LABEL[a.agent]}`)),
     },
     recentProblems,
     stale: p.status === 'running' && now - lastActivityAt > staleAfterMs,
