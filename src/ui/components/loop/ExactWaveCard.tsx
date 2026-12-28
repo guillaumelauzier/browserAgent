@@ -106,6 +106,11 @@ function ExactRow({ a, view, busy, act }: { a: LoopAssignment; view: LoopProject
           </Button>
         </div>
       )}
+      {(x.hold?.kind === 'submitted_mismatch' || x.hold?.kind === 'send_unconfirmed') && (
+        <Button size="sm" disabled={busy} onClick={() => void act({ type: 'loopExactResolve', assignmentId: a.id, action: { kind: 'recheck_submission' } })}>
+          Recheck posted prompt
+        </Button>
+      )}
       {x.hold?.kind === 'submitted_mismatch' && (
         <Button size="sm" variant="primary" disabled={busy} onClick={() => void act({ type: 'loopExactResolve', assignmentId: a.id, action: { kind: 'accept_submitted' } }, `Check ${x.researcherLabel ?? SESSION_LABEL[a.agent]}'s conversation first. Is the prompt there exactly as written?`)}>
           The prompt is there as written

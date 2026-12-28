@@ -246,3 +246,43 @@ it('offers an explicit Web client and a way back when Chrome returns without a w
   expect(host.querySelector('[data-testid="wizard-extension-id"]')?.textContent).toBe('fixture');
   expect(request.mock.calls.map(([r]) => r.type)).toEqual(['googleStatus', 'googleConnect']);
 });
+
+it('targets the selected researcher card and does not offer a generic resend for held Exact submissions', async () => {
+  const h = await exactLoop({ waves: 1 });
+  for (const r of h.rp.researchers) h.convs.get(r.id)!.respond = () => ({ text: 'Synthetic research in progress', polls: 10_000 });
+  await h.engine.start(h.id);
+  await h.until(() => h.submitted().length >= 8, 300);
+  const v = await h.engine.view(h.id);
+  const [first, second, third] = v.assignments.filter(a => a.agent === 'perplexity').sort((a, b) => a.order - b.order);
+  const t1 = v.turns.find(t => t.id === first!.turnIds.at(-1))!;
+  const t2 = v.turns.find(t => t.id === second!.turnIds.at(-1))!;
+  const t3 = v.turns.find(t => t.id === third!.turnIds.at(-1))!;
+  t1.state = 'uncertain';
+  first!.status = 'manual_intervention';
+  first!.exact!.hold = { kind: 'send_unconfirmed', reason: 'Synthetic uncertain send', at: h.clock.t };
+  t2.state = 'timed_out';
+  second!.status = 'timed_out';
+  t3.state = 'submitted';
+  third!.status = 'manual_intervention';
+  third!.exact!.hold = { kind: 'submitted_mismatch', reason: 'Synthetic mismatch', at: h.clock.t };
+  request.mockImplementation(async req => {
+    if (req.type === 'loopGet') return v;
+    if (req.type === 'loopDriveStatus') return { metadata: true, content: true };
+    if (req.type === 'loopRetryAgent') return v.project;
+    throw Error('Unexpected request ' + req.type);
+  });
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal('confirm', confirm);
+  await act(async () => root.render(<LoopDashboard key="multiple" id={h.id} onEdit={() => undefined} onDeleted={() => undefined} />));
+  const rows = [...host.querySelectorAll('[data-testid="loop-agent-perplexity"] .assignment')];
+  expect(rows).toHaveLength(4);
+  const actions = (row: Element) => [...row.querySelectorAll('button')].map(b => b.textContent?.trim());
+  expect(actions(rows[0]!)).not.toContain('It was not sent — send it');
+  expect(actions(rows[0]!)).not.toContain('Retry Perplexity');
+  expect(actions(rows[2]!)).not.toContain('Retry Perplexity');
+  const retry = [...rows[1]!.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Retry Perplexity')!;
+  expect(retry).toBeTruthy();
+  await act(async () => retry.click());
+  expect(confirm).not.toHaveBeenCalled();
+  expect(request).toHaveBeenCalledWith({ type: 'loopRetryAgent', id: h.id, agent: 'perplexity', assignmentId: second!.id, turnId: t2.id });
+});

@@ -57,7 +57,7 @@
  */
 import type { ChatDriver } from './ChatDriver';
 import type { LoopRepository } from './LoopRepository';
-import { acknowledge, promptFingerprint, recordAttempt } from './dispatch';
+import { acknowledge, normalizePostedText, postedFingerprint, promptFingerprint, recordAttempt } from './dispatch';
 import { parseDriveFileId, sameConversation } from './identity';
 import { NEXT_MESSAGE } from './protocol';
 import { launchIntentProblem, fullWaveProblem } from './poolLaunch';
@@ -130,6 +130,8 @@ export type ExactOwnerAction =
   | { kind: 'skip' }
   /** Hold `submitted_mismatch`: the owner checked the conversation, the prompt is there as written. */
   | { kind: 'accept_submitted' }
+  /** Retry reading a held submission without repeating the send. */
+  | { kind: 'recheck_submission' }
   /** Hold `attribution`, a missing document, or a verified one that no longer passes (`documentProblem`): this Drive document is the delivery; it is still checked in Drive. */
   | { kind: 'pick'; fileId: string }
   /** Hold `send_unconfirmed`: the owner checked the conversation, the prompt IS there (it is never typed again). */
@@ -151,19 +153,18 @@ export const dispatchModeOf = (p: Pick<LoopProject, 'config'>): ExactDispatchMod
 function ownerCleared(turn: Pick<ChatTurn, 'attemptLog'> | undefined, since: number): boolean {
   return !!turn?.attemptLog?.some((x) => x.at >= since && (x.outcome === 'user_not_sent' || x.outcome === 'user_resend'));
 }
-const collapse = (s: string) => s.replace(/[\u200b-\u200d\ufeff]/g, '').replace(/\s+/g, ' ').trim();
 
 /**
  * The submitted message check (step 12): the conversation's newest user
- * message must equal the prompt. The page reports at most 500 characters of
- * it, whitespace-collapsed (rich editors re-flow line breaks into
- * paragraphs), so both sides are compared that way: equal over the first 500
- * characters after collapsing whitespace runs, case and punctuation kept.
+ * message must equal the prompt after normalizing editor whitespace. Use the
+ * fingerprint of the full message, not the bounded display preview. A legacy
+ * content script without this proof can only certify an untruncated preview.
  */
-export function submittedMatches(lastUserText: string, prompt: string): boolean {
-  const shown = collapse(lastUserText).slice(0, 500);
-  const want = collapse(prompt).slice(0, 500);
-  return want.length > 0 && shown === want;
+export function submittedMatches(lastUserText: string, prompt: string, fingerprint?: string): boolean {
+  const want = normalizePostedText(prompt);
+  if (!want) return false;
+  if (fingerprint !== undefined) return fingerprint === postedFingerprint(prompt);
+  return lastUserText.length < 500 && want.length < 500 && normalizePostedText(lastUserText) === want;
 }
 
 /** How long the first read of the coordinator waits for a freshly loaded page to render its messages. */
@@ -567,7 +568,11 @@ export class ExactLoop {
       const turn = turnOf(a);
       if (!turn) continue;
       if (a.exact!.hold) {
-        if (a.exact!.hold.kind !== 'send_unconfirmed' || !(await this.releaseSendHold(p, a, turn))) {
+        const ownerSettled = a.exact!.hold.kind === 'send_unconfirmed' && await this.releaseSendHold(p, a, turn);
+        // Resume can reconcile a late-rendered message using the saved baseline.
+        // Never send or reset a draft in this read-only path.
+        const pageSettled = !ownerSettled && p.status === 'running' && await this.recheckHeldSubmission(p, a, turn);
+        if (!ownerSettled && !pageSettled) {
           // An unconfirmed send keeps its place in the order; other holds (mapping, attribution) hold only their own assignment.
           if (mode !== 'rolling' && a.exact!.hold?.kind === 'send_unconfirmed') cursor = false;
           continue;
@@ -659,26 +664,39 @@ export class ExactLoop {
   }
 
   /** Step 12: the conversation shows the prompt as the newest user message. Holds the assignment (never resends) when not. */
-  private async verifySubmitted(p: LoopProject, a: LoopAssignment, turn: ChatTurn): Promise<boolean> {
+  private async verifySubmitted(p: LoopProject, a: LoopAssignment, turn: ChatTurn, recheck = false): Promise<boolean> {
     let ok = false;
     let shown = '';
     try {
       const known = turn.researcherId ? p.researcherTabs?.[turn.researcherId] : p.tabs[turn.session];
       const tabId = await this.h.chat.open(turn.url, known);
-      const ins = await this.h.chat.inspect(tabId, SESSION_PLATFORM[turn.session]);
-      shown = ins.lastUserText;
-      ok = ins.userCount > (turn.baseline?.userCount ?? 0) && submittedMatches(ins.lastUserText, turn.text);
+      // The submitted bubble can hydrate shortly after the Send receipt;
+      // bound the read-only settling window before asking the owner.
+      for (let attempt = 0; attempt < (recheck ? 1 : 4); attempt++) {
+        const ins = await this.h.chat.inspect(tabId, SESSION_PLATFORM[turn.session]);
+        shown = ins.lastUserText;
+        if (!sameConversation(ins.url, turn.url) || ins.blocker?.kind === 'login' || ins.blocker?.kind === 'captcha') break;
+        ok = !!turn.baseline && ins.userCount > turn.baseline.userCount && submittedMatches(ins.lastUserText, turn.text, ins.lastUserFingerprint);
+        if (ok || recheck) break;
+        if (attempt < 3) await (this.h.wait ?? defaultWait)(250);
+      }
     } catch {
       return false; // The page could not be read now: checked again next step; nothing is typed meanwhile.
     }
     const who = a.exact!.researcherLabel ?? SESSION_LABEL[a.agent];
     if (ok) {
       a.exact!.submitVerified = { at: this.h.now(), via: 'page' };
+      if (recheck) {
+        delete a.exact!.hold;
+        delete a.error;
+        a.status = turn.state === 'timed_out' ? 'timed_out' : 'prompt_submitted';
+      }
       a.updatedAt = this.h.now();
       await this.h.repo.putAssignment(a);
       await this.h.event(p, 'info', `${who}: prompt submitted once and verified in the conversation (${turn.text.length} characters, exact).`, { session: a.agent, assignmentId: a.id, roundId: a.roundId });
       return true;
     }
+    if (recheck) return false;
     const reason = `${who}: after Send, the conversation's newest message does not match the prompt${shown ? '' : ' (no message read)'}. It is not sent again: check the conversation, then confirm it or stop the wave.`;
     a.exact!.hold = { kind: 'submitted_mismatch', reason, at: this.h.now() };
     a.status = 'manual_intervention';
@@ -776,7 +794,7 @@ export class ExactLoop {
     } catch {
       return false;
     }
-    if (!sameConversation(ins.url, turn.url) || !ins.userCount || !submittedMatches(ins.lastUserText, turn.text)) return false;
+    if (!sameConversation(ins.url, turn.url) || ins.blocker?.kind === 'login' || ins.blocker?.kind === 'captcha' || !ins.userCount || !submittedMatches(ins.lastUserText, turn.text, ins.lastUserFingerprint)) return false;
     if (turn.baseline && ins.userCount <= turn.baseline.userCount) return false;
     const now = this.h.now();
     recordAttempt(turn, 'found_in_history', now, 'exact mode: the newest user message is the prompt');
@@ -800,6 +818,14 @@ export class ExactLoop {
     await this.h.repo.putAssignment(a);
     await this.h.event(p, 'warning', `${x.researcherLabel ?? SESSION_LABEL[a.agent]}: the prompt is already the newest message in the conversation, so it was not typed again.`, { session: a.agent, assignmentId: a.id, roundId: a.roundId });
     return true;
+  }
+
+  private async recheckHeldSubmission(p: LoopProject, a: LoopAssignment, turn: ChatTurn): Promise<boolean> {
+    const kind = a.exact?.hold?.kind;
+    if (a.roundId !== p.currentRoundId || !turn.baseline || turn.assignmentId !== a.id || turn.text !== a.prompt) return false;
+    if (kind === 'submitted_mismatch' && SENT_STATES.has(turn.state)) return this.verifySubmitted(p, a, turn, true);
+    if (kind === 'send_unconfirmed' && (turn.state === 'uncertain' || turn.state === 'pending')) return this.foundOnPage(p, a, turn);
+    return false;
   }
 
   private async holdSend(p: LoopProject, a: LoopAssignment, reason: string): Promise<void> {
@@ -1167,6 +1193,14 @@ export class ExactLoop {
         a.updatedAt = now;
         await this.h.repo.putAssignment(a);
         await this.h.event(p, 'warning', `You chose not to dispatch prompt #${x.index + 1}.`, { assignmentId: a.id, roundId: a.roundId });
+        return;
+      }
+      case 'recheck_submission': {
+        if (a.roundId !== p.currentRoundId || (x.hold?.kind !== 'submitted_mismatch' && x.hold?.kind !== 'send_unconfirmed')) throw new AgentError('INVALID_STATE', 'This assignment does not wait for a submitted-message check.');
+        const turn = await this.h.repo.getTurn(a.turnIds.at(-1)!);
+        if (!turn || !turn.baseline || turn.assignmentId !== a.id || turn.text !== a.prompt) throw new AgentError('INVALID_STATE', 'A saved submission baseline is required to recheck this message.');
+        const confirmed = await this.recheckHeldSubmission(p, a, turn);
+        if (!confirmed) throw new AgentError('INVALID_STATE', 'The complete prompt could not be confirmed in the configured conversation. Nothing was typed or sent.');
         return;
       }
       case 'accept_submitted': {

@@ -211,7 +211,7 @@ export type UiRequest =
   | { type: 'loopRolloverStatus'; id: string }
   | { type: 'loopRollover'; id: string; action: 'begin' | 'capture' | 'send' | 'check' | 'rollback'; url?: string }
   | { type: 'loopRetryCoordinator'; id: string; confirmDuplicate?: boolean }
-  | { type: 'loopRetryAgent'; id: string; agent: LoopAgent; confirmDuplicate?: boolean }
+  | { type: 'loopRetryAgent'; id: string; agent: LoopAgent; assignmentId?: string; turnId?: string; confirmDuplicate?: boolean }
   | { type: 'loopResolveUncertain'; turnId: string; sent: boolean }
   | { type: 'loopRequestPublication'; assignmentId: string }
   | { type: 'loopVerifyDrive'; id: string }
@@ -805,6 +805,8 @@ export interface ChatInspection {
   assistantCount: number;
   /** The last user message, whitespace-collapsed, at most 500 characters. */
   lastUserText: string;
+  /** Fingerprint of the full whitespace-normalized newest user message. A preview alone cannot prove a long prompt. */
+  lastUserFingerprint?: string;
   /** Extension markers (bia-…) found in the user's messages. */
   markers: string[];
   /** The full text of the last reply (untrusted). */
