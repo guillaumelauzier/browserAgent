@@ -9,11 +9,11 @@
  * passes when the goal was. What could not be settled is `uncertain`, what could not run is `untested`.
  */
 import { AgentError, toActionError, type ActionResult, type ErrorCode, type PageInspection, type PageSnapshot, type TabInfo } from '../../shared/types/results';
-import type { BrowserAction } from '../../shared/types/actions';
+import type { BrowserAction, ClickAction, ElementTarget } from '../../shared/types/actions';
 import { newId } from '../../shared/util/id';
 import { hostnameOf, isRestrictedUrl, normalizeNavigableUrl } from '../../shared/util/url';
 import { describeTarget, needsSnapshot } from '../../workflows/checks';
-import { renderAction, renderChecks, renderText } from '../../workflows/inputs';
+import { renderAction, renderChecks, renderText, withinDomains } from '../../workflows/inputs';
 import type { StepCheck } from '../../workflows/types';
 import { WorkflowRunner, type WorkflowTaskPort } from '../../workflows/WorkflowRunner';
 import { MemoryWorkflowRunRepository } from '../../workflows/WorkflowRunRepository';
@@ -64,7 +64,8 @@ type StepResult = { report: JourneyStepReport; ended?: Ended };
 
 /** What happened to a step's action, before looking at the page. */
 type Acted =
-  | { kind: 'performed' }
+  /** `gapMs`: the longest time between two quick clicks, if the page reported it. */
+  | { kind: 'performed'; gapMs?: number | 'unknown' }
   /** `dispatched`: it reached the page, only its effect was not confirmed. Otherwise it may not have happened at all. */
   | { kind: 'maybe'; dispatched: boolean; code: string; why: string }
   | { kind: 'refused'; code: string; why: string }
@@ -426,22 +427,26 @@ export class JourneyRunner {
     const compiled = compileStep({ ...step, action });
     const runner = this.engine(ctx);
     const runId = newId('wfr_');
-    const attempt = async (go: () => Promise<unknown>): Promise<Acted> => {
+    const attempt = async (go: () => Promise<unknown>, clicks: () => Promise<Acted>): Promise<Acted> => {
       const startedAt = this.now();
       const waited = ctx.approvalMs;
-      const a = await this.act(runner, runId, go);
+      const a = quick ? await clicks() : await this.act(runner, runId, go);
       const outcome = a.kind === 'performed' || (a.kind === 'maybe' && a.dispatched) ? 'done' : a.kind === 'maybe' ? 'uncertain' : NOT_SENT(a.code) ? 'not_performed' : 'failed';
       attempts.push({ attempt: attempts.length + 1, startedAt, endedAt: this.now(), approvalWaitMs: ctx.approvalMs - waited, outcome, ...(a.kind !== 'performed' && { errorCode: a.code }) });
-      evidence.push({ kind: 'action_result', attempt: attempts.length, observedAt: this.now(), summary: clean(a.kind === 'performed' ? 'the browser confirmed the action' : a.why) });
+      evidence.push({ kind: 'action_result', attempt: attempts.length, observedAt: this.now(), summary: clean(a.kind !== 'performed' ? a.why : a.gapMs === undefined ? 'the browser confirmed the action' : `the browser did ${quick!.length + 1} clicks${a.gapMs === 'unknown' ? '' : `, at most ${a.gapMs} ms apart`}`) });
       return a;
     };
-    let acted = await attempt(() => runner.startRow({ id: runId, jobId: ctx.record.id, definition: compileWorkflow(step.id, [compiled], [ctx.host]), inputs: {}, tabId: ctx.tabId }));
+    const quick = step.quickAfter;
+    /** A quick click was done, so the sequence is not started again. */
+    let begun = false;
+    const clicks = () => this.quickClicks(ctx, [...quick!.map((t) => (renderAction({ type: 'click', target: t }, ctx.vars) as ClickAction).target), (action as ClickAction).target], () => (begun = true));
+    let acted = await attempt(() => runner.startRow({ id: runId, jobId: ctx.record.id, definition: compileWorkflow(step.id, [compiled], [ctx.host]), inputs: {}, tabId: ctx.tabId }), clicks);
     const max = step.maxRecoveries ?? JOURNEY_LIMITS.defaultRecoveries;
-    while (acted.kind === 'not_performed' && RECOVERABLE.has(acted.code) && recoveries < max && this.elapsed(ctx) - from < budget && !this.cancelled(ctx)) {
+    while (acted.kind === 'not_performed' && !begun && RECOVERABLE.has(acted.code) && recoveries < max && this.elapsed(ctx) - from < budget && !this.cancelled(ctx)) {
       await this.sleep(POLL_MS[Math.min(recoveries + 1, POLL_MS.length - 1)]!);
       recoveries++;
       // The engine refuses to resume anything that may have happened, so this can only repeat what was not done.
-      acted = await attempt(() => runner.resume(runId));
+      acted = await attempt(() => runner.resume(runId), clicks);
     }
 
     if (acted.kind === 'refused') return finish('untested', 'refused', { actual: ctx.refusal ?? acted.why });
@@ -462,6 +467,10 @@ export class JourneyRunner {
       return acted.dispatched ? finish('fail', 'failed', { expected: `this takes effect: ${title}`, actual: acted.why }) : finish('uncertain', 'uncertain', { actual: `${mayHave} (${acted.why})` });
     }
     if (!expect.length && !never.length) return finish('pass');
+    const holdMs = step.holdMs ?? (quick ? JOURNEY_LIMITS.defaultHoldMs : 0);
+    /** Since when the expected state has shown without a break. */
+    let since: number | undefined;
+    let lost = false;
     for (let i = 0; ; i++) {
       const spent = this.elapsed(ctx) - from;
       const view = await this.read(ctx, [...expect, ...during, ...(never as JourneyCheck[])]);
@@ -474,12 +483,24 @@ export class JourneyRunner {
       });
       const v = evaluate(expect, view, before);
       if (v.state === 'met') {
-        if (spent > budget) return finish('fail', 'failed', slow(spent));
+        since ??= spent;
+        if (since > budget) return finish('fail', 'failed', slow(since));
+        if (spent - since < holdMs) {
+          if (this.cancelled(ctx)) return finish('untested', 'cancelled', { actual: 'cancelled before it was clear that the result stays' });
+          await this.sleep(Math.min(POLL_MS[1], holdMs - (spent - since)));
+          continue;
+        }
         // The page looks right, but it did before too: that says nothing about an action nobody saw take effect.
         if (acted.kind === 'maybe' && already) return finish('uncertain', 'uncertain', { expected: expect.map(describeJourneyCheck).join('; '), actual: `the page showed this before the step too, and the step's own effect was not confirmed (${acted.why})` });
+        const { gapMs } = acted.kind === 'performed' ? acted : {};
+        if (gapMs !== undefined && !(typeof gapMs === 'number' && gapMs <= JOURNEY_LIMITS.quickGapMs)) {
+          return finish('uncertain', 'uncertain', { expected: `clicks at most ${JOURNEY_LIMITS.quickGapMs} ms apart`, actual: `the right result showed, but the clicks were ${gapMs === 'unknown' ? 'at unknown times' : `${gapMs} ms apart`}, so this does not show how the page handles quick clicks` });
+        }
         return finish('pass');
       }
-      const detail = { expected: v.expected, actual: v.actual };
+      if (since !== undefined) lost = true;
+      since = undefined;
+      const detail = { expected: v.expected, actual: lost ? `${v.actual}; the expected state had shown before, but did not stay` : v.actual };
       const over = spent >= budget;
       const gone = v.state === 'unknown' && !(await this.p.getTab(ctx.tabId).catch(() => undefined));
       if (this.cancelled(ctx) && !over && !gone) return finish(changing ? 'uncertain' : 'untested', 'cancelled', { ...detail, actual: `${v.actual}; cancelled before the result was seen` });
@@ -534,6 +555,30 @@ export class JourneyRunner {
       if (spent >= budget) return v.state === 'unknown' ? finish('uncertain', 'uncertain', detail) : finish('fail', 'failed', detail);
       await this.sleep(Math.min(POLL_MS[Math.min(i, POLL_MS.length - 1)]!, Math.max(1, budget - spent)));
     }
+  }
+
+  /**
+   * Clicks one control after the other without waiting for the page. Every click asks the scope, the policy and, where
+   * needed, the owner like any other. None of them changes data, so nothing is lost when the sequence breaks off.
+   */
+  private async quickClicks(ctx: Ctx, targets: readonly ElementTarget[], begun: () => void): Promise<Acted> {
+    const times: (number | undefined)[] = [];
+    for (const target of targets) {
+      const url = (await this.p.getTab(ctx.tabId).catch(() => undefined))?.url;
+      if (url && !withinDomains(url, [ctx.host])) return { kind: 'refused', code: 'POLICY_BLOCKED', why: 'the tab shows another site' };
+      const r = await this.guarded(ctx, { type: 'click', target, noWait: true, tabId: ctx.tabId }, ctx.asks);
+      if (!r.success) {
+        const code = r.error?.code ?? 'INTERNAL';
+        const why = r.error?.message ?? 'the click failed';
+        return REFUSED.has(code) ? { kind: 'refused', code, why } : NOT_SENT(code) ? { kind: 'not_performed', code, why } : { kind: 'maybe', dispatched: false, code, why };
+      }
+      begun();
+      const at = (r.result as { at?: unknown } | undefined)?.at;
+      times.push(typeof at === 'number' ? at : undefined);
+    }
+    const gaps = times.slice(1).map((t, i) => (t === undefined || times[i] === undefined ? NaN : t - times[i]!));
+    const gap = Math.max(...gaps);
+    return { kind: 'performed', gapMs: gap >= 0 ? Math.round(gap) : 'unknown' };
   }
 
   /** Runs the one-step workflow and reads from its checkpoints what became of the action. */
@@ -776,7 +821,7 @@ export function titleOf(step: JourneyStep, vars: Record<string, string>): string
     a.type === 'navigate' ? `Open ${a.url}`
     : a.type === 'reload' ? 'Reload the page'
     : a.type === 'back' || a.type === 'forward' ? `Go ${a.type}`
-    : a.type === 'click' ? `Click ${target}`
+    : a.type === 'click' ? `Click ${[...(step.quickAfter ?? []).map((t) => describeTarget(t)), target].join(', then at once ')}`
     : a.type === 'type' ? `Type "${a.text}" into ${target}${a.pressEnter ? ' and press Enter' : ''}`
     : a.type === 'pressKey' ? `Press ${a.key}${target && ` in ${target}`}`
     : a.type === 'select' ? `Select "${a.value}" in ${target}`

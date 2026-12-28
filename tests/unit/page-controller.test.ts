@@ -35,6 +35,14 @@ describe('PageController.perform', () => {
     expect(r.ok && r.data.verification.status).toBe('no_observable_change');
   });
 
+  it('a click that does not wait answers with its time and claims no effect', async () => {
+    const before = Date.now();
+    const r = await perform({ type: 'click', target: { role: 'button', name: 'Increment' }, noWait: true });
+    expect(r.ok && r.data).toMatchObject({ verification: { status: 'not_applicable' }, result: { at: expect.any(Number) } });
+    expect((r as { data: { result: { at: number } } }).data.result.at).toBeGreaterThanOrEqual(before);
+    expect(document.getElementById('count')!.textContent).toBe('1');
+  });
+
   it('type is verified against the field value', async () => {
     const r = await perform({ type: 'type', target: { label: 'Name' }, text: 'Ada Lovelace' });
     expect(r.ok && r.data.verification.status).toBe('verified');

@@ -62,6 +62,7 @@ Code: [src/qa/journeys](../src/qa/journeys/JourneyService.ts). Examples for five
 | `steps[].action` | navigate, reload, back, forward, click, type, pressKey, select, check, scroll. A journey stays in one tab. |
 | `steps[].effect` | `mutates` is the default for clicks, keys, selections, checkboxes and Enter. `view` says a control changes no data. It is refused when the control's name says that it saves, sends, pays or deletes. |
 | `steps[].expect` | What the page must show afterwards. Required for clicks, keys and page loads. |
+| `steps[].quickAfter`, `steps[].holdMs` | [Quick clicks](#quick-clicks), and how long the expected state must stay. |
 | `steps[].during` | A passing state, such as a loading message. Not seeing it is reported and is no failure. |
 | `steps[].budgetMs`, `budgetMs`, `goal.budgetMs` | Time limits for a step (default 10 s), for the whole journey including the read-back, and for the goal to show. |
 | `steps[].maxRecoveries` | How often a step that was proven not performed may be tried again (default 2). |
@@ -71,6 +72,27 @@ Code: [src/qa/journeys](../src/qa/journeys/JourneyService.ts). Examples for five
 | `teardown` | Steps that clean up. Starts with a navigation. |
 
 Checks are the [workflow step checks](WORKFLOWS.md) (`url`, `title`, `element` by role and name) plus `text` with `contains`, and optionally `absent` or `count`. A drawing area is checked with [`canvas`](#drawing-areas). Say what must *not* show with `absent: true`. To prove that something was submitted once, count it: `count: 1` on a name only this journey uses.
+
+### Quick clicks
+
+People change their mind: they choose one thing and at once another. A page that asks its server each time can then show the answer for the first choice, because it came last. A journey that waits for each result never sees this. `quickAfter` names up to 3 controls that are clicked immediately before the step's own click, without waiting:
+
+```json
+{ "id": "change-mind",
+  "action": { "type": "click", "target": { "role": "button", "name": "Paid invoices" } },
+  "quickAfter": [{ "role": "button", "name": "Open invoices" }],
+  "effect": "view",
+  "expect": [
+    { "kind": "text", "contains": "Invoice 1001" },
+    { "kind": "text", "contains": "Invoice 2001", "absent": true }
+  ] }
+```
+
+- `expect` describes the result of the **last** click. Also name something of the earlier choice that must be `absent`.
+- The expected state must still show after `holdMs`, up to 10 seconds. It is 1 second with `quickAfter`, and 0 otherwise. Raise it when an answer of the site can take longer. `holdMs` also works without quick clicks, for a result that is overwritten later.
+- Both kinds of control must be there before the first click. Only clicks declared `view` are allowed: quick clicks never change data. Every click asks the project and the policy as usual.
+- The clicks are usually 10 to 20 ms apart. If they were more than 100 ms apart, for example because one needed an approval, a good result is **uncertain**, because it does not show how the page handles quick clicks. A wrong result still fails.
+- It finds the problem only when the earlier answer really takes longer. On a site that always answers in the same order it passes.
 
 ### Drawing areas
 
@@ -136,5 +158,6 @@ await journeys.cleanUp(report.runId);                                 // only wh
 ## Tests
 
 - [tests/unit/qa-journeys.test.ts](../tests/unit/qa-journeys.test.ts): the rules, on a fake application with a fake clock.
+- [tests/unit/qa-journey-quick.test.ts](../tests/unit/qa-journey-quick.test.ts) and [tests/e2e/qa-journey-quick.spec.ts](../tests/e2e/qa-journey-quick.spec.ts): quick clicks.
 - [tests/unit/qa-journey-canvas.test.ts](../tests/unit/qa-journey-canvas.test.ts) and [tests/e2e/qa-journey-canvas.spec.ts](../tests/e2e/qa-journey-canvas.spec.ts): drawing areas.
 - [tests/e2e/qa-journeys.spec.ts](../tests/e2e/qa-journeys.spec.ts): the real extension on [synthetic pages](../tests/e2e/fixtures/qa-journeys/pages.js): editor, gallery, player, dashboard and community. Each seeded defect (false success, stale state, duplicate submit and others) has a clean twin that passes with the same definition. The runner itself runs in an extension page there, because no background route exists yet.

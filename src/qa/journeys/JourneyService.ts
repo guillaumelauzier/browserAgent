@@ -168,7 +168,7 @@ export function journeyNeeds(def: JourneyDefinition, extraPages = 0): { actions:
   const asked = new Set<ScopeAction>(['observe', 'navigate', ...allSteps(def).flatMap(scopeActions)]);
   const loads = allSteps(def).filter((s) => ['navigate', 'reload', 'back', 'forward'].includes(s.action.type)).length;
   const pages = 1 + extraPages + loads + (def.goal.readBack ? 1 : 0);
-  return { actions: [...asked], pages, actionCount: pages + allSteps(def).length - loads - allSteps(def).filter((s) => s.action.type === 'scroll').length };
+  return { actions: [...asked], pages, actionCount: pages + allSteps(def).length - loads - allSteps(def).filter((s) => s.action.type === 'scroll').length + allSteps(def).reduce((n, s) => n + (s.quickAfter?.length ?? 0), 0) };
 }
 
 export class JourneyService {
