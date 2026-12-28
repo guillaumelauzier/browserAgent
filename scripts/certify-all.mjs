@@ -13,6 +13,9 @@ const npm = (id, args, requires = [], env = {}) => ({ id, command: 'npm', args, 
 
 // The ordinary E2E run has deliberate opt-in skips; run those synthetic
 // workload/QA modes separately. Rebuild the production extension last.
+const browserBenchmarks = ['tests/perf/selected-profile.perf.test.ts', 'tests/perf/read-scheduler-chromium.perf.test.ts'];
+const perfArgs = ['node_modules/vitest/vitest.mjs', 'run', '-c', 'vitest.perf.config.ts'];
+
 export const stages = [
   npm('typecheck', ['run', 'typecheck']),
   npm('unit-integration', ['test']),
@@ -20,8 +23,10 @@ export const stages = [
   npm('private-data-scan', ['run', 'scan:private']),
   npm('dependency-audit', ['audit', '--audit-level=high']),
   npm('registry-signatures', ['audit', 'signatures']),
-  node('synthetic-performance', ['node_modules/vitest/vitest.mjs', 'run', '-c', 'vitest.perf.config.ts']),
+  node('synthetic-performance', [...perfArgs, ...browserBenchmarks.flatMap(file => ['--exclude', file])]),
   node('chromium-ready', ['--input-type=module', '-e', "import { chromium } from '@playwright/test'; import { accessSync, constants } from 'node:fs'; accessSync(chromium.executablePath(), constants.X_OK);"]),
+  node('chromium-headless-ready', ['--input-type=module', '-e', "import { chromium } from '@playwright/test'; const browser = await chromium.launch({ headless: true }); await browser.close();"]),
+  node('chromium-performance', [...perfArgs, ...browserBenchmarks], ['chromium-headless-ready']),
   npm('installed-extension-e2e', ['run', 'test:e2e'], ['chromium-ready']),
   npm('browser-workloads', ['run', 'bench:workloads'], ['chromium-ready']),
   npm('qa-runtime', ['run', 'bench:qa-runtime'], ['chromium-ready']),

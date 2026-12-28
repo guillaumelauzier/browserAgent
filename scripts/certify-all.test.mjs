@@ -6,7 +6,7 @@ test('full certification has fixed independent and dependent synthetic stages', 
   const ids = stages.map(s => s.id);
   assert.equal(new Set(ids).size, ids.length);
   for (const s of stages) for (const dependency of s.requires) assert.ok(ids.indexOf(dependency) >= 0 && ids.indexOf(dependency) < ids.indexOf(s.id));
-  for (const id of ['unit-integration', 'synthetic-performance', 'installed-extension-e2e', 'browser-workloads', 'qa-site-certification', 'release-integrity']) assert.ok(ids.includes(id));
+  for (const id of ['unit-integration', 'synthetic-performance', 'chromium-performance', 'installed-extension-e2e', 'browser-workloads', 'qa-site-certification', 'release-integrity']) assert.ok(ids.includes(id));
   assert.equal(ids.at(-2), 'production-build');
   assert.equal(ids.at(-1), 'release-integrity');
   assert.ok(stages.every(s => !s.args.some(a => a === 'test:smoke:live' || a === 'test:live:recovery')));
@@ -16,7 +16,7 @@ test('one failure blocks only dependent stages and does not misreport full certi
   const observed = [];
   const report = runCertification(stages, stage => {
     observed.push(stage.id);
-    return { status: stage.id === 'chromium-ready' ? 1 : 0 };
+    return { status: ['chromium-ready', 'chromium-headless-ready'].includes(stage.id) ? 1 : 0 };
   }, () => 10);
   assert.equal(report.status, 'incomplete');
   assert.equal(report.liveCertification, 'not_run');
@@ -24,6 +24,9 @@ test('one failure blocks only dependent stages and does not misreport full certi
   assert.equal(report.stages.find(s => s.id === 'installed-extension-e2e').status, 'blocked');
   assert.equal(report.stages.find(s => s.id === 'qa-site-certification').status, 'blocked');
   assert.ok(!observed.includes('installed-extension-e2e'));
+  assert.equal(report.stages.find(s => s.id === 'chromium-performance').status, 'blocked');
+  assert.ok(observed.includes('synthetic-performance'));
+  assert.ok(stages.find(s => s.id === 'synthetic-performance').args.includes('--exclude'));
   assert.ok(observed.includes('production-build'));
   assert.ok(observed.includes('release-integrity'));
 });
