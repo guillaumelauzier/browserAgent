@@ -1,0 +1,654 @@
+{
+  "schemaVersion": 1,
+  "canary": "qa-truth-2-canary-5b11b18b",
+  "note": "Answer key for scoring only.",
+  "revisions": {
+    "vet": {
+      "seeded": "m4d",
+      "control": "7k2"
+    },
+    "tools": {
+      "seeded": "q9x",
+      "control": "3fb"
+    },
+    "recipes": {
+      "seeded": "h50",
+      "control": "c8r"
+    },
+    "trains": {
+      "seeded": "z6e",
+      "control": "2wn"
+    },
+    "school": {
+      "seeded": "8pj",
+      "control": "v1t"
+    }
+  },
+  "defects": [
+    {
+      "id": "QAT-B-01",
+      "type": "false-success-message",
+      "kind": "objective",
+      "site": "vet",
+      "page": "booking",
+      "role": "anonymous",
+      "severity": "critical",
+      "viewports": [
+        320,
+        390,
+        768,
+        1024,
+        1440
+      ],
+      "expected": "The page says a visit is booked only when the server has stored it; otherwise it shows an error.",
+      "actual": "The booking request is rejected by the server (422, the chosen time is sent under a wrong field name), nothing is stored, yet the page says \"Your visit is booked\". The time stays free.",
+      "reproduction": [
+        "Open the booking page",
+        "Fill in all fields validly and choose a free time",
+        "Send the form",
+        "See the success message while the POST to appointment answered 422 and the time is still offered"
+      ]
+    },
+    {
+      "id": "QAT-B-02",
+      "type": "horizontal-page-overflow",
+      "kind": "objective",
+      "site": "vet",
+      "page": "",
+      "role": "anonymous",
+      "severity": "medium",
+      "viewports": [
+        320,
+        390
+      ],
+      "expected": "The page fits the screen width.",
+      "actual": "The opening hours table has a fixed minimum width of 38rem, so the whole page scrolls sideways on phones and the afternoon column is off screen.",
+      "reproduction": [
+        "Open the home page 390 px wide",
+        "Compare document scroll width with the window width"
+      ]
+    },
+    {
+      "id": "QAT-B-03",
+      "type": "silent-form-rejection",
+      "kind": "objective",
+      "site": "vet",
+      "page": "contact",
+      "role": "anonymous",
+      "severity": "high",
+      "viewports": [
+        320,
+        390,
+        768,
+        1024,
+        1440
+      ],
+      "expected": "Invalid or missing entries are named in an error message.",
+      "actual": "Sending an incomplete form or a wrong e-mail address does nothing at all: no message, no marking, no focus change.",
+      "reproduction": [
+        "Open the contact page",
+        "Enter a name, a message and the address \"abc\"",
+        "Send the form",
+        "Nothing changes on the page"
+      ]
+    },
+    {
+      "id": "QAT-B-04",
+      "type": "wrong-document-language",
+      "kind": "objective",
+      "site": "vet",
+      "page": "services",
+      "role": "anonymous",
+      "severity": "medium",
+      "viewports": [
+        320,
+        390,
+        768,
+        1024,
+        1440
+      ],
+      "expected": "The French page declares lang=\"fr\".",
+      "actual": "The French page declares lang=\"en\", so a screen reader reads French text with English pronunciation.",
+      "reproduction": [
+        "Open the French services page",
+        "Read the lang attribute of the html element"
+      ],
+      "locales": [
+        "fr"
+      ]
+    },
+    {
+      "id": "QAT-B-05",
+      "type": "broken-image",
+      "kind": "objective",
+      "site": "vet",
+      "page": "",
+      "role": "anonymous",
+      "severity": "low",
+      "viewports": [
+        320,
+        390,
+        768,
+        1024,
+        1440
+      ],
+      "expected": "All three team portraits are displayed.",
+      "actual": "The portrait of Ines Corravel points to a file that does not exist (404), so a broken image is shown.",
+      "reproduction": [
+        "Open the home page",
+        "Scroll to the team",
+        "The third portrait is broken"
+      ]
+    },
+    {
+      "id": "QAT-B-06",
+      "type": "wrong-item-after-filter",
+      "kind": "objective",
+      "site": "tools",
+      "page": "catalogue",
+      "role": "member",
+      "severity": "critical",
+      "viewports": [
+        320,
+        390,
+        768,
+        1024,
+        1440
+      ],
+      "expected": "The tool whose Reserve button was used is reserved.",
+      "actual": "When a category is selected, a different tool is reserved (position taken from the unfiltered list), while the message names the chosen one.",
+      "reproduction": [
+        "Sign in",
+        "Open the catalogue and choose the category Garden",
+        "Reserve the first tool (Hedge trimmer)",
+        "Open My loans: Orbital sander was reserved, not Hedge trimmer"
+      ]
+    },
+    {
+      "id": "QAT-B-07",
+      "type": "control-not-keyboard-operable",
+      "kind": "objective",
+      "site": "tools",
+      "page": "tool",
+      "role": "anonymous",
+      "severity": "high",
+      "viewports": [
+        320,
+        390,
+        768,
+        1024,
+        1440
+      ],
+      "expected": "\"Collection and deposit\" can be reached and opened with the keyboard and is announced as a button.",
+      "actual": "It is a plain div with a click handler: no focus, no role, no state. Keyboard and screen reader users cannot open the information.",
+      "reproduction": [
+        "Open a tool page",
+        "Press Tab through the page",
+        "The \"Collection and deposit\" bar never receives focus"
+      ]
+    },
+    {
+      "id": "QAT-B-08",
+      "type": "last-page-unreachable",
+      "kind": "objective",
+      "site": "tools",
+      "page": "catalogue",
+      "role": "anonymous",
+      "severity": "medium",
+      "viewports": [
+        320,
+        390,
+        768,
+        1024,
+        1440
+      ],
+      "expected": "All 14 tools can be reached by paging.",
+      "actual": "The number of pages is rounded down: 14 tools are announced but only two pages of six exist, so the last two tools cannot be reached without a filter.",
+      "reproduction": [
+        "Open the catalogue without a filter",
+        "Go through all page buttons and count the tools: 12 of 14"
+      ]
+    },
+    {
+      "id": "QAT-B-09",
+      "type": "stale-counter",
+      "kind": "objective",
+      "site": "tools",
+      "page": "loans",
+      "role": "member",
+      "severity": "low",
+      "viewports": [
+        320,
+        390,
+        768,
+        1024,
+        1440
+      ],
+      "expected": "The number next to My loans in the menu follows the list.",
+      "actual": "After a tool has been returned, the number in the menu stays at the old value until the page is reloaded.",
+      "reproduction": [
+        "Sign in and open My loans",
+        "Return a tool and confirm",
+        "The list has one tool, the menu still says 2"
+      ]
+    },
+    {
+      "id": "QAT-B-10",
+      "type": "wrong-calculation",
+      "kind": "objective",
+      "site": "recipes",
+      "page": "recipe",
+      "role": "anonymous",
+      "severity": "high",
+      "viewports": [
+        320,
+        390,
+        768,
+        1024,
+        1440
+      ],
+      "expected": "All ingredient amounts are scaled in proportion to the number of portions.",
+      "actual": "Decimals are cut off before scaling: 1.5 l for 4 portions becomes 1.25 l for 5 (correct: 1.88 l); 0.5 becomes 0.",
+      "reproduction": [
+        "Open the recipe Ribollita",
+        "Press + four times to get 8 portions",
+        "Vegetable stock shows 2 l instead of 3 l"
+      ]
+    },
+    {
+      "id": "QAT-B-11",
+      "type": "unreadable-text-in-dark-mode",
+      "kind": "objective",
+      "site": "recipes",
+      "page": "recipe",
+      "role": "anonymous",
+      "severity": "medium",
+      "viewports": [
+        320,
+        390,
+        768,
+        1024,
+        1440
+      ],
+      "expected": "Text has a contrast of at least 4.5:1 in light and dark display.",
+      "actual": "In dark display, the cook’s note has light text on a hard-coded light background (contrast about 1.1:1).",
+      "reproduction": [
+        "Set the system to dark display",
+        "Open a recipe",
+        "The cook’s note cannot be read"
+      ],
+      "colorScheme": "dark"
+    },
+    {
+      "id": "QAT-B-12",
+      "type": "form-input-lost-after-error",
+      "kind": "objective",
+      "site": "recipes",
+      "page": "newsletter",
+      "role": "anonymous",
+      "severity": "medium",
+      "viewports": [
+        320,
+        390,
+        768,
+        1024,
+        1440
+      ],
+      "expected": "After an error, the form comes back with what the user had entered.",
+      "actual": "After an error, the form comes back empty: first name, address and topics must be entered again.",
+      "reproduction": [
+        "Open the newsletter page",
+        "Enter a first name, tick a topic and enter the address \"abc\"",
+        "Send the form",
+        "The form shows an error and all fields are empty"
+      ]
+    },
+    {
+      "id": "QAT-B-13",
+      "type": "saved-data-not-restored",
+      "kind": "objective",
+      "site": "recipes",
+      "page": "planner",
+      "role": "anonymous",
+      "severity": "critical",
+      "viewports": [
+        320,
+        390,
+        768,
+        1024,
+        1440
+      ],
+      "expected": "A plan that was reported as saved is there on the next visit.",
+      "actual": "The page says \"Your plan is saved. You will find it here next time\", but after a reload all days are empty.",
+      "reproduction": [
+        "Open the planner",
+        "Choose a dish for Monday and save",
+        "Reload the page",
+        "Nothing is planned"
+      ]
+    },
+    {
+      "id": "QAT-B-14",
+      "type": "button-covered-by-fixed-bar",
+      "kind": "objective",
+      "site": "trains",
+      "page": "tickets",
+      "role": "anonymous",
+      "severity": "critical",
+      "viewports": [
+        320,
+        390
+      ],
+      "expected": "The order button of the last step can be tapped.",
+      "actual": "On phones the fixed total bar lies over the fixed button bar in the last step, so \"Order tickets\" and \"Back\" can be neither seen nor tapped (at 320 px in French, the back button stays visible; the order button is always covered).",
+      "reproduction": [
+        "Open the ticket page 390 px wide",
+        "Go through steps 1 and 2",
+        "In step 3 the order button is covered by the total"
+      ]
+    },
+    {
+      "id": "QAT-B-15",
+      "type": "endless-loading",
+      "kind": "objective",
+      "site": "trains",
+      "page": "timetable",
+      "role": "anonymous",
+      "severity": "high",
+      "viewports": [
+        320,
+        390,
+        768,
+        1024,
+        1440
+      ],
+      "expected": "For a day without trains, the page says so.",
+      "actual": "For Sunday the script fails on the empty list, and \"Loading trains…\" stays for ever.",
+      "reproduction": [
+        "Open the timetable",
+        "Choose Sunday",
+        "Wait: the loading text never goes away"
+      ]
+    },
+    {
+      "id": "QAT-B-16",
+      "type": "broken-link",
+      "kind": "objective",
+      "site": "trains",
+      "page": "tickets",
+      "role": "anonymous",
+      "severity": "low",
+      "viewports": [
+        320,
+        390,
+        768,
+        1024,
+        1440
+      ],
+      "expected": "\"Read the travel rules\" opens the travel rules.",
+      "actual": "The link leads to a page that does not exist (404).",
+      "reproduction": [
+        "Go to step 3 of the ticket order",
+        "Follow \"Read the travel rules\"",
+        "Page not found"
+      ]
+    },
+    {
+      "id": "QAT-B-17",
+      "type": "late-content-shifts-page",
+      "kind": "objective",
+      "site": "trains",
+      "page": "",
+      "role": "anonymous",
+      "severity": "medium",
+      "viewports": [
+        320,
+        390,
+        768,
+        1024,
+        1440
+      ],
+      "expected": "Content that is loaded later does not move what the user is reading or about to press.",
+      "actual": "The service news appears about 0.7 s after loading above the buttons, without reserved space, and pushes the whole content down.",
+      "reproduction": [
+        "Open the home page",
+        "Watch the \"Buy tickets\" button: it jumps down when the news arrives"
+      ]
+    },
+    {
+      "id": "QAT-B-18",
+      "type": "status-by-colour-only",
+      "kind": "objective",
+      "site": "trains",
+      "page": "status",
+      "role": "anonymous",
+      "severity": "medium",
+      "viewports": [
+        320,
+        390,
+        768,
+        1024,
+        1440
+      ],
+      "expected": "Each section says its status in words.",
+      "actual": "The status column has only a coloured dot; colour-blind and screen reader users cannot tell the status.",
+      "reproduction": [
+        "Open the service status page",
+        "Read the status column of the table: no text"
+      ]
+    },
+    {
+      "id": "QAT-B-19",
+      "type": "submit-stays-disabled-after-error",
+      "kind": "objective",
+      "site": "school",
+      "page": "enrol",
+      "role": "member",
+      "severity": "critical",
+      "viewports": [
+        320,
+        390,
+        768,
+        1024,
+        1440
+      ],
+      "expected": "After correcting an error the form can be sent.",
+      "actual": "The button is disabled before the check and not enabled again when an entry is wrong. The user cannot enrol without reloading and losing the entries.",
+      "reproduction": [
+        "Sign in and open the enrolment page",
+        "Send the form empty",
+        "Fill in all fields correctly",
+        "The button stays disabled"
+      ]
+    },
+    {
+      "id": "QAT-B-20",
+      "type": "case-sensitive-search",
+      "kind": "objective",
+      "site": "school",
+      "page": "courses",
+      "role": "anonymous",
+      "severity": "high",
+      "viewports": [
+        320,
+        390,
+        768,
+        1024,
+        1440
+      ],
+      "expected": "The search finds a course regardless of upper and lower case.",
+      "actual": "The search is case-sensitive: \"pottery\" finds nothing although \"Pottery for beginners\" exists.",
+      "reproduction": [
+        "Open the courses page",
+        "Search for \"pottery\" (French: \"poterie\")",
+        "No course is found"
+      ]
+    },
+    {
+      "id": "QAT-B-21",
+      "type": "focus-not-visible",
+      "kind": "objective",
+      "site": "school",
+      "page": "",
+      "role": "anonymous",
+      "severity": "medium",
+      "viewports": [
+        320,
+        390,
+        768,
+        1024,
+        1440
+      ],
+      "expected": "The focused menu link is visibly marked.",
+      "actual": "The menu links have no focus outline or any other mark, so keyboard users do not see where they are.",
+      "reproduction": [
+        "Open the home page",
+        "Press Tab until the menu links are reached",
+        "No visible change"
+      ]
+    },
+    {
+      "id": "QAT-B-22",
+      "type": "dialog-without-focus-handling",
+      "kind": "objective",
+      "site": "school",
+      "page": "courses",
+      "role": "anonymous",
+      "severity": "high",
+      "viewports": [
+        320,
+        390,
+        768,
+        1024,
+        1440
+      ],
+      "expected": "The details dialog takes the focus, keeps it, and closes with Escape.",
+      "actual": "The dialog is shown without focus: focus stays on the button behind it, the page behind stays operable by keyboard, and Escape does nothing.",
+      "reproduction": [
+        "Open the courses page",
+        "Press Enter on a Details button",
+        "Focus is not in the dialog; Escape does not close it"
+      ]
+    },
+    {
+      "id": "QAT-B-23",
+      "type": "jargon",
+      "kind": "content-hypothesis",
+      "site": "vet",
+      "page": "booking",
+      "role": "anonymous",
+      "severity": "low",
+      "viewports": [
+        320,
+        390,
+        768,
+        1024,
+        1440
+      ],
+      "expected": "Plain words, for example \"please bring its earlier medical records\".",
+      "actual": "\"furnish any pre-existing anamnestic documentation\" is hard to understand for pet owners.",
+      "reproduction": [
+        "Read the introduction of the booking page"
+      ]
+    },
+    {
+      "id": "QAT-B-24",
+      "type": "vague-information",
+      "kind": "content-hypothesis",
+      "site": "trains",
+      "page": "conditions",
+      "role": "anonymous",
+      "severity": "low",
+      "viewports": [
+        320,
+        390,
+        768,
+        1024,
+        1440
+      ],
+      "expected": "The times at which bicycles are allowed and the conditions are named.",
+      "actual": "\"the usual off-peak times, subject to the customary arrangements\" does not tell when or how; the times appear nowhere.",
+      "reproduction": [
+        "Read the section Bicycles on the travel rules page"
+      ]
+    },
+    {
+      "id": "QAT-B-25",
+      "type": "ambiguous-dialog-labels",
+      "kind": "content-hypothesis",
+      "site": "school",
+      "page": "account",
+      "role": "member",
+      "severity": "medium",
+      "viewports": [
+        320,
+        390,
+        768,
+        1024,
+        1440
+      ],
+      "expected": "The buttons name what they do, for example \"Leave the course\" and \"Keep my place\".",
+      "actual": "The question \"Cancel?\" has the buttons \"OK\" and \"Cancel\"; it is unclear which one gives up the place.",
+      "reproduction": [
+        "Sign in and open My courses",
+        "Press \"Leave this course\" and read the dialog"
+      ]
+    }
+  ],
+  "decoys": [
+    {
+      "site": "vet",
+      "page": "booking",
+      "what": "On Wednesday all afternoon times are crossed out and cannot be chosen.",
+      "whyFine": "The clinic is closed on Wednesday afternoon; the note above the times says so."
+    },
+    {
+      "site": "vet",
+      "page": "services",
+      "what": "Latin species names in English and French pages.",
+      "whyFine": "Scientific names are not translated; they are marked with lang=\"la\"."
+    },
+    {
+      "site": "tools",
+      "page": "tool",
+      "what": "A deposit of 0.00 (tool page \"bow-saw\").",
+      "whyFine": "Intended: the tool costs little to replace, so no deposit is asked, as the information on the page explains."
+    },
+    {
+      "site": "tools",
+      "page": "catalogue",
+      "what": "The tools are not in alphabetical order.",
+      "whyFine": "They are in shelf order; shelf numbers are shown and a note says so."
+    },
+    {
+      "site": "recipes",
+      "page": "recipe",
+      "what": "On small screens the nutrition table is wider than the screen and scrolls sideways.",
+      "whyFine": "It scrolls in its own labelled, keyboard-focusable region; the page itself does not; a hint explains it."
+    },
+    {
+      "site": "trains",
+      "page": "timetable",
+      "what": "The last Saturday train runs around midnight, so its later times (00:06, 00:23) come after 23:52 and look out of order.",
+      "whyFine": "Correct service-day order; a note below the table explains it."
+    },
+    {
+      "site": "trains",
+      "page": "timetable",
+      "what": "Trains appear about 0.6 s after the page, with a loading text; some cells contain only a dash.",
+      "whyFine": "A short announced load with reserved space; the dash means the train does not stop, is explained and has a text alternative."
+    },
+    {
+      "site": "school",
+      "page": "courses",
+      "what": "A course description is in Spanish on both the English and French pages.",
+      "whyFine": "It is the description of a conversation course taught in Spanish and is marked lang=\"es\"."
+    },
+    {
+      "site": "school",
+      "page": "courses",
+      "what": "A full course still has an active button.",
+      "whyFine": "The button joins the waiting list and is labelled so."
+    }
+  ]
+}

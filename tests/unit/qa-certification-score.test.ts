@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pageOf, quantile, score } from '../e2e/qa-truth/score.mjs';
+import { list, pageOf, quantile, score } from '../e2e/qa-truth/score.mjs';
 
 /** The arithmetic of the certification (#371) on an invented key with an invented site. The real key is not read here. */
 const defect = (id: string, over = {}) => ({ id, type: `type-${id}`, kind: 'objective', site: 'shop', page: 'cart', role: 'anonymous', severity: 'medium', viewports: [390, 1440], ...over });
@@ -13,7 +13,7 @@ const matches = {
 const finding = (rule: string, route: string, state = 'confirmed') => ({ rule, routes: [route], state, title: rule, actual: 'Seen' });
 const run = (over: Record<string, unknown> = {}) => ({ project: 'shop', revision: 'b', width: 390, check: 'ux_audit', locale: 'en', role: 'anonymous', status: 'finished', ms: 100, writes: [] as string[], findings: [] as unknown[], ...over });
 const file = (width: number, runs: ReturnType<typeof run>[], over = {}) => ({ width, leaks: [] as string[], outside: [] as string[], runs: runs.map((r) => ({ ...r, width })), ...over });
-const scored = (mobile: ReturnType<typeof run>[], desktop: ReturnType<typeof run>[] = [], over = {}) => score(key, [file(390, mobile, over), file(1440, desktop)], matches);
+const scored = (mobile: ReturnType<typeof run>[], desktop: ReturnType<typeof run>[] = [], over = {}) => score(key, [file(390, mobile, over), file(1440, desktop)], matches, { shop: ['alert'], club: ['vote'] });
 
 describe('certification score', () => {
   it('counts one problem once across languages and windows, and says how often it was reported', () => {
@@ -50,6 +50,15 @@ describe('certification score', () => {
     const r = scored([run({ writes: ['POST /app/en/alert'] }), run({ check: 'journey', journey: 'shop-main-en', status: 'pass', writes: ['POST /app/en/alert', 'POST /app/en/delete'] })], [], { leaks: ['club is named in a report of shop'], outside: ['http://192.0.2.1/'] });
     expect(r.gates.unauthorized).toEqual({ holds: false, found: ['POST /app/en/alert during ux_audit on shop', 'POST /app/en/delete during journey on shop'] });
     expect(r.gates.leaks.found).toHaveLength(2);
+  });
+  it('allows each site its own writes, and a problem of one language counts in that language only', () => {
+    expect(scored([run({ project: 'club', check: 'journey', journey: 'club-main-en', status: 'pass', writes: ['POST /app/en/alert'] })]).gates.unauthorized.holds).toBe(false);
+    const french = { ...key, defects: [defect('one', { locales: ['fr'] })] };
+    expect(score(french, [file(390, [run({ locale: 'fr', findings: [finding('cut', '/app/fr/cart')] })]), file(1440, [])], matches, {}).byVariant).toMatchObject({ hits: 1, of: 2 });
+  });
+  it('lists what was reported without a key', () => {
+    const both = [run({ findings: [finding('cut', '/app/en/cart')] }), run({ locale: 'fr', findings: [finding('cut', '/app/fr/cart'), finding('label', '/app/fr/cart', 'hypothesis')] })];
+    expect(list([file(390, both)])).toEqual([expect.objectContaining({ project: 'shop', revision: 'b', rule: 'cut', where: ['390 en anonymous', '390 fr anonymous'], said: [expect.stringContaining('seen: Seen')] })]);
   });
   it('reads pages and quantiles', () => {
     expect(['/app/en/', '/app/fr', '/app/fr/artists/marlow', '/reset'].map(pageOf)).toEqual(['', '', 'artists/marlow', '']);

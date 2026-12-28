@@ -2,8 +2,7 @@
 // changes, and a build marker on every page. The pages are not touched otherwise. Every request is kept, so that a test
 // can ask the server, not the extension, what was done. Loopback only.
 import { createServer } from 'node:http';
-import { QA_SITES } from '../qa-sites/catalog.mjs';
-import { startQaSites } from '../qa-sites/server.mjs';
+import { QA_SITES, startQaSites } from './set.mjs';
 
 /** What the build marker says. It names the revision and nothing else about it. */
 export const buildOf = (revision) => `build-${revision}`;

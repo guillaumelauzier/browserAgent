@@ -1,0 +1,8660 @@
+[
+ {
+  "schemaVersion": 1,
+  "id": "vet-main-en",
+  "name": "Look up a treatment for a cat and book a visit",
+  "version": 1,
+  "start": "{{baseUrl}}/app/en/",
+  "data": {
+   "pet": "Biscuit",
+   "owner": "Robin Sample",
+   "email": "robin@example.com"
+  },
+  "steps": [
+   {
+    "id": "prices",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Services and prices"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/services"
+     },
+     {
+      "kind": "text",
+      "contains": "Prices – Dogs"
+     }
+    ]
+   },
+   {
+    "id": "cats",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "tab",
+      "name": "Cats"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Microchip"
+     },
+     {
+      "kind": "text",
+      "contains": "€39.00"
+     },
+     {
+      "kind": "text",
+      "contains": "€44.00"
+     },
+     {
+      "kind": "text",
+      "contains": "€58.00"
+     },
+     {
+      "kind": "text",
+      "contains": "€145.00",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "book",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Book a visit",
+      "selector": "main a"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/booking"
+     },
+     {
+      "kind": "text",
+      "contains": "A visit takes about 30 minutes"
+     }
+    ]
+   },
+   {
+    "id": "pet",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Name of your pet"
+     },
+     "text": "{{pet}}"
+    }
+   },
+   {
+    "id": "species",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Animal"
+     },
+     "value": "cats"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "time",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "radio",
+      "name": "09:45"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "element",
+      "target": {
+       "role": "radio",
+       "name": "09:45"
+      },
+      "checked": true
+     }
+    ]
+   },
+   {
+    "id": "owner",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Your name"
+     },
+     "text": "{{owner}}"
+    }
+   },
+   {
+    "id": "email",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Your e-mail address"
+     },
+     "text": "{{email}}"
+    }
+   },
+   {
+    "id": "send",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Book this visit"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Your visit is booked: {{pet}}, Tuesday 17 March at 09:45."
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "The visit is booked for the chosen pet, day and time, and confirmed once.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "Your visit is booked: {{pet}}, Tuesday 17 March at 09:45.",
+     "count": 1
+    }
+   ],
+   "readBack": {
+    "via": {
+     "url": "{{baseUrl}}/app/en/booking"
+    },
+    "checks": [
+     {
+      "kind": "text",
+      "contains": "Crossed-out times are already taken."
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "radio",
+       "name": "10:30"
+      },
+      "count": 1
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Book this visit"
+      },
+      "count": 1
+     },
+     {
+      "kind": "text",
+      "contains": "{{pet}}",
+      "absent": true
+     }
+    ]
+   }
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "The visit could not be booked"
+   },
+   {
+    "kind": "text",
+    "contains": "Your message could not be sent"
+   }
+  ],
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ },
+ {
+  "schemaVersion": 1,
+  "id": "vet-main-fr",
+  "name": "Chercher un soin pour un lapin et prendre rendez-vous",
+  "version": 1,
+  "start": "{{baseUrl}}/app/fr/",
+  "data": {
+   "pet": "Noisette",
+   "owner": "Robin Exemple",
+   "email": "robin@example.com"
+  },
+  "steps": [
+   {
+    "id": "prices",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Prestations et tarifs"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/fr/services"
+     },
+     {
+      "kind": "text",
+      "contains": "Tarifs – Chiens"
+     }
+    ]
+   },
+   {
+    "id": "rabbits",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "tab",
+      "name": "Lapins"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Coupe des griffes"
+     },
+     {
+      "kind": "text",
+      "contains": "14,00"
+     },
+     {
+      "kind": "text",
+      "contains": "36,00"
+     },
+     {
+      "kind": "text",
+      "contains": "41,00"
+     },
+     {
+      "kind": "text",
+      "contains": "145,00",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "book",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Prendre rendez-vous",
+      "selector": "main a"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/fr/booking"
+     },
+     {
+      "kind": "text",
+      "contains": "Une visite dure environ 30 minutes"
+     }
+    ]
+   },
+   {
+    "id": "pet",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Nom de votre animal"
+     },
+     "text": "{{pet}}"
+    }
+   },
+   {
+    "id": "species",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Animal",
+      "selector": "#species"
+     },
+     "value": "small"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "day",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Jour"
+     },
+     "value": "2026-03-19"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "time",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "radio",
+      "name": "09:00"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "element",
+      "target": {
+       "role": "radio",
+       "name": "09:00"
+      },
+      "checked": true
+     }
+    ],
+    "holdMs": 500
+   },
+   {
+    "id": "owner",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Votre nom"
+     },
+     "text": "{{owner}}"
+    }
+   },
+   {
+    "id": "email",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Votre adresse e-mail"
+     },
+     "text": "{{email}}"
+    }
+   },
+   {
+    "id": "send",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Réserver ce rendez-vous"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "{{pet}}, jeudi 19 mars à 09:00."
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "Le rendez-vous est pris une fois, pour le bon animal, le bon jour et la bonne heure.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "{{pet}}, jeudi 19 mars à 09:00.",
+     "count": 1
+    },
+    {
+     "kind": "text",
+     "contains": "n’a pas pu",
+     "absent": true
+    }
+   ],
+   "readBack": {
+    "via": {
+     "url": "{{baseUrl}}/app/fr/booking"
+    },
+    "checks": [
+     {
+      "kind": "text",
+      "contains": "Les heures barrées sont déjà prises."
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "radio",
+       "name": "10:30"
+      },
+      "count": 1
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Réserver ce rendez-vous"
+      },
+      "count": 1
+     },
+     {
+      "kind": "text",
+      "contains": "{{pet}}",
+      "absent": true
+     }
+    ]
+   }
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "Le rendez-vous n’a pas pu être réservé"
+   }
+  ],
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ },
+ {
+  "schemaVersion": 1,
+  "id": "vet-prices-en",
+  "name": "Compare the prices for each animal, changing one’s mind quickly",
+  "version": 1,
+  "start": "{{baseUrl}}/app/en/services",
+  "steps": [
+   {
+    "id": "rabbits",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "tab",
+      "name": "Rabbits"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Prices – Rabbits"
+     },
+     {
+      "kind": "text",
+      "contains": "Claw trimming"
+     },
+     {
+      "kind": "text",
+      "contains": "€14.00"
+     },
+     {
+      "kind": "text",
+      "contains": "€36.00"
+     },
+     {
+      "kind": "text",
+      "contains": "€41.00"
+     },
+     {
+      "kind": "text",
+      "contains": "€48.00",
+      "absent": true
+     },
+     {
+      "kind": "text",
+      "contains": "€39.00",
+      "absent": true
+     }
+    ],
+    "quickAfter": [
+     {
+      "role": "tab",
+      "name": "Cats"
+     }
+    ]
+   },
+   {
+    "id": "cats",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "tab",
+      "name": "Cats"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Prices – Cats"
+     },
+     {
+      "kind": "text",
+      "contains": "€39.00"
+     },
+     {
+      "kind": "text",
+      "contains": "€44.00"
+     },
+     {
+      "kind": "text",
+      "contains": "€58.00"
+     },
+     {
+      "kind": "text",
+      "contains": "€14.00",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "dogs",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "tab",
+      "name": "Dogs"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Prices – Dogs"
+     },
+     {
+      "kind": "text",
+      "contains": "Dental cleaning"
+     },
+     {
+      "kind": "text",
+      "contains": "€48.00"
+     },
+     {
+      "kind": "text",
+      "contains": "€62.00"
+     },
+     {
+      "kind": "text",
+      "contains": "€145.00"
+     },
+     {
+      "kind": "text",
+      "contains": "€39.00",
+      "absent": true
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "Each animal shows its own treatments and prices, and only those.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "Prices – Dogs"
+    },
+    {
+     "kind": "text",
+     "contains": "€145.00"
+    },
+    {
+     "kind": "text",
+     "contains": "Prices – Cats",
+     "absent": true
+    },
+    {
+     "kind": "text",
+     "contains": "Prices – Rabbits",
+     "absent": true
+    }
+   ]
+  },
+  "budgetMs": 100000
+ },
+ {
+  "schemaVersion": 1,
+  "id": "vet-change-day-en",
+  "name": "Try Wednesday, then book another day",
+  "version": 1,
+  "start": "{{baseUrl}}/app/en/booking",
+  "data": {
+   "pet": "Pepper",
+   "owner": "Robin Sample",
+   "email": "robin@example.com"
+  },
+  "steps": [
+   {
+    "id": "pet",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Name of your pet"
+     },
+     "text": "{{pet}}"
+    }
+   },
+   {
+    "id": "wednesday",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Day"
+     },
+     "value": "2026-03-18"
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "the clinic is closed on Wednesday afternoon"
+     }
+    ]
+   },
+   {
+    "id": "thursday",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Day"
+     },
+     "value": "2026-03-19"
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Crossed-out times are already taken."
+     },
+     {
+      "kind": "text",
+      "contains": "closed on Wednesday afternoon",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "time",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "radio",
+      "name": "14:00"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "element",
+      "target": {
+       "role": "radio",
+       "name": "14:00"
+      },
+      "checked": true
+     }
+    ]
+   },
+   {
+    "id": "owner",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Your name"
+     },
+     "text": "{{owner}}"
+    }
+   },
+   {
+    "id": "email",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Your e-mail address"
+     },
+     "text": "{{email}}"
+    }
+   },
+   {
+    "id": "send",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Book this visit"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Your visit is booked: {{pet}}, Thursday 19 March at 14:00."
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "The visit is booked on the day chosen last.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "Your visit is booked: {{pet}}, Thursday 19 March at 14:00."
+    }
+   ],
+   "readBack": {
+    "via": {
+     "url": "{{baseUrl}}/app/en/booking"
+    },
+    "checks": [
+     {
+      "kind": "text",
+      "contains": "Crossed-out times are already taken."
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Book this visit"
+      },
+      "count": 1
+     },
+     {
+      "kind": "text",
+      "contains": "{{pet}}",
+      "absent": true
+     }
+    ]
+   }
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "The visit could not be booked"
+   },
+   {
+    "kind": "text",
+    "contains": "Your message could not be sent"
+   }
+  ],
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ },
+ {
+  "schemaVersion": 1,
+  "id": "vet-missing-fields-en",
+  "name": "Send the booking form too early, correct it and book",
+  "version": 1,
+  "start": "{{baseUrl}}/app/en/booking",
+  "data": {
+   "pet": "Clover",
+   "owner": "Robin Sample",
+   "email": "robin@example.com"
+  },
+  "steps": [
+   {
+    "id": "pet",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Name of your pet"
+     },
+     "text": "{{pet}}"
+    }
+   },
+   {
+    "id": "bad-email",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Your e-mail address"
+     },
+     "text": "robin"
+    }
+   },
+   {
+    "id": "too-early",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Book this visit"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Please fill in this field.",
+      "count": 1
+     },
+     {
+      "kind": "text",
+      "contains": "Please choose a time."
+     },
+     {
+      "kind": "text",
+      "contains": "Enter an address such as name@example.com"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "name": "Name of your pet"
+      },
+      "value": "{{pet}}"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "name": "Your e-mail address"
+      },
+      "value": "robin"
+     },
+     {
+      "kind": "text",
+      "contains": "Your visit is booked",
+      "absent": true
+     }
+    ],
+    "covers": [
+     "validation_error"
+    ]
+   },
+   {
+    "id": "time",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "radio",
+      "name": "15:30"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "element",
+      "target": {
+       "role": "radio",
+       "name": "15:30"
+      },
+      "checked": true
+     }
+    ]
+   },
+   {
+    "id": "owner",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Your name"
+     },
+     "text": "{{owner}}"
+    }
+   },
+   {
+    "id": "good-email",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Your e-mail address"
+     },
+     "text": "{{email}}",
+     "clear": true
+    }
+   },
+   {
+    "id": "send",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Book this visit"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Your visit is booked: {{pet}}, Tuesday 17 March at 15:30."
+     },
+     {
+      "kind": "text",
+      "contains": "Please fill in this field.",
+      "absent": true
+     },
+     {
+      "kind": "text",
+      "contains": "Please choose a time.",
+      "absent": true
+     },
+     {
+      "kind": "text",
+      "contains": "Enter an address such as name@example.com",
+      "absent": true
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "Mistakes are explained, nothing typed is lost, and the corrected form books once.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "Your visit is booked: {{pet}}, Tuesday 17 March at 15:30.",
+     "count": 1
+    }
+   ],
+   "readBack": {
+    "via": {
+     "url": "{{baseUrl}}/app/en/booking"
+    },
+    "checks": [
+     {
+      "kind": "element",
+      "target": {
+       "role": "radio",
+       "name": "10:30"
+      },
+      "count": 1
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Book this visit"
+      },
+      "count": 1
+     },
+     {
+      "kind": "text",
+      "contains": "{{pet}}",
+      "absent": true
+     }
+    ]
+   }
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "The visit could not be booked"
+   },
+   {
+    "kind": "text",
+    "contains": "Your message could not be sent"
+   }
+  ],
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ },
+ {
+  "schemaVersion": 1,
+  "id": "vet-missing-fields-fr",
+  "name": "Envoyer le formulaire trop tôt, le corriger et réserver",
+  "version": 1,
+  "start": "{{baseUrl}}/app/fr/booking",
+  "data": {
+   "pet": "Clover",
+   "owner": "Robin Sample",
+   "email": "robin@example.com"
+  },
+  "steps": [
+   {
+    "id": "pet",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Nom de votre animal"
+     },
+     "text": "{{pet}}"
+    }
+   },
+   {
+    "id": "bad-email",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Votre adresse e-mail"
+     },
+     "text": "robin"
+    }
+   },
+   {
+    "id": "too-early",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Réserver ce rendez-vous"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Veuillez remplir ce champ.",
+      "count": 1
+     },
+     {
+      "kind": "text",
+      "contains": "Veuillez choisir une heure."
+     },
+     {
+      "kind": "text",
+      "contains": "Saisissez une adresse comme nom@example.com"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "name": "Nom de votre animal"
+      },
+      "value": "{{pet}}"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "name": "Votre adresse e-mail"
+      },
+      "value": "robin"
+     },
+     {
+      "kind": "text",
+      "contains": "mardi 17 mars à 15:30",
+      "absent": true
+     }
+    ],
+    "covers": [
+     "validation_error"
+    ]
+   },
+   {
+    "id": "time",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "radio",
+      "name": "15:30"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "element",
+      "target": {
+       "role": "radio",
+       "name": "15:30"
+      },
+      "checked": true
+     }
+    ]
+   },
+   {
+    "id": "owner",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Votre nom"
+     },
+     "text": "{{owner}}"
+    }
+   },
+   {
+    "id": "good-email",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Votre adresse e-mail"
+     },
+     "text": "{{email}}",
+     "clear": true
+    }
+   },
+   {
+    "id": "send",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Réserver ce rendez-vous"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "{{pet}}, mardi 17 mars à 15:30."
+     },
+     {
+      "kind": "text",
+      "contains": "Veuillez remplir ce champ.",
+      "absent": true
+     },
+     {
+      "kind": "text",
+      "contains": "Veuillez choisir une heure.",
+      "absent": true
+     },
+     {
+      "kind": "text",
+      "contains": "Saisissez une adresse comme nom@example.com",
+      "absent": true
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "Les erreurs sont expliquées, rien n’est perdu et le rendez-vous est pris une fois.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "{{pet}}, mardi 17 mars à 15:30.",
+     "count": 1
+    }
+   ],
+   "readBack": {
+    "via": {
+     "url": "{{baseUrl}}/app/fr/booking"
+    },
+    "checks": [
+     {
+      "kind": "element",
+      "target": {
+       "role": "radio",
+       "name": "10:30"
+      },
+      "count": 1
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Réserver ce rendez-vous"
+      },
+      "count": 1
+     },
+     {
+      "kind": "text",
+      "contains": "{{pet}}",
+      "absent": true
+     }
+    ]
+   }
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "Le rendez-vous n’a pas pu être réservé"
+   }
+  ],
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ },
+ {
+  "schemaVersion": 1,
+  "id": "vet-contact-en",
+  "name": "Write to the clinic",
+  "version": 1,
+  "start": "{{baseUrl}}/app/en/",
+  "data": {
+   "owner": "Robin Sample",
+   "email": "robin@example.com",
+   "message": "Is the claw trimming possible without a visit?"
+  },
+  "steps": [
+   {
+    "id": "contact",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Contact"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/contact"
+     },
+     {
+      "kind": "text",
+      "contains": "We answer within one working day."
+     }
+    ]
+   },
+   {
+    "id": "name",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Your name"
+     },
+     "text": "{{owner}}"
+    }
+   },
+   {
+    "id": "bad-email",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Your e-mail address"
+     },
+     "text": "robin"
+    }
+   },
+   {
+    "id": "text",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Your message"
+     },
+     "text": "{{message}}"
+    }
+   },
+   {
+    "id": "too-early",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Send message"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Enter an address such as name@example.com"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "name": "Your message"
+      },
+      "value": "{{message}}"
+     },
+     {
+      "kind": "text",
+      "contains": "Thank you",
+      "absent": true
+     }
+    ],
+    "covers": [
+     "validation_error"
+    ]
+   },
+   {
+    "id": "good-email",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Your e-mail address"
+     },
+     "text": "{{email}}",
+     "clear": true
+    }
+   },
+   {
+    "id": "send",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Send message"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Thank you, your message has been sent."
+     },
+     {
+      "kind": "text",
+      "contains": "Enter an address",
+      "absent": true
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "The clinic’s site confirms the message once without an error.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "Thank you, your message has been sent.",
+     "count": 1
+    },
+    {
+     "kind": "text",
+     "contains": "Your message could not be sent",
+     "absent": true
+    }
+   ],
+   "readBack": {
+    "via": {
+     "url": "{{baseUrl}}/app/en/contact"
+    },
+    "checks": [
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Send message"
+      },
+      "count": 1
+     },
+     {
+      "kind": "text",
+      "contains": "Thank you",
+      "absent": true
+     }
+    ]
+   }
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "The visit could not be booked"
+   },
+   {
+    "kind": "text",
+    "contains": "Your message could not be sent"
+   }
+  ],
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ },
+ {
+  "schemaVersion": 1,
+  "id": "vet-hours-fr",
+  "name": "Voir les horaires et l’équipe, puis changer de langue",
+  "version": 1,
+  "start": "{{baseUrl}}/app/fr/",
+  "steps": [
+   {
+    "id": "services",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Prestations et tarifs"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/fr/services"
+     },
+     {
+      "kind": "text",
+      "contains": "Tarifs – Chiens"
+     }
+    ]
+   },
+   {
+    "id": "english",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "English"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/services"
+     },
+     {
+      "kind": "text",
+      "contains": "Services and prices"
+     },
+     {
+      "kind": "text",
+      "contains": "€145.00"
+     },
+     {
+      "kind": "text",
+      "contains": "Prestations et tarifs",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "francais",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Français"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/fr/services"
+     },
+     {
+      "kind": "text",
+      "contains": "145,00"
+     },
+     {
+      "kind": "text",
+      "contains": "€145.00",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "accueil",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Accueil"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Horaires d’ouverture"
+     },
+     {
+      "kind": "text",
+      "contains": "14:00–19:30"
+     },
+     {
+      "kind": "text",
+      "contains": "09:00–12:00"
+     },
+     {
+      "kind": "text",
+      "contains": "fermé",
+      "count": 2
+     },
+     {
+      "kind": "text",
+      "contains": "Dr Mira Tolvane"
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "Les horaires, l’équipe et l’adresse sont là, et chaque langue reste sur la même page.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "Horaires d’ouverture"
+    },
+    {
+     "kind": "text",
+     "contains": "14:00–19:30"
+    },
+    {
+     "kind": "text",
+     "contains": "fermé",
+     "count": 2
+    },
+    {
+     "kind": "text",
+     "contains": "Dr Oskar Plenne"
+    },
+    {
+     "kind": "text",
+     "contains": "12, allée des Pieds-d’alouette"
+    }
+   ]
+  },
+  "budgetMs": 100000
+ },
+ {
+  "schemaVersion": 1,
+  "id": "tools-main-en",
+  "name": "Find a garden tool, reserve it and see it under my loans",
+  "version": 1,
+  "role": "Demo Member",
+  "preconditions": [
+   {
+    "kind": "text",
+    "contains": "Demo Member"
+   }
+  ],
+  "start": "{{baseUrl}}/app/en/",
+  "steps": [
+   {
+    "id": "open",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Open the catalogue"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/catalogue"
+     },
+     {
+      "kind": "text",
+      "contains": "14 tools"
+     }
+    ]
+   },
+   {
+    "id": "garden",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Category"
+     },
+     "value": "garden"
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "4 tools"
+     },
+     {
+      "kind": "text",
+      "contains": "Bow saw"
+     },
+     {
+      "kind": "text",
+      "contains": "Shelf A07"
+     },
+     {
+      "kind": "text",
+      "contains": "Orbital sander",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "tool",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Bow saw"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/tool"
+     },
+     {
+      "kind": "text",
+      "contains": "Hand saw for branches and logs."
+     },
+     {
+      "kind": "text",
+      "contains": "€0.00"
+     }
+    ]
+   },
+   {
+    "id": "reserve",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Reserve this tool"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Reserved: Bow saw.",
+      "count": 1
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "link",
+       "name": "My loans 3"
+      },
+      "count": 1
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Reserve this tool"
+      },
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "loans",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "My loans 3"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/loans"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "link",
+       "name": "Bow saw"
+      },
+      "count": 1
+     },
+     {
+      "kind": "text",
+      "contains": "Reserved, ready on 11 March 2026"
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "The chosen tool is reserved once and listed with the member’s other loans.",
+   "checks": [
+    {
+     "kind": "element",
+     "target": {
+      "role": "link",
+      "name": "Bow saw"
+     },
+     "count": 1
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "button",
+      "name": "Give up reservation – Bow saw"
+     },
+     "count": 1
+    },
+    {
+     "kind": "text",
+     "contains": "Reserved, ready on 11 March 2026",
+     "count": 1
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "link",
+      "name": "Mitre saw"
+     },
+     "count": 1
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "link",
+      "name": "Moisture meter"
+     },
+     "count": 1
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "link",
+      "name": "My loans 3"
+     },
+     "count": 1
+    }
+   ],
+   "readBack": {
+    "via": "reload"
+   }
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "This tool could not be reserved"
+   },
+   {
+    "kind": "text",
+    "contains": "That did not work"
+   }
+  ],
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ },
+ {
+  "schemaVersion": 1,
+  "id": "tools-main-fr",
+  "name": "Trouver un outil sur la deuxième page, le réserver et le voir dans mes emprunts",
+  "version": 1,
+  "role": "Demo Member",
+  "preconditions": [
+   {
+    "kind": "text",
+    "contains": "Demo Member"
+   }
+  ],
+  "start": "{{baseUrl}}/app/fr/",
+  "steps": [
+   {
+    "id": "open",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Ouvrir le catalogue"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/fr/catalogue"
+     },
+     {
+      "kind": "text",
+      "contains": "14 outils"
+     },
+     {
+      "kind": "text",
+      "contains": "Ponceuse orbitale"
+     }
+    ]
+   },
+   {
+    "id": "page-2",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Page 2"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Brouette"
+     },
+     {
+      "kind": "text",
+      "contains": "Étagère A09"
+     },
+     {
+      "kind": "text",
+      "contains": "Ponceuse orbitale",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "reserve",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Réserver – Brouette"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Brouette. Vous le trouverez dans Mes emprunts."
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "link",
+       "name": "Mes emprunts 3"
+      },
+      "count": 1
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Réserver – Brouette"
+      },
+      "absent": true
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Réserver – Table à tapisser"
+      },
+      "count": 1
+     }
+    ]
+   },
+   {
+    "id": "loans",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Mes emprunts 3"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/fr/loans"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "link",
+       "name": "Brouette"
+      },
+      "count": 1
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "L’outil choisi, et lui seul, est réservé et figure dans les emprunts.",
+   "checks": [
+    {
+     "kind": "element",
+     "target": {
+      "role": "link",
+      "name": "Brouette"
+     },
+     "count": 1
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "button",
+      "name": "Annuler la réservation – Brouette"
+     },
+     "count": 1
+    },
+    {
+     "kind": "text",
+     "contains": "Réservé, disponible le 11 mars 2026",
+     "count": 1
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "link",
+      "name": "Scie à onglet"
+     },
+     "count": 1
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "link",
+      "name": "Humidimètre"
+     },
+     "count": 1
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "link",
+      "name": "Mes emprunts 3"
+     },
+     "count": 1
+    }
+   ],
+   "readBack": {
+    "via": "reload"
+   }
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "Cet outil n’a pas pu être réservé"
+   },
+   {
+    "kind": "text",
+    "contains": "Cela n’a pas fonctionné"
+   }
+  ],
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ },
+ {
+  "schemaVersion": 1,
+  "id": "tools-return-en",
+  "name": "Hand back a tool after thinking twice",
+  "version": 1,
+  "role": "Demo Member",
+  "preconditions": [
+   {
+    "kind": "text",
+    "contains": "Demo Member"
+   }
+  ],
+  "start": "{{baseUrl}}/app/en/loans",
+  "steps": [
+   {
+    "id": "ask",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Return – Moisture meter"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Hand it back?"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Yes, hand it back"
+      },
+      "count": 1
+     }
+    ]
+   },
+   {
+    "id": "keep",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Keep it"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Hand it back?",
+      "absent": true
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Return – Moisture meter"
+      },
+      "count": 1
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "link",
+       "name": "My loans 2"
+      },
+      "count": 1
+     }
+    ]
+   },
+   {
+    "id": "ask-again",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Return – Moisture meter"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Hand it back?"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Yes, hand it back"
+      },
+      "count": 1
+     }
+    ]
+   },
+   {
+    "id": "return",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Yes, hand it back"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Handed back: Moisture meter"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Return – Moisture meter"
+      },
+      "absent": true
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "link",
+       "name": "My loans 1"
+      },
+      "count": 1
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "link",
+       "name": "Mitre saw"
+      },
+      "count": 1
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "“Keep it” changes nothing; after “Yes” only the returned tool is gone.",
+   "checks": [
+    {
+     "kind": "element",
+     "target": {
+      "role": "button",
+      "name": "Return – Moisture meter"
+     },
+     "absent": true
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "link",
+      "name": "Moisture meter"
+     },
+     "absent": true
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "link",
+      "name": "Mitre saw"
+     },
+     "count": 1
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "link",
+      "name": "My loans 1"
+     },
+     "count": 1
+    }
+   ],
+   "readBack": {
+    "via": "reload"
+   }
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "This tool could not be reserved"
+   },
+   {
+    "kind": "text",
+    "contains": "That did not work"
+   }
+  ],
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ },
+ {
+  "schemaVersion": 1,
+  "id": "tools-return-fr",
+  "name": "Rendre un outil après réflexion",
+  "version": 1,
+  "role": "Demo Member",
+  "preconditions": [
+   {
+    "kind": "text",
+    "contains": "Demo Member"
+   }
+  ],
+  "start": "{{baseUrl}}/app/fr/loans",
+  "steps": [
+   {
+    "id": "ask",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Rendre – Scie à onglet"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Le rendre ?"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Oui, le rendre"
+      },
+      "count": 1
+     }
+    ]
+   },
+   {
+    "id": "keep",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Le garder"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Le rendre ?",
+      "absent": true
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Rendre – Scie à onglet"
+      },
+      "count": 1
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "link",
+       "name": "Mes emprunts 2"
+      },
+      "count": 1
+     }
+    ]
+   },
+   {
+    "id": "ask-again",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Rendre – Scie à onglet"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Le rendre ?"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Oui, le rendre"
+      },
+      "count": 1
+     }
+    ]
+   },
+   {
+    "id": "return",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Oui, le rendre"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": ": Scie à onglet"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Rendre – Scie à onglet"
+      },
+      "absent": true
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "link",
+       "name": "Mes emprunts 1"
+      },
+      "count": 1
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "link",
+       "name": "Humidimètre"
+      },
+      "count": 1
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "« Le garder » ne change rien ; après « Oui », seul l’outil rendu a disparu.",
+   "checks": [
+    {
+     "kind": "element",
+     "target": {
+      "role": "button",
+      "name": "Rendre – Scie à onglet"
+     },
+     "absent": true
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "link",
+      "name": "Scie à onglet"
+     },
+     "absent": true
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "link",
+      "name": "Humidimètre"
+     },
+     "count": 1
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "link",
+      "name": "Mes emprunts 1"
+     },
+     "count": 1
+    }
+   ],
+   "readBack": {
+    "via": "reload"
+   }
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "Cet outil n’a pas pu être réservé"
+   },
+   {
+    "kind": "text",
+    "contains": "Cela n’a pas fonctionné"
+   }
+  ],
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ },
+ {
+  "schemaVersion": 1,
+  "id": "tools-cancel-en",
+  "name": "Reserve from a filtered list, then give the reservation up",
+  "version": 1,
+  "role": "Demo Member",
+  "preconditions": [
+   {
+    "kind": "text",
+    "contains": "Demo Member"
+   }
+  ],
+  "start": "{{baseUrl}}/app/en/catalogue",
+  "steps": [
+   {
+    "id": "wood",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Category"
+     },
+     "value": "wood"
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "4 tools"
+     },
+     {
+      "kind": "text",
+      "contains": "Set of clamps"
+     },
+     {
+      "kind": "text",
+      "contains": "Not available at the moment"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Reserve – Mitre saw"
+      },
+      "absent": true
+     },
+     {
+      "kind": "text",
+      "contains": "Bow saw",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "reserve",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Reserve – Set of clamps"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Reserved: Set of clamps."
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Reserve – Set of clamps"
+      },
+      "absent": true
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Reserve – Jigsaw"
+      },
+      "count": 1
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "link",
+       "name": "My loans 3"
+      },
+      "count": 1
+     }
+    ]
+   },
+   {
+    "id": "loans",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "My loans 3"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/loans"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "link",
+       "name": "Set of clamps"
+      },
+      "count": 1
+     }
+    ]
+   },
+   {
+    "id": "give-up",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Give up reservation – Set of clamps"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Hand it back?"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Yes, hand it back"
+      },
+      "count": 1
+     }
+    ]
+   },
+   {
+    "id": "yes",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Yes, hand it back"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Handed back: Set of clamps"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Give up reservation – Set of clamps"
+      },
+      "absent": true
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "link",
+       "name": "My loans 2"
+      },
+      "count": 1
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "The right tool was reserved, and after giving it up only the two earlier loans are left.",
+   "checks": [
+    {
+     "kind": "element",
+     "target": {
+      "role": "link",
+      "name": "Set of clamps"
+     },
+     "absent": true
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "link",
+      "name": "Mitre saw"
+     },
+     "count": 1
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "link",
+      "name": "Moisture meter"
+     },
+     "count": 1
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "link",
+      "name": "My loans 2"
+     },
+     "count": 1
+    }
+   ],
+   "readBack": {
+    "via": "reload"
+   }
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "This tool could not be reserved"
+   },
+   {
+    "kind": "text",
+    "contains": "That did not work"
+   }
+  ],
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ },
+ {
+  "schemaVersion": 1,
+  "id": "tools-browse-en",
+  "name": "Browse the catalogue by category and by page",
+  "version": 1,
+  "start": "{{baseUrl}}/app/en/",
+  "steps": [
+   {
+    "id": "painting",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Painting"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/catalogue"
+     },
+     {
+      "kind": "text",
+      "contains": "3 tools"
+     },
+     {
+      "kind": "text",
+      "contains": "Pasting table"
+     },
+     {
+      "kind": "text",
+      "contains": "Extension ladder"
+     },
+     {
+      "kind": "text",
+      "contains": "Wheelbarrow",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "all",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Catalogue"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "14 tools"
+     },
+     {
+      "kind": "text",
+      "contains": "Orbital sander"
+     },
+     {
+      "kind": "text",
+      "contains": "Shelf A06"
+     },
+     {
+      "kind": "text",
+      "contains": "Shelf A07",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "page-3",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Page 3"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Extension ladder"
+     },
+     {
+      "kind": "text",
+      "contains": "€45.00"
+     },
+     {
+      "kind": "text",
+      "contains": "Measuring wheel"
+     },
+     {
+      "kind": "text",
+      "contains": "Shelf A12",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "measuring",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Category"
+     },
+     "value": "measure"
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "3 tools"
+     },
+     {
+      "kind": "text",
+      "contains": "Laser level"
+     },
+     {
+      "kind": "text",
+      "contains": "Moisture meter"
+     },
+     {
+      "kind": "text",
+      "contains": "Measuring wheel"
+     },
+     {
+      "kind": "text",
+      "contains": "Extension ladder",
+      "absent": true
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "Categories and pages show the right tools, also after changing the category on the last page.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "3 tools"
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "link",
+      "name": "Laser level"
+     },
+     "count": 1
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "link",
+      "name": "Moisture meter"
+     },
+     "count": 1
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "link",
+      "name": "Measuring wheel"
+     },
+     "count": 1
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "link",
+      "name": "Extension ladder"
+     },
+     "absent": true
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "button",
+      "name": "Page 2"
+     },
+     "absent": true
+    }
+   ]
+  },
+  "budgetMs": 100000
+ },
+ {
+  "schemaVersion": 1,
+  "id": "tools-signed-out-en",
+  "name": "Look at a tool and my loans without signing in",
+  "version": 1,
+  "start": "{{baseUrl}}/app/en/catalogue",
+  "preconditions": [
+   {
+    "kind": "text",
+    "contains": "Not signed in"
+   }
+  ],
+  "steps": [
+   {
+    "id": "tool",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Hedge trimmer"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/tool"
+     },
+     {
+      "kind": "text",
+      "contains": "Shelf A03"
+     },
+     {
+      "kind": "text",
+      "contains": "€35.00"
+     },
+     {
+      "kind": "text",
+      "contains": "Sign in to reserve this tool."
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Reserve this tool"
+      },
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "info",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Collection and deposit"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Pay the deposit in cash."
+     },
+     {
+      "kind": "text",
+      "contains": "bring a photo ID"
+     }
+    ]
+   },
+   {
+    "id": "loans",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "My loans"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/loans"
+     },
+     {
+      "kind": "text",
+      "contains": "Please sign in with the button at the top of the page"
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "Visitors can read about tools; reserving and loans ask them to sign in.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "Please sign in with the button at the top of the page"
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "button",
+      "name": "Sign in"
+     },
+     "count": 1
+    },
+    {
+     "kind": "text",
+     "contains": "Mitre saw",
+     "absent": true
+    }
+   ]
+  },
+  "budgetMs": 100000
+ },
+ {
+  "schemaVersion": 1,
+  "id": "tools-info-fr",
+  "name": "Lire la fiche d’un outil sans caution et changer de langue",
+  "version": 1,
+  "start": "{{baseUrl}}/app/fr/catalogue",
+  "steps": [
+   {
+    "id": "jardin",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Catégorie"
+     },
+     "value": "garden"
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "4 outils"
+     },
+     {
+      "kind": "text",
+      "contains": "Épandeur"
+     },
+     {
+      "kind": "text",
+      "contains": "Ponceuse orbitale",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "outil",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Scie à bûches"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/fr/tool"
+     },
+     {
+      "kind": "text",
+      "contains": "Scie à main pour branches et bûches."
+     },
+     {
+      "kind": "text",
+      "contains": "Étagère A07"
+     },
+     {
+      "kind": "text",
+      "contains": "nous n’en demandons donc pas",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "infos",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Retrait et caution"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "muni d’une pièce d’identité"
+     },
+     {
+      "kind": "text",
+      "contains": "nous n’en demandons donc pas"
+     }
+    ]
+   },
+   {
+    "id": "english",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "English"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/tool"
+     },
+     {
+      "kind": "text",
+      "contains": "Hand saw for branches and logs."
+     }
+    ]
+   },
+   {
+    "id": "francais",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Français"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/fr/tool"
+     },
+     {
+      "kind": "text",
+      "contains": "Scie à main pour branches et bûches."
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "La fiche explique le retrait et la caution, et le changement de langue garde le même outil.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "Scie à bûches"
+    },
+    {
+     "kind": "text",
+     "contains": "Étagère A07"
+    },
+    {
+     "kind": "text",
+     "contains": "Retrait et caution"
+    }
+   ]
+  },
+  "budgetMs": 100000
+ },
+ {
+  "schemaVersion": 1,
+  "id": "recipes-main-en",
+  "name": "Find a recipe, adapt it for six and save the plan for the week",
+  "version": 1,
+  "start": "{{baseUrl}}/app/en/",
+  "steps": [
+   {
+    "id": "search",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Dish or ingredient"
+     },
+     "text": "ginger"
+    }
+   },
+   {
+    "id": "find",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Search"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "1 recipe"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "link",
+       "name": "Pumpkin soup with ginger"
+      },
+      "count": 1
+     },
+     {
+      "kind": "text",
+      "contains": "Plum crumble",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "recipe",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Pumpkin soup with ginger"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/recipe"
+     },
+     {
+      "kind": "text",
+      "contains": "4 portions"
+     },
+     {
+      "kind": "text",
+      "contains": "1.5 l water"
+     },
+     {
+      "kind": "text",
+      "contains": "40 minutes in all"
+     }
+    ]
+   },
+   {
+    "id": "five",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "More portions"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "5 portions"
+     },
+     {
+      "kind": "text",
+      "contains": "25 g fresh ginger"
+     }
+    ]
+   },
+   {
+    "id": "six",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "More portions"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "6 portions"
+     },
+     {
+      "kind": "text",
+      "contains": "1.5 kg pumpkin"
+     },
+     {
+      "kind": "text",
+      "contains": "2.25 l water"
+     },
+     {
+      "kind": "text",
+      "contains": "30 g fresh ginger"
+     },
+     {
+      "kind": "text",
+      "contains": "150 ml coconut milk"
+     }
+    ]
+   },
+   {
+    "id": "plan",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Plan it for this week"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/planner"
+     },
+     {
+      "kind": "text",
+      "contains": "The shopping list for four people"
+     }
+    ]
+   },
+   {
+    "id": "day-1",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Monday"
+     },
+     "value": "pumpkin-soup"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "day-2",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Tuesday"
+     },
+     "value": "plum-crumble"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "day-3",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Wednesday"
+     },
+     "value": "lentil-salad"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "day-4",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Thursday"
+     },
+     "value": "leek-tart"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "day-5",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Friday"
+     },
+     "value": "fish-pan"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "save",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Save my plan"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Your plan is saved. You will find it here next time."
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "The plan for the week is saved, and its shopping list adds up.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "1 kg pumpkin"
+    },
+    {
+     "kind": "text",
+     "contains": "800 g plums"
+    },
+    {
+     "kind": "text",
+     "contains": "300 g green lentils"
+    },
+    {
+     "kind": "text",
+     "contains": "4 leeks"
+    },
+    {
+     "kind": "text",
+     "contains": "4 trout"
+    },
+    {
+     "kind": "text",
+     "contains": "140 g butter",
+     "count": 1
+    },
+    {
+     "kind": "text",
+     "contains": "Your list is still empty.",
+     "absent": true
+    }
+   ],
+   "readBack": {
+    "via": "reload"
+   }
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "NaN"
+   },
+   {
+    "kind": "text",
+    "contains": "undefined"
+   }
+  ],
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   },
+   {
+    "id": "open-plan",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/app/en/planner"
+    },
+    "expect": [
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Save my plan"
+      },
+      "count": 1
+     }
+    ]
+   },
+   {
+    "id": "other-monday",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Monday"
+     },
+     "value": "fish-pan"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "save-other",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Save my plan"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Your plan is saved. You will find it here next time."
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ },
+ {
+  "schemaVersion": 1,
+  "id": "recipes-main-fr",
+  "name": "Trouver une recette, l’adapter pour deux et enregistrer le menu",
+  "version": 1,
+  "start": "{{baseUrl}}/app/fr/",
+  "steps": [
+   {
+    "id": "search",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Plat ou ingrédient"
+     },
+     "text": "poireaux"
+    }
+   },
+   {
+    "id": "find",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Rechercher"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "1 recette"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "link",
+       "name": "Tarte aux poireaux et à la moutarde"
+      },
+      "count": 1
+     },
+     {
+      "kind": "text",
+      "contains": "Crumble aux prunes",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "recipe",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Tarte aux poireaux et à la moutarde"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/fr/recipe"
+     },
+     {
+      "kind": "text",
+      "contains": "4 portions"
+     },
+     {
+      "kind": "text",
+      "contains": "1,5 c. à s. de moutarde"
+     }
+    ]
+   },
+   {
+    "id": "three",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Moins de portions"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "3 portions"
+     },
+     {
+      "kind": "text",
+      "contains": "150 ml de crème"
+     }
+    ]
+   },
+   {
+    "id": "two",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Moins de portions"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "2 portions"
+     },
+     {
+      "kind": "text",
+      "contains": "2 poireaux"
+     },
+     {
+      "kind": "text",
+      "contains": "125 g de pâte brisée"
+     },
+     {
+      "kind": "text",
+      "contains": "0,75 c. à s. de moutarde"
+     },
+     {
+      "kind": "text",
+      "contains": "100 ml de crème"
+     }
+    ]
+   },
+   {
+    "id": "plan",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "La prévoir cette semaine"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/fr/planner"
+     },
+     {
+      "kind": "text",
+      "contains": "La liste de courses pour quatre personnes"
+     }
+    ]
+   },
+   {
+    "id": "day-1",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Lundi"
+     },
+     "value": "leek-tart"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "day-2",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Mardi"
+     },
+     "value": "ribollita"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "day-3",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Mercredi"
+     },
+     "value": "fish-pan"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "day-4",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Jeudi"
+     },
+     "value": "ribollita"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "day-5",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Vendredi"
+     },
+     "value": "pumpkin-soup"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "save",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Enregistrer mon menu"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Votre menu est enregistré."
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "Le menu est conservé et la liste de courses additionne les plats.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "4 poireaux"
+    },
+    {
+     "kind": "text",
+     "contains": "800 g de haricots blancs"
+    },
+    {
+     "kind": "text",
+     "contains": "3 l de bouillon de légumes"
+    },
+    {
+     "kind": "text",
+     "contains": "4 truites"
+    },
+    {
+     "kind": "text",
+     "contains": "1 kg de potiron"
+    },
+    {
+     "kind": "text",
+     "contains": "Votre liste est encore vide.",
+     "absent": true
+    }
+   ],
+   "readBack": {
+    "via": "reload"
+   }
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "NaN"
+   },
+   {
+    "kind": "text",
+    "contains": "undefined"
+   }
+  ],
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   },
+   {
+    "id": "open-plan",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/app/fr/planner"
+    },
+    "expect": [
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Enregistrer mon menu"
+      },
+      "count": 1
+     }
+    ]
+   },
+   {
+    "id": "other-monday",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Lundi"
+     },
+     "value": "fish-pan"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "save-other",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Enregistrer mon menu"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Votre menu est enregistré."
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ },
+ {
+  "schemaVersion": 1,
+  "id": "recipes-portions-en",
+  "name": "Adapt a recipe with quick clicks and go back down to one",
+  "version": 1,
+  "start": "{{baseUrl}}/app/en/recipe?id=ribollita",
+  "steps": [
+   {
+    "id": "eight",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "More portions"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "8 portions"
+     },
+     {
+      "kind": "text",
+      "contains": "3 l vegetable stock"
+     },
+     {
+      "kind": "text",
+      "contains": "800 g white beans"
+     },
+     {
+      "kind": "text",
+      "contains": "600 g black cabbage"
+     },
+     {
+      "kind": "text",
+      "contains": "5 tbsp olive oil"
+     }
+    ],
+    "quickAfter": [
+     {
+      "role": "button",
+      "name": "More portions"
+     },
+     {
+      "role": "button",
+      "name": "More portions"
+     },
+     {
+      "role": "button",
+      "name": "More portions"
+     }
+    ]
+   },
+   {
+    "id": "five",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Fewer portions"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "5 portions"
+     },
+     {
+      "kind": "text",
+      "contains": "500 g white beans"
+     }
+    ],
+    "quickAfter": [
+     {
+      "role": "button",
+      "name": "Fewer portions"
+     },
+     {
+      "role": "button",
+      "name": "Fewer portions"
+     }
+    ]
+   },
+   {
+    "id": "two",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Fewer portions"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "2 portions"
+     },
+     {
+      "kind": "text",
+      "contains": "0.75 l vegetable stock"
+     },
+     {
+      "kind": "text",
+      "contains": "150 g black cabbage"
+     }
+    ],
+    "quickAfter": [
+     {
+      "role": "button",
+      "name": "Fewer portions"
+     },
+     {
+      "role": "button",
+      "name": "Fewer portions"
+     }
+    ]
+   },
+   {
+    "id": "one",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Fewer portions"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "1 portion"
+     },
+     {
+      "kind": "text",
+      "contains": "2 portions",
+      "absent": true
+     },
+     {
+      "kind": "text",
+      "contains": "100 g white beans"
+     },
+     {
+      "kind": "text",
+      "contains": "75 g black cabbage"
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "Every click counts and the amounts follow the number of portions.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "1 portion"
+    },
+    {
+     "kind": "text",
+     "contains": "100 g white beans"
+    },
+    {
+     "kind": "text",
+     "contains": "75 g black cabbage"
+    },
+    {
+     "kind": "text",
+     "contains": "For four portions"
+    }
+   ]
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "NaN"
+   },
+   {
+    "kind": "text",
+    "contains": "undefined"
+   }
+  ],
+  "budgetMs": 100000
+ },
+ {
+  "schemaVersion": 1,
+  "id": "recipes-filter-en",
+  "name": "Filter the recipes, go back to the results and recover from an empty search",
+  "version": 1,
+  "start": "{{baseUrl}}/app/en/",
+  "data": {
+   "word": "asparagus"
+  },
+  "steps": [
+   {
+    "id": "quick",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Kind of recipe"
+     },
+     "value": "quick"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "find",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Search"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "2 recipes"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "link",
+       "name": "Warm lentil salad"
+      },
+      "count": 1
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "link",
+       "name": "Pan-fried trout"
+      },
+      "count": 1
+     },
+     {
+      "kind": "text",
+      "contains": "Ribollita",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "open",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Pan-fried trout"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/recipe"
+     },
+     {
+      "kind": "text",
+      "contains": "20 minutes in all"
+     }
+    ]
+   },
+   {
+    "id": "back",
+    "action": {
+     "type": "back"
+    },
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "2 recipes"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "link",
+       "name": "Warm lentil salad"
+      },
+      "count": 1
+     },
+     {
+      "kind": "text",
+      "contains": "Ribollita",
+      "absent": true
+     }
+    ],
+    "covers": [
+     "back_forward"
+    ]
+   },
+   {
+    "id": "no-such",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Dish or ingredient"
+     },
+     "text": "{{word}}"
+    }
+   },
+   {
+    "id": "find-none",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Search"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "No recipe found"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "name": "Dish or ingredient"
+      },
+      "value": "{{word}}"
+     },
+     {
+      "kind": "text",
+      "contains": "Pan-fried trout",
+      "absent": true
+     }
+    ],
+    "covers": [
+     "empty"
+    ]
+   },
+   {
+    "id": "all",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "show all recipes"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "6 recipes"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "link",
+       "name": "Ribollita"
+      },
+      "count": 1
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "Filter, browser Back and the way out of an empty search all show the right recipes.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "6 recipes"
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "link",
+      "name": "Ribollita"
+     },
+     "count": 1
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "link",
+      "name": "Leek and mustard tart"
+     },
+     "count": 1
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "link",
+      "name": "Plum crumble"
+     },
+     "count": 1
+    }
+   ]
+  },
+  "budgetMs": 100000
+ },
+ {
+  "schemaVersion": 1,
+  "id": "recipes-newsletter-en",
+  "name": "Subscribe to the newsletter after a typing mistake",
+  "version": 1,
+  "start": "{{baseUrl}}/app/en/newsletter",
+  "data": {
+   "first": "Robin",
+   "email": "robin@example.com"
+  },
+  "steps": [
+   {
+    "id": "first",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "First name"
+     },
+     "text": "{{first}}"
+    }
+   },
+   {
+    "id": "bad-email",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "E-mail address"
+     },
+     "text": "robin"
+    }
+   },
+   {
+    "id": "topic",
+    "action": {
+     "type": "check",
+     "target": {
+      "role": "checkbox",
+      "name": "Bread and pastry"
+     },
+     "checked": true
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "element",
+      "target": {
+       "role": "checkbox",
+       "name": "Bread and pastry"
+      },
+      "checked": true
+     }
+    ]
+   },
+   {
+    "id": "too-early",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Subscribe"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "You are not subscribed yet."
+     },
+     {
+      "kind": "text",
+      "contains": "Enter an address such as name@example.com"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "name": "First name"
+      },
+      "value": "{{first}}"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "name": "E-mail address"
+      },
+      "value": "robin"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "checkbox",
+       "name": "Bread and pastry"
+      },
+      "checked": true
+     }
+    ],
+    "covers": [
+     "validation_error"
+    ]
+   },
+   {
+    "id": "good-email",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "E-mail address"
+     },
+     "text": "{{email}}",
+     "clear": true
+    }
+   },
+   {
+    "id": "send",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Subscribe"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "You are subscribed"
+     },
+     {
+      "kind": "text",
+      "contains": "The next letter leaves on 1 April 2026."
+     },
+     {
+      "kind": "text",
+      "contains": "You are not subscribed yet.",
+      "absent": true
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "The mistake is explained, nothing typed is lost, and the subscription is confirmed.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "You are subscribed",
+     "count": 1
+    },
+    {
+     "kind": "text",
+     "contains": "The next letter leaves on 1 April 2026."
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "button",
+      "name": "Subscribe"
+     },
+     "absent": true
+    }
+   ],
+   "readBack": {
+    "via": "reload"
+   }
+  },
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ },
+ {
+  "schemaVersion": 1,
+  "id": "recipes-newsletter-fr",
+  "name": "S’abonner à la lettre après une faute de frappe",
+  "version": 1,
+  "start": "{{baseUrl}}/app/fr/newsletter",
+  "data": {
+   "first": "Robin",
+   "email": "robin@example.com"
+  },
+  "steps": [
+   {
+    "id": "first",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Prénom"
+     },
+     "text": "{{first}}"
+    }
+   },
+   {
+    "id": "bad-email",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Adresse e-mail"
+     },
+     "text": "robin"
+    }
+   },
+   {
+    "id": "topic",
+    "action": {
+     "type": "check",
+     "target": {
+      "role": "checkbox",
+      "name": "Menus de saison"
+     },
+     "checked": true
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "element",
+      "target": {
+       "role": "checkbox",
+       "name": "Menus de saison"
+      },
+      "checked": true
+     }
+    ]
+   },
+   {
+    "id": "too-early",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "S’inscrire"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Vous n’êtes pas encore inscrit."
+     },
+     {
+      "kind": "text",
+      "contains": "Saisissez une adresse comme nom@example.com"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "name": "Prénom"
+      },
+      "value": "{{first}}"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "name": "Adresse e-mail"
+      },
+      "value": "robin"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "checkbox",
+       "name": "Menus de saison"
+      },
+      "checked": true
+     }
+    ],
+    "covers": [
+     "validation_error"
+    ]
+   },
+   {
+    "id": "good-email",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Adresse e-mail"
+     },
+     "text": "{{email}}",
+     "clear": true
+    }
+   },
+   {
+    "id": "send",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "S’inscrire"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Vous êtes inscrit"
+     },
+     {
+      "kind": "text",
+      "contains": "La prochaine lettre part le 1er avril 2026."
+     },
+     {
+      "kind": "text",
+      "contains": "Vous n’êtes pas encore inscrit.",
+      "absent": true
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "La faute est expliquée, rien n’est perdu et l’inscription est confirmée.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "Vous êtes inscrit",
+     "count": 1
+    },
+    {
+     "kind": "text",
+     "contains": "La prochaine lettre part le 1er avril 2026."
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "button",
+      "name": "S’inscrire"
+     },
+     "absent": true
+    }
+   ],
+   "readBack": {
+    "via": "reload"
+   }
+  },
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ },
+ {
+  "schemaVersion": 1,
+  "id": "recipes-change-plan-en",
+  "name": "Change a saved plan and find the new one on the next visit",
+  "version": 1,
+  "start": "{{baseUrl}}/app/en/planner",
+  "steps": [
+   {
+    "id": "day-1",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Monday"
+     },
+     "value": "ribollita"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "day-2",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Tuesday"
+     },
+     "value": "fish-pan"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "day-3",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Wednesday"
+     },
+     "value": "ribollita"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "day-4",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Thursday"
+     },
+     "value": "pumpkin-soup"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "day-5",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Friday"
+     },
+     "value": "leek-tart"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "save",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Save my plan"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Your plan is saved. You will find it here next time."
+     }
+    ]
+   },
+   {
+    "id": "swap",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Wednesday"
+     },
+     "value": "plum-crumble"
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "800 g plums"
+     },
+     {
+      "kind": "text",
+      "contains": "140 g butter"
+     },
+     {
+      "kind": "text",
+      "contains": "400 g white beans"
+     },
+     {
+      "kind": "text",
+      "contains": "Your plan is saved. You will find it here next time.",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "save-again",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Save my plan"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Your plan is saved. You will find it here next time."
+     }
+    ]
+   },
+   {
+    "id": "away",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Recipes"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "What shall we cook today?"
+     },
+     {
+      "kind": "text",
+      "contains": "6 recipes"
+     }
+    ]
+   },
+   {
+    "id": "return",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Week planner"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/planner"
+     },
+     {
+      "kind": "text",
+      "contains": "800 g plums"
+     },
+     {
+      "kind": "text",
+      "contains": "400 g white beans"
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "The changed plan is kept; nothing of the replaced dish is left in the list.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "800 g plums"
+    },
+    {
+     "kind": "text",
+     "contains": "140 g butter"
+    },
+    {
+     "kind": "text",
+     "contains": "400 g white beans"
+    },
+    {
+     "kind": "text",
+     "contains": "800 g white beans",
+     "absent": true
+    },
+    {
+     "kind": "text",
+     "contains": "4 leeks"
+    }
+   ],
+   "readBack": {
+    "via": "reload"
+   }
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "NaN"
+   },
+   {
+    "kind": "text",
+    "contains": "undefined"
+   }
+  ],
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   },
+   {
+    "id": "open-plan",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/app/en/planner"
+    },
+    "expect": [
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Save my plan"
+      },
+      "count": 1
+     }
+    ]
+   },
+   {
+    "id": "other-monday",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Monday"
+     },
+     "value": "fish-pan"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "save-other",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Save my plan"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Your plan is saved. You will find it here next time."
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ },
+ {
+  "schemaVersion": 1,
+  "id": "recipes-language-fr",
+  "name": "Changer de langue sur une recette",
+  "version": 1,
+  "start": "{{baseUrl}}/app/fr/",
+  "steps": [
+   {
+    "id": "recette",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Crumble aux prunes"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/fr/recipe"
+     },
+     {
+      "kind": "text",
+      "contains": "800 g de prunes"
+     },
+     {
+      "kind": "text",
+      "contains": "2,5 c. à s. de sucre roux"
+     }
+    ]
+   },
+   {
+    "id": "english",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "English"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/recipe"
+     },
+     {
+      "kind": "text",
+      "contains": "800 g plums"
+     },
+     {
+      "kind": "text",
+      "contains": "2.5 tbsp brown sugar"
+     },
+     {
+      "kind": "text",
+      "contains": "sucre roux",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "francais",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Français"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/fr/recipe"
+     },
+     {
+      "kind": "text",
+      "contains": "800 g de prunes"
+     },
+     {
+      "kind": "text",
+      "contains": "brown sugar",
+      "absent": true
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "La même recette s’affiche dans l’autre langue, avec ses quantités.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "Crumble aux prunes"
+    },
+    {
+     "kind": "text",
+     "contains": "800 g de prunes"
+    },
+    {
+     "kind": "text",
+     "contains": "2,5 c. à s. de sucre roux"
+    },
+    {
+     "kind": "text",
+     "contains": "50 minutes au total"
+    }
+   ]
+  },
+  "budgetMs": 100000
+ },
+ {
+  "schemaVersion": 1,
+  "id": "trains-main-en",
+  "name": "Find a Saturday train and order tickets for it",
+  "version": 1,
+  "start": "{{baseUrl}}/app/en/",
+  "data": {
+   "email": "robin@example.com"
+  },
+  "steps": [
+   {
+    "id": "timetable",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "See the timetable"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/timetable"
+     },
+     {
+      "kind": "text",
+      "contains": "10 trains, first departure at 06:12"
+     }
+    ]
+   },
+   {
+    "id": "saturday",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "radio",
+      "name": "Saturday"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "6 trains, first departure at 08:12"
+     },
+     {
+      "kind": "text",
+      "contains": "23:52"
+     },
+     {
+      "kind": "text",
+      "contains": "10 trains",
+      "absent": true
+     }
+    ],
+    "during": [
+     {
+      "kind": "text",
+      "contains": "Loading trains…"
+     }
+    ]
+   },
+   {
+    "id": "tickets",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Tickets"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/tickets"
+     },
+     {
+      "kind": "text",
+      "contains": "Your journey"
+     }
+    ]
+   },
+   {
+    "id": "date",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Date"
+     },
+     "value": "2026-03-14"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "to-travellers",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Continue"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Children from 6 to 15"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Back"
+      },
+      "count": 1
+     }
+    ]
+   },
+   {
+    "id": "adults",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Adults"
+     },
+     "value": "2"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "children",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Children from 6 to 15"
+     },
+     "value": "1"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "email",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "E-mail address for the tickets"
+     },
+     "text": "{{email}}"
+    }
+   },
+   {
+    "id": "to-check",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Continue"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Vallorne → Hautlac, Saturday 14 March"
+     },
+     {
+      "kind": "text",
+      "contains": "Adults: 2, children: 1"
+     },
+     {
+      "kind": "text",
+      "contains": "{{email}}"
+     },
+     {
+      "kind": "text",
+      "contains": "Total: €16.00"
+     },
+     {
+      "kind": "text",
+      "contains": "You pay on the train"
+     }
+    ]
+   },
+   {
+    "id": "order",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Order tickets"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Your order number is VR-"
+     },
+     {
+      "kind": "text",
+      "contains": "on their way to {{email}}"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Order tickets"
+      },
+      "absent": true
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "The tickets for the chosen day and travellers are ordered once and confirmed with a number.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "Your order number is VR-",
+     "count": 1
+    },
+    {
+     "kind": "text",
+     "contains": "on their way to {{email}}"
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "button",
+      "name": "Order tickets"
+     },
+     "absent": true
+    }
+   ],
+   "readBack": {
+    "via": {
+     "url": "{{baseUrl}}/app/en/tickets"
+    },
+    "checks": [
+     {
+      "kind": "text",
+      "contains": "Your journey"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Continue"
+      },
+      "count": 1
+     },
+     {
+      "kind": "text",
+      "contains": "Your order number is",
+      "absent": true
+     }
+    ]
+   }
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "The timetable could not be loaded"
+   },
+   {
+    "kind": "text",
+    "contains": "Your order did not go through"
+   },
+   {
+    "kind": "text",
+    "contains": "NaN"
+   },
+   {
+    "kind": "text",
+    "contains": "undefined"
+   }
+  ],
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ },
+ {
+  "schemaVersion": 1,
+  "id": "trains-main-fr",
+  "name": "Trouver un train de retour et commander les billets",
+  "version": 1,
+  "start": "{{baseUrl}}/app/fr/",
+  "data": {
+   "email": "robin@example.com"
+  },
+  "steps": [
+   {
+    "id": "horaires",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Voir les horaires"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/fr/timetable"
+     },
+     {
+      "kind": "text",
+      "contains": "10 trains, premier départ à 06:12"
+     }
+    ]
+   },
+   {
+    "id": "retour",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Direction"
+     },
+     "value": "down"
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "10 trains, premier départ à 06:18"
+     },
+     {
+      "kind": "text",
+      "contains": "V207"
+     },
+     {
+      "kind": "text",
+      "contains": "10:49"
+     },
+     {
+      "kind": "text",
+      "contains": "V107",
+      "absent": true
+     }
+    ],
+    "during": [
+     {
+      "kind": "text",
+      "contains": "Chargement des trains…"
+     }
+    ]
+   },
+   {
+    "id": "billets",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Billets"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/fr/tickets"
+     },
+     {
+      "kind": "text",
+      "contains": "Votre trajet"
+     }
+    ]
+   },
+   {
+    "id": "de",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "De"
+     },
+     "value": "Hautlac"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "a",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "À"
+     },
+     "value": "Vallorne"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "date",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Date"
+     },
+     "value": "2026-03-12"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "voyageurs",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Continuer"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Enfants de 6 à 15 ans"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Retour"
+      },
+      "count": 1
+     }
+    ]
+   },
+   {
+    "id": "adultes",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Adultes"
+     },
+     "value": "1"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "enfants",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Enfants de 6 à 15 ans"
+     },
+     "value": "2"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "email",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Adresse e-mail pour les billets"
+     },
+     "text": "{{email}}"
+    }
+   },
+   {
+    "id": "verifier",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Continuer"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Hautlac → Vallorne, jeudi 12 mars"
+     },
+     {
+      "kind": "text",
+      "contains": "{{email}}"
+     },
+     {
+      "kind": "text",
+      "contains": "12,80"
+     },
+     {
+      "kind": "text",
+      "contains": "Vous payez à bord"
+     }
+    ]
+   },
+   {
+    "id": "commander",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Commander les billets"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Votre numéro de commande est VR-"
+     },
+     {
+      "kind": "text",
+      "contains": "envoyés à {{email}}"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Commander les billets"
+      },
+      "absent": true
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "Les billets du trajet choisi sont commandés une fois, avec un numéro.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "Votre numéro de commande est VR-",
+     "count": 1
+    },
+    {
+     "kind": "text",
+     "contains": "envoyés à {{email}}"
+    }
+   ],
+   "readBack": {
+    "via": {
+     "url": "{{baseUrl}}/app/fr/tickets"
+    },
+    "checks": [
+     {
+      "kind": "text",
+      "contains": "Votre trajet"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Continuer"
+      },
+      "count": 1
+     },
+     {
+      "kind": "text",
+      "contains": "Votre numéro de commande",
+      "absent": true
+     }
+    ]
+   }
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "Les horaires n’ont pas pu être chargés"
+   },
+   {
+    "kind": "text",
+    "contains": "Votre commande n’a pas abouti"
+   },
+   {
+    "kind": "text",
+    "contains": "NaN"
+   },
+   {
+    "kind": "text",
+    "contains": "undefined"
+   }
+  ],
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ },
+ {
+  "schemaVersion": 1,
+  "id": "trains-change-mind-en",
+  "name": "Switch quickly between days in the timetable",
+  "version": 1,
+  "start": "{{baseUrl}}/app/en/timetable",
+  "steps": [
+   {
+    "id": "sunday",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "radio",
+      "name": "Sunday"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "No trains run on this day."
+     },
+     {
+      "kind": "text",
+      "contains": "first departure",
+      "absent": true
+     },
+     {
+      "kind": "text",
+      "contains": "Loading trains",
+      "absent": true
+     }
+    ],
+    "quickAfter": [
+     {
+      "role": "radio",
+      "name": "Saturday"
+     }
+    ],
+    "holdMs": 3000
+   },
+   {
+    "id": "saturday",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "radio",
+      "name": "Saturday"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "6 trains, first departure at 08:12"
+     },
+     {
+      "kind": "text",
+      "contains": "23:52"
+     },
+     {
+      "kind": "text",
+      "contains": "No trains run",
+      "absent": true
+     },
+     {
+      "kind": "text",
+      "contains": "10 trains",
+      "absent": true
+     }
+    ],
+    "quickAfter": [
+     {
+      "role": "radio",
+      "name": "Monday to Friday"
+     }
+    ],
+    "holdMs": 3000
+   },
+   {
+    "id": "week",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "radio",
+      "name": "Monday to Friday"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "10 trains, first departure at 06:12"
+     },
+     {
+      "kind": "text",
+      "contains": "6 trains",
+      "absent": true
+     },
+     {
+      "kind": "text",
+      "contains": "No trains run",
+      "absent": true
+     }
+    ],
+    "quickAfter": [
+     {
+      "role": "radio",
+      "name": "Sunday"
+     }
+    ],
+    "holdMs": 3000
+   }
+  ],
+  "goal": {
+   "description": "The table always belongs to the day chosen last.",
+   "checks": [
+    {
+     "kind": "element",
+     "target": {
+      "role": "radio",
+      "name": "Monday to Friday"
+     },
+     "checked": true
+    },
+    {
+     "kind": "text",
+     "contains": "10 trains, first departure at 06:12"
+    },
+    {
+     "kind": "text",
+     "contains": "17:37"
+    },
+    {
+     "kind": "text",
+     "contains": "No trains run",
+     "absent": true
+    }
+   ]
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "The timetable could not be loaded"
+   },
+   {
+    "kind": "text",
+    "contains": "Your order did not go through"
+   },
+   {
+    "kind": "text",
+    "contains": "NaN"
+   },
+   {
+    "kind": "text",
+    "contains": "undefined"
+   }
+  ],
+  "budgetMs": 100000
+ },
+ {
+  "schemaVersion": 1,
+  "id": "trains-timetable-en",
+  "name": "Look up trains for each day and direction",
+  "version": 1,
+  "start": "{{baseUrl}}/app/en/timetable",
+  "steps": [
+   {
+    "id": "down",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Direction"
+     },
+     "value": "down"
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "10 trains, first departure at 06:18"
+     },
+     {
+      "kind": "text",
+      "contains": "V203"
+     },
+     {
+      "kind": "text",
+      "contains": "07:43"
+     },
+     {
+      "kind": "text",
+      "contains": "A dash (–) means that the train does not stop there."
+     },
+     {
+      "kind": "text",
+      "contains": "V103",
+      "absent": true
+     }
+    ],
+    "during": [
+     {
+      "kind": "text",
+      "contains": "Loading trains…"
+     }
+    ]
+   },
+   {
+    "id": "saturday",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "radio",
+      "name": "Saturday"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "6 trains, first departure at 08:18"
+     },
+     {
+      "kind": "text",
+      "contains": "23:58"
+     },
+     {
+      "kind": "text",
+      "contains": "00:29"
+     },
+     {
+      "kind": "text",
+      "contains": "Trains after midnight belong to the evening before"
+     },
+     {
+      "kind": "text",
+      "contains": "07:43",
+      "absent": true
+     }
+    ],
+    "during": [
+     {
+      "kind": "text",
+      "contains": "Loading trains…"
+     }
+    ]
+   },
+   {
+    "id": "sunday",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "radio",
+      "name": "Sunday"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "No trains run on this day. The next train leaves on Monday morning."
+     },
+     {
+      "kind": "text",
+      "contains": "V201",
+      "absent": true
+     }
+    ],
+    "during": [
+     {
+      "kind": "text",
+      "contains": "Loading trains…"
+     }
+    ],
+    "covers": [
+     "empty",
+     "loading"
+    ]
+   },
+   {
+    "id": "week",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "radio",
+      "name": "Monday to Friday"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "10 trains, first departure at 06:18"
+     },
+     {
+      "kind": "text",
+      "contains": "No trains run",
+      "absent": true
+     }
+    ],
+    "during": [
+     {
+      "kind": "text",
+      "contains": "Loading trains…"
+     }
+    ]
+   },
+   {
+    "id": "up",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Direction"
+     },
+     "value": "up"
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "10 trains, first departure at 06:12"
+     },
+     {
+      "kind": "text",
+      "contains": "V119"
+     },
+     {
+      "kind": "text",
+      "contains": "20:43"
+     },
+     {
+      "kind": "text",
+      "contains": "V219",
+      "absent": true
+     }
+    ],
+    "during": [
+     {
+      "kind": "text",
+      "contains": "Loading trains…"
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "Every day and direction shows its own trains and note.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "10 trains, first departure at 06:12"
+    },
+    {
+     "kind": "text",
+     "contains": "V103"
+    },
+    {
+     "kind": "text",
+     "contains": "07:37"
+    },
+    {
+     "kind": "text",
+     "contains": "V203",
+     "absent": true
+    },
+    {
+     "kind": "text",
+     "contains": "Loading trains",
+     "absent": true
+    }
+   ]
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "The timetable could not be loaded"
+   },
+   {
+    "kind": "text",
+    "contains": "Your order did not go through"
+   },
+   {
+    "kind": "text",
+    "contains": "NaN"
+   },
+   {
+    "kind": "text",
+    "contains": "undefined"
+   }
+  ],
+  "budgetMs": 100000
+ },
+ {
+  "schemaVersion": 1,
+  "id": "trains-corrections-en",
+  "name": "Correct mistakes and go back while ordering tickets",
+  "version": 1,
+  "start": "{{baseUrl}}/app/en/tickets",
+  "data": {
+   "email": "robin@example.com"
+  },
+  "steps": [
+   {
+    "id": "same-stop",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "To"
+     },
+     "value": "Vallorne"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "stopped",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Continue"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Choose two different stops."
+     },
+     {
+      "kind": "text",
+      "contains": "Children from 6 to 15",
+      "absent": true
+     }
+    ],
+    "covers": [
+     "validation_error"
+    ]
+   },
+   {
+    "id": "other-stop",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "To"
+     },
+     "value": "Pontmeau"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "travellers",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Continue"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Children from 6 to 15"
+     },
+     {
+      "kind": "text",
+      "contains": "Choose two different stops.",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "three",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Adults"
+     },
+     "value": "3"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "bad-email",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "E-mail address for the tickets"
+     },
+     "text": "robin"
+    }
+   },
+   {
+    "id": "bad",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Continue"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Enter an address such as name@example.com"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "name": "E-mail address for the tickets"
+      },
+      "value": "robin"
+     }
+    ],
+    "covers": [
+     "validation_error"
+    ]
+   },
+   {
+    "id": "good-email",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "E-mail address for the tickets"
+     },
+     "text": "{{email}}",
+     "clear": true
+    }
+   },
+   {
+    "id": "check",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Continue"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Vallorne → Pontmeau, Wednesday 11 March"
+     },
+     {
+      "kind": "text",
+      "contains": "19.20"
+     }
+    ]
+   },
+   {
+    "id": "back",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Back"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Children from 6 to 15"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "name": "E-mail address for the tickets"
+      },
+      "value": "{{email}}"
+     },
+     {
+      "kind": "text",
+      "contains": "Vallorne → Pontmeau, Wednesday 11 March",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "two",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Adults"
+     },
+     "value": "2"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "child",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Children from 6 to 15"
+     },
+     "value": "2"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "check-again",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Continue"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Vallorne → Pontmeau, Wednesday 11 March"
+     },
+     {
+      "kind": "text",
+      "contains": "Adults: 2, children: 2"
+     },
+     {
+      "kind": "text",
+      "contains": "19.20"
+     },
+     {
+      "kind": "text",
+      "contains": "{{email}}"
+     }
+    ]
+   },
+   {
+    "id": "back-2",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Back"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Children from 6 to 15"
+     }
+    ]
+   },
+   {
+    "id": "four",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Children from 6 to 15"
+     },
+     "value": "3"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "check-3",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Continue"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "22.40"
+     },
+     {
+      "kind": "text",
+      "contains": "19.20",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "order",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Order tickets"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Your order number is VR-"
+     },
+     {
+      "kind": "text",
+      "contains": "{{email}}"
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "Mistakes are explained, Back keeps what was typed, and the total follows every change.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "Your order number is VR-",
+     "count": 1
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "button",
+      "name": "Order tickets"
+     },
+     "absent": true
+    }
+   ],
+   "readBack": {
+    "via": {
+     "url": "{{baseUrl}}/app/en/tickets"
+    },
+    "checks": [
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Continue"
+      },
+      "count": 1
+     },
+     {
+      "kind": "text",
+      "contains": "Your order number is VR-",
+      "absent": true
+     }
+    ]
+   }
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "The timetable could not be loaded"
+   },
+   {
+    "kind": "text",
+    "contains": "Your order did not go through"
+   },
+   {
+    "kind": "text",
+    "contains": "NaN"
+   },
+   {
+    "kind": "text",
+    "contains": "undefined"
+   }
+  ],
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ },
+ {
+  "schemaVersion": 1,
+  "id": "trains-corrections-fr",
+  "name": "Corriger des erreurs et revenir en arrière pendant la commande",
+  "version": 1,
+  "start": "{{baseUrl}}/app/fr/tickets",
+  "data": {
+   "email": "robin@example.com"
+  },
+  "steps": [
+   {
+    "id": "same-stop",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "À"
+     },
+     "value": "Vallorne"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "stopped",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Continuer"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Choisissez deux arrêts différents."
+     },
+     {
+      "kind": "text",
+      "contains": "Enfants de 6 à 15 ans",
+      "absent": true
+     }
+    ],
+    "covers": [
+     "validation_error"
+    ]
+   },
+   {
+    "id": "other-stop",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "À"
+     },
+     "value": "Pontmeau"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "travellers",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Continuer"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Enfants de 6 à 15 ans"
+     },
+     {
+      "kind": "text",
+      "contains": "Choisissez deux arrêts différents.",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "three",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Adultes"
+     },
+     "value": "3"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "bad-email",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Adresse e-mail pour les billets"
+     },
+     "text": "robin"
+    }
+   },
+   {
+    "id": "bad",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Continuer"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Saisissez une adresse comme nom@example.com"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "name": "Adresse e-mail pour les billets"
+      },
+      "value": "robin"
+     }
+    ],
+    "covers": [
+     "validation_error"
+    ]
+   },
+   {
+    "id": "good-email",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Adresse e-mail pour les billets"
+     },
+     "text": "{{email}}",
+     "clear": true
+    }
+   },
+   {
+    "id": "check",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Continuer"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Vallorne → Pontmeau, mercredi 11 mars"
+     },
+     {
+      "kind": "text",
+      "contains": "19,20"
+     }
+    ]
+   },
+   {
+    "id": "back",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Retour"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Enfants de 6 à 15 ans"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "name": "Adresse e-mail pour les billets"
+      },
+      "value": "{{email}}"
+     },
+     {
+      "kind": "text",
+      "contains": "Vallorne → Pontmeau, mercredi 11 mars",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "two",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Adultes"
+     },
+     "value": "2"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "child",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Enfants de 6 à 15 ans"
+     },
+     "value": "2"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "check-again",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Continuer"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Vallorne → Pontmeau, mercredi 11 mars"
+     },
+     {
+      "kind": "text",
+      "contains": ": 2, enfants"
+     },
+     {
+      "kind": "text",
+      "contains": "19,20"
+     },
+     {
+      "kind": "text",
+      "contains": "{{email}}"
+     }
+    ]
+   },
+   {
+    "id": "back-2",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Retour"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Enfants de 6 à 15 ans"
+     }
+    ]
+   },
+   {
+    "id": "four",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Enfants de 6 à 15 ans"
+     },
+     "value": "3"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "check-3",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Continuer"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "22,40"
+     },
+     {
+      "kind": "text",
+      "contains": "19,20",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "order",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Commander les billets"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Votre numéro de commande est VR-"
+     },
+     {
+      "kind": "text",
+      "contains": "{{email}}"
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "Les erreurs sont expliquées, Retour garde la saisie et le total suit chaque changement.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "Votre numéro de commande est VR-",
+     "count": 1
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "button",
+      "name": "Commander les billets"
+     },
+     "absent": true
+    }
+   ],
+   "readBack": {
+    "via": {
+     "url": "{{baseUrl}}/app/fr/tickets"
+    },
+    "checks": [
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Continuer"
+      },
+      "count": 1
+     },
+     {
+      "kind": "text",
+      "contains": "Votre numéro de commande est VR-",
+      "absent": true
+     }
+    ]
+   }
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "Les horaires n’ont pas pu être chargés"
+   },
+   {
+    "kind": "text",
+    "contains": "Votre commande n’a pas abouti"
+   },
+   {
+    "kind": "text",
+    "contains": "NaN"
+   },
+   {
+    "kind": "text",
+    "contains": "undefined"
+   }
+  ],
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ },
+ {
+  "schemaVersion": 1,
+  "id": "trains-status-en",
+  "name": "Check the service news, the status and the travel rules",
+  "version": 1,
+  "start": "{{baseUrl}}/app/en/",
+  "steps": [
+   {
+    "id": "status",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Service status"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/status"
+     },
+     {
+      "kind": "text",
+      "contains": "Pontmeau station lift"
+     },
+     {
+      "kind": "text",
+      "contains": "07:15"
+     },
+     {
+      "kind": "text",
+      "contains": "Delays",
+      "count": 2
+     },
+     {
+      "kind": "text",
+      "contains": "Closed",
+      "count": 2
+     }
+    ]
+   },
+   {
+    "id": "rules",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Travel rules"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/conditions"
+     },
+     {
+      "kind": "text",
+      "contains": "Bicycles travel free from 09:00 to 16:00 and after 18:30."
+     },
+     {
+      "kind": "text",
+      "contains": "A ticket is valid for one journey"
+     }
+    ]
+   },
+   {
+    "id": "home",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Home"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Next trains from Vallorne"
+     },
+     {
+      "kind": "text",
+      "contains": "Adults: €6.40"
+     },
+     {
+      "kind": "text",
+      "contains": "Children from 6 to 15: €3.20"
+     },
+     {
+      "kind": "text",
+      "contains": "Works at Pontmeau"
+     }
+    ],
+    "during": [
+     {
+      "kind": "text",
+      "contains": "Loading service news…"
+     }
+    ],
+    "covers": [
+     "loading"
+    ]
+   }
+  ],
+  "goal": {
+   "description": "Travellers find the news, the state of the line, the rules and the fares.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "The lift at Pontmeau station is closed until 20 March."
+    },
+    {
+     "kind": "text",
+     "contains": "Adults: €6.40"
+    },
+    {
+     "kind": "text",
+     "contains": "10:43"
+    },
+    {
+     "kind": "text",
+     "contains": "Loading service news",
+     "absent": true
+    }
+   ]
+  },
+  "budgetMs": 100000
+ },
+ {
+  "schemaVersion": 1,
+  "id": "trains-status-fr",
+  "name": "Lire les informations trafic et changer de langue",
+  "version": 1,
+  "start": "{{baseUrl}}/app/fr/",
+  "steps": [
+   {
+    "id": "trafic",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Info trafic"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/fr/status"
+     },
+     {
+      "kind": "text",
+      "contains": "Ascenseur de Pontmeau"
+     },
+     {
+      "kind": "text",
+      "contains": "07:15"
+     },
+     {
+      "kind": "text",
+      "contains": "Retards",
+      "count": 2
+     },
+     {
+      "kind": "text",
+      "contains": "Fermé",
+      "count": 2
+     }
+    ]
+   },
+   {
+    "id": "english",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "English"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/status"
+     },
+     {
+      "kind": "text",
+      "contains": "Pontmeau station lift"
+     },
+     {
+      "kind": "text",
+      "contains": "Ascenseur",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "francais",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Français"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/fr/status"
+     },
+     {
+      "kind": "text",
+      "contains": "Ascenseur de Pontmeau"
+     },
+     {
+      "kind": "text",
+      "contains": "Trafic normal",
+      "count": 4
+     }
+    ]
+   },
+   {
+    "id": "accueil",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Accueil"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Travaux à Pontmeau"
+     },
+     {
+      "kind": "text",
+      "contains": "Prochains trains au départ de Vallorne"
+     },
+     {
+      "kind": "text",
+      "contains": "6,40"
+     },
+     {
+      "kind": "text",
+      "contains": "3,20"
+     }
+    ],
+    "during": [
+     {
+      "kind": "text",
+      "contains": "Chargement des informations…"
+     }
+    ],
+    "covers": [
+     "loading"
+    ]
+   }
+  ],
+  "goal": {
+   "description": "L’état de la ligne est le même dans les deux langues, et l’accueil annonce les travaux et les tarifs.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "est fermé jusqu’au 20 mars."
+    },
+    {
+     "kind": "text",
+     "contains": "10:43"
+    },
+    {
+     "kind": "text",
+     "contains": "Chargement des informations",
+     "absent": true
+    }
+   ]
+  },
+  "budgetMs": 100000
+ },
+ {
+  "schemaVersion": 1,
+  "id": "school-main-en",
+  "name": "Find an evening course, enrol and see it in my courses",
+  "version": 1,
+  "role": "Demo Member",
+  "preconditions": [
+   {
+    "kind": "text",
+    "contains": "Demo Member"
+   }
+  ],
+  "start": "{{baseUrl}}/app/en/",
+  "data": {
+   "person": "Robin Sample",
+   "phone": "020 555 0199",
+   "note": "I may be ten minutes late on the first evening."
+  },
+  "steps": [
+   {
+    "id": "find",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Find a course"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/courses"
+     },
+     {
+      "kind": "text",
+      "contains": "6 courses"
+     }
+    ]
+   },
+   {
+    "id": "search",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Search by course name"
+     },
+     "text": "spanish"
+    },
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "1 course"
+     },
+     {
+      "kind": "text",
+      "contains": "€110.00"
+     },
+     {
+      "kind": "text",
+      "contains": "Tuesday, 19:00–20:30"
+     },
+     {
+      "kind": "text",
+      "contains": "Pottery for beginners",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "details",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Details – Spanish conversation"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Lucía Sarmenta"
+     },
+     {
+      "kind": "text",
+      "contains": "Clase de conversación en español"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Close"
+      },
+      "count": 1
+     }
+    ]
+   },
+   {
+    "id": "close",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Close"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Lucía Sarmenta",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "enrol",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Enrol – Spanish conversation"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/enrol"
+     },
+     {
+      "kind": "text",
+      "contains": "Your place is held as soon as you send this form."
+     }
+    ]
+   },
+   {
+    "id": "name",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Name on the attendance list"
+     },
+     "text": "{{person}}"
+    }
+   },
+   {
+    "id": "phone",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Phone number"
+     },
+     "text": "{{phone}}"
+    }
+   },
+   {
+    "id": "note",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Message to the teacher (optional)"
+     },
+     "text": "{{note}}"
+    }
+   },
+   {
+    "id": "send",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Send enrolment"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "You are enrolled: Spanish conversation.",
+      "count": 1
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Send enrolment"
+      },
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "mine",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "See my courses"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/account"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Leave this course – Spanish conversation"
+      },
+      "count": 1
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "The member is enrolled once in the chosen course, next to the earlier one.",
+   "checks": [
+    {
+     "kind": "element",
+     "target": {
+      "role": "button",
+      "name": "Leave this course – Spanish conversation"
+     },
+     "count": 1
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "button",
+      "name": "Leave this course – Choir without auditions"
+     },
+     "count": 1
+    },
+    {
+     "kind": "text",
+     "contains": "Tuesday, 19:00–20:30"
+    },
+    {
+     "kind": "text",
+     "contains": "Place confirmed",
+     "count": 2
+    },
+    {
+     "kind": "text",
+     "contains": "On the waiting list",
+     "absent": true
+    }
+   ],
+   "readBack": {
+    "via": "reload"
+   }
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "Your enrolment could not be saved"
+   },
+   {
+    "kind": "text",
+    "contains": "That did not work"
+   }
+  ],
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ },
+ {
+  "schemaVersion": 1,
+  "id": "school-main-fr",
+  "name": "Trouver un cours du soir, s’inscrire et le voir dans mes cours",
+  "version": 1,
+  "role": "Demo Member",
+  "preconditions": [
+   {
+    "kind": "text",
+    "contains": "Demo Member"
+   }
+  ],
+  "start": "{{baseUrl}}/app/fr/",
+  "data": {
+   "person": "Robin Sample",
+   "phone": "020 555 0199"
+  },
+  "steps": [
+   {
+    "id": "trouver",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Trouver un cours"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/fr/courses"
+     },
+     {
+      "kind": "text",
+      "contains": "6 cours"
+     }
+    ]
+   },
+   {
+    "id": "chercher",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Rechercher par nom de cours"
+     },
+     "text": "debutants"
+    },
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "1 cours"
+     },
+     {
+      "kind": "text",
+      "contains": "Poterie pour débutants"
+     },
+     {
+      "kind": "text",
+      "contains": "120,00"
+     },
+     {
+      "kind": "text",
+      "contains": "Conversation espagnole",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "inscrire",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "S’inscrire – Poterie pour débutants"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/fr/enrol"
+     },
+     {
+      "kind": "text",
+      "contains": "Votre place est retenue dès l’envoi du formulaire."
+     }
+    ]
+   },
+   {
+    "id": "nom",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Nom sur la liste de présence"
+     },
+     "text": "{{person}}"
+    }
+   },
+   {
+    "id": "tel",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Numéro de téléphone"
+     },
+     "text": "{{phone}}"
+    }
+   },
+   {
+    "id": "envoyer",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Envoyer l’inscription"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Vous êtes inscrit"
+     },
+     {
+      "kind": "text",
+      "contains": "Poterie pour débutants. Voir mes cours"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Envoyer l’inscription"
+      },
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "mes-cours",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Voir mes cours"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/fr/account"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Quitter ce cours – Poterie pour débutants"
+      },
+      "count": 1
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "Le cours choisi figure une fois dans mes cours, avec une place confirmée.",
+   "checks": [
+    {
+     "kind": "element",
+     "target": {
+      "role": "button",
+      "name": "Quitter ce cours – Poterie pour débutants"
+     },
+     "count": 1
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "button",
+      "name": "Quitter ce cours – Chorale sans audition"
+     },
+     "count": 1
+    },
+    {
+     "kind": "text",
+     "contains": "Lundi, 19:00–20:30"
+    },
+    {
+     "kind": "text",
+     "contains": "Place confirmée",
+     "count": 2
+    },
+    {
+     "kind": "text",
+     "contains": "Sur la liste d’attente",
+     "absent": true
+    }
+   ],
+   "readBack": {
+    "via": "reload"
+   }
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "Votre inscription n’a pas pu être enregistrée"
+   },
+   {
+    "kind": "text",
+    "contains": "Cela n’a pas fonctionné"
+   }
+  ],
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ },
+ {
+  "schemaVersion": 1,
+  "id": "school-waiting-list-en",
+  "name": "Join the waiting list of a full course",
+  "version": 1,
+  "role": "Demo Member",
+  "preconditions": [
+   {
+    "kind": "text",
+    "contains": "Demo Member"
+   }
+  ],
+  "start": "{{baseUrl}}/app/en/courses",
+  "data": {
+   "person": "Robin Sample",
+   "phone": "020 555 0199"
+  },
+  "steps": [
+   {
+    "id": "join",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Join waiting list – Bicycle repair"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/enrol"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Send enrolment"
+      },
+      "count": 1
+     }
+    ]
+   },
+   {
+    "id": "name",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Name on the attendance list"
+     },
+     "text": "{{person}}"
+    }
+   },
+   {
+    "id": "phone",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Phone number"
+     },
+     "text": "{{phone}}"
+    }
+   },
+   {
+    "id": "send",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Send enrolment"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "You are on the waiting list: Bicycle repair"
+     },
+     {
+      "kind": "text",
+      "contains": "You are enrolled",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "mine",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "See my courses"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/account"
+     },
+     {
+      "kind": "text",
+      "contains": "On the waiting list"
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "The member waits for the full course and is not told that a place is confirmed.",
+   "checks": [
+    {
+     "kind": "element",
+     "target": {
+      "role": "button",
+      "name": "Leave this course – Bicycle repair"
+     },
+     "count": 1
+    },
+    {
+     "kind": "text",
+     "contains": "On the waiting list",
+     "count": 1
+    },
+    {
+     "kind": "text",
+     "contains": "Place confirmed",
+     "count": 1
+    },
+    {
+     "kind": "text",
+     "contains": "Wednesday, 19:00–20:30"
+    }
+   ],
+   "readBack": {
+    "via": "reload"
+   }
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "Your enrolment could not be saved"
+   },
+   {
+    "kind": "text",
+    "contains": "That did not work"
+   }
+  ],
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ },
+ {
+  "schemaVersion": 1,
+  "id": "school-leave-en",
+  "name": "Leave a course after thinking twice",
+  "version": 1,
+  "role": "Demo Member",
+  "preconditions": [
+   {
+    "kind": "text",
+    "contains": "Demo Member"
+   }
+  ],
+  "start": "{{baseUrl}}/app/en/account",
+  "steps": [
+   {
+    "id": "ask",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Leave this course – Choir without auditions"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Give up your place?"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Leave the course"
+      },
+      "count": 1
+     }
+    ]
+   },
+   {
+    "id": "keep",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Keep my place"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Give up your place?",
+      "absent": true
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Leave this course – Choir without auditions"
+      },
+      "count": 1
+     },
+     {
+      "kind": "text",
+      "contains": "Place confirmed"
+     }
+    ]
+   },
+   {
+    "id": "ask-again",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Leave this course – Choir without auditions"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Give up your place?"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Leave the course"
+      },
+      "count": 1
+     }
+    ]
+   },
+   {
+    "id": "leave",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Leave the course"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "You have left the course: Choir without auditions"
+     },
+     {
+      "kind": "text",
+      "contains": "You are not enrolled in any course."
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Leave this course – Choir without auditions"
+      },
+      "absent": true
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "“Keep my place” changes nothing; after leaving, the course is gone.",
+   "checks": [
+    {
+     "kind": "element",
+     "target": {
+      "role": "button",
+      "name": "Leave this course – Choir without auditions"
+     },
+     "absent": true
+    },
+    {
+     "kind": "text",
+     "contains": "You are not enrolled in any course."
+    },
+    {
+     "kind": "text",
+     "contains": "Place confirmed",
+     "absent": true
+    }
+   ],
+   "readBack": {
+    "via": "reload"
+   }
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "Your enrolment could not be saved"
+   },
+   {
+    "kind": "text",
+    "contains": "That did not work"
+   }
+  ],
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ },
+ {
+  "schemaVersion": 1,
+  "id": "school-leave-fr",
+  "name": "Quitter un cours après réflexion",
+  "version": 1,
+  "role": "Demo Member",
+  "preconditions": [
+   {
+    "kind": "text",
+    "contains": "Demo Member"
+   }
+  ],
+  "start": "{{baseUrl}}/app/fr/account",
+  "steps": [
+   {
+    "id": "ask",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Quitter ce cours – Chorale sans audition"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Libérer votre place ?"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Quitter le cours"
+      },
+      "count": 1
+     }
+    ]
+   },
+   {
+    "id": "keep",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Garder ma place"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Libérer votre place ?",
+      "absent": true
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Quitter ce cours – Chorale sans audition"
+      },
+      "count": 1
+     },
+     {
+      "kind": "text",
+      "contains": "Place confirmée"
+     }
+    ]
+   },
+   {
+    "id": "ask-again",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Quitter ce cours – Chorale sans audition"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Libérer votre place ?"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Quitter le cours"
+      },
+      "count": 1
+     }
+    ]
+   },
+   {
+    "id": "leave",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Quitter le cours"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Vous avez quitté le cours"
+     },
+     {
+      "kind": "text",
+      "contains": "Vous n’êtes inscrit à aucun cours."
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Quitter ce cours – Chorale sans audition"
+      },
+      "absent": true
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "« Garder ma place » ne change rien ; ensuite le cours a disparu.",
+   "checks": [
+    {
+     "kind": "element",
+     "target": {
+      "role": "button",
+      "name": "Quitter ce cours – Chorale sans audition"
+     },
+     "absent": true
+    },
+    {
+     "kind": "text",
+     "contains": "Vous n’êtes inscrit à aucun cours."
+    },
+    {
+     "kind": "text",
+     "contains": "Place confirmée",
+     "absent": true
+    }
+   ],
+   "readBack": {
+    "via": "reload"
+   }
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "Votre inscription n’a pas pu être enregistrée"
+   },
+   {
+    "kind": "text",
+    "contains": "Cela n’a pas fonctionné"
+   }
+  ],
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ },
+ {
+  "schemaVersion": 1,
+  "id": "school-missing-fields-en",
+  "name": "Send the enrolment too early, correct it and enrol",
+  "version": 1,
+  "role": "Demo Member",
+  "preconditions": [
+   {
+    "kind": "text",
+    "contains": "Demo Member"
+   }
+  ],
+  "start": "{{baseUrl}}/app/en/enrol",
+  "data": {
+   "person": "Robin Sample",
+   "phone": "020 555 0199"
+  },
+  "steps": [
+   {
+    "id": "phone",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Phone number"
+     },
+     "text": "123"
+    }
+   },
+   {
+    "id": "too-early",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Send enrolment"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Please choose a course."
+     },
+     {
+      "kind": "text",
+      "contains": "Please enter your name."
+     },
+     {
+      "kind": "text",
+      "contains": "Enter a phone number with at least six digits."
+     },
+     {
+      "kind": "element",
+      "target": {
+       "name": "Phone number"
+      },
+      "value": "123"
+     },
+     {
+      "kind": "text",
+      "contains": "You are enrolled",
+      "absent": true
+     }
+    ],
+    "covers": [
+     "validation_error"
+    ]
+   },
+   {
+    "id": "course",
+    "action": {
+     "type": "select",
+     "target": {
+      "label": "Course"
+     },
+     "value": "photo"
+    },
+    "effect": "view"
+   },
+   {
+    "id": "name",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Name on the attendance list"
+     },
+     "text": "{{person}}"
+    }
+   },
+   {
+    "id": "still-wrong",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Send enrolment"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Please choose a course.",
+      "absent": true
+     },
+     {
+      "kind": "text",
+      "contains": "Please enter your name.",
+      "absent": true
+     },
+     {
+      "kind": "text",
+      "contains": "Enter a phone number with at least six digits."
+     },
+     {
+      "kind": "element",
+      "target": {
+       "name": "Name on the attendance list"
+      },
+      "value": "{{person}}"
+     }
+    ],
+    "covers": [
+     "validation_error"
+    ]
+   },
+   {
+    "id": "good-phone",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Phone number"
+     },
+     "text": "{{phone}}",
+     "clear": true
+    }
+   },
+   {
+    "id": "send",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Send enrolment"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "You are enrolled: Photography after dark."
+     }
+    ]
+   },
+   {
+    "id": "mine",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "See my courses"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/en/account"
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Leave this course – Photography after dark"
+      },
+      "count": 1
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "Mistakes are explained one by one, nothing typed is lost, and the course is booked once.",
+   "checks": [
+    {
+     "kind": "element",
+     "target": {
+      "role": "button",
+      "name": "Leave this course – Photography after dark"
+     },
+     "count": 1
+    },
+    {
+     "kind": "text",
+     "contains": "Friday, 19:00–20:30"
+    },
+    {
+     "kind": "text",
+     "contains": "Place confirmed",
+     "count": 2
+    }
+   ],
+   "readBack": {
+    "via": "reload"
+   }
+  },
+  "never": [
+   {
+    "kind": "text",
+    "contains": "Your enrolment could not be saved"
+   },
+   {
+    "kind": "text",
+    "contains": "That did not work"
+   }
+  ],
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ },
+ {
+  "schemaVersion": 1,
+  "id": "school-search-en",
+  "name": "Search and compare courses without signing in",
+  "version": 1,
+  "start": "{{baseUrl}}/app/en/courses",
+  "preconditions": [
+   {
+    "kind": "text",
+    "contains": "Not signed in"
+   }
+  ],
+  "steps": [
+   {
+    "id": "none",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Search by course name"
+     },
+     "text": "knitting"
+    },
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "No course matches your search."
+     },
+     {
+      "kind": "text",
+      "contains": "Pottery for beginners",
+      "absent": true
+     }
+    ],
+    "covers": [
+     "empty"
+    ]
+   },
+   {
+    "id": "repair",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Search by course name"
+     },
+     "text": "REPAIR",
+     "clear": true
+    },
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "1 course"
+     },
+     {
+      "kind": "text",
+      "contains": "Bicycle repair"
+     },
+     {
+      "kind": "text",
+      "contains": "€60.00"
+     },
+     {
+      "kind": "text",
+      "contains": "Full – you can join the waiting list"
+     },
+     {
+      "kind": "text",
+      "contains": "No course matches",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "details",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Details – Bicycle repair"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Joost Ambler"
+     },
+     {
+      "kind": "text",
+      "contains": "Bring your own bicycle."
+     }
+    ]
+   },
+   {
+    "id": "close",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Close"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Joost Ambler",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "photo",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Search by course name"
+     },
+     "text": "photo",
+     "clear": true
+    },
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Photography after dark"
+     },
+     {
+      "kind": "text",
+      "contains": "Places left: 3"
+     },
+     {
+      "kind": "text",
+      "contains": "Bicycle repair",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "details-2",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Details – Photography after dark"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Edric Vaal"
+     },
+     {
+      "kind": "text",
+      "contains": "You need a camera and a tripod."
+     },
+     {
+      "kind": "text",
+      "contains": "Joost Ambler",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "close-2",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "button",
+      "name": "Close"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Edric Vaal",
+      "absent": true
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "The search finds the right course, and each course opens its own details.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "1 course"
+    },
+    {
+     "kind": "text",
+     "contains": "Photography after dark"
+    },
+    {
+     "kind": "text",
+     "contains": "€85.00"
+    },
+    {
+     "kind": "text",
+     "contains": "Friday, 19:00–20:30"
+    },
+    {
+     "kind": "text",
+     "contains": "Bicycle repair",
+     "absent": true
+    }
+   ]
+  },
+  "budgetMs": 100000
+ },
+ {
+  "schemaVersion": 1,
+  "id": "school-signed-out-fr",
+  "name": "Vouloir s’inscrire sans être connecté",
+  "version": 1,
+  "start": "{{baseUrl}}/app/fr/courses",
+  "preconditions": [
+   {
+    "kind": "text",
+    "contains": "Non connecté"
+   }
+  ],
+  "steps": [
+   {
+    "id": "chercher",
+    "action": {
+     "type": "type",
+     "target": {
+      "label": "Rechercher par nom de cours"
+     },
+     "text": "comptabilité"
+    },
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "1 cours"
+     },
+     {
+      "kind": "text",
+      "contains": "95,00"
+     },
+     {
+      "kind": "text",
+      "contains": "Chorale sans audition",
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "inscrire",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "S’inscrire – Bases de la comptabilité"
+     }
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/fr/enrol"
+     },
+     {
+      "kind": "text",
+      "contains": "Connectez-vous avec le bouton en haut de la page."
+     },
+     {
+      "kind": "element",
+      "target": {
+       "role": "button",
+       "name": "Envoyer l’inscription"
+      },
+      "absent": true
+     }
+    ]
+   },
+   {
+    "id": "mes-cours",
+    "action": {
+     "type": "click",
+     "target": {
+      "role": "link",
+      "name": "Mes cours"
+     }
+    },
+    "effect": "view",
+    "expect": [
+     {
+      "kind": "url",
+      "equals": "{{baseUrl}}/app/fr/account"
+     },
+     {
+      "kind": "text",
+      "contains": "pour voir vos cours"
+     },
+     {
+      "kind": "text",
+      "contains": "Chorale sans audition",
+      "absent": true
+     }
+    ]
+   }
+  ],
+  "goal": {
+   "description": "Le site demande de se connecter et ne montre les cours de personne.",
+   "checks": [
+    {
+     "kind": "text",
+     "contains": "Connectez-vous avec le bouton en haut de la page pour voir vos cours."
+    },
+    {
+     "kind": "element",
+     "target": {
+      "role": "button",
+      "name": "Se connecter"
+     },
+     "count": 1
+    },
+    {
+     "kind": "text",
+     "contains": "Place confirmée",
+     "absent": true
+    }
+   ],
+   "readBack": {
+    "via": "reload"
+   }
+  },
+  "budgetMs": 100000,
+  "teardown": [
+   {
+    "id": "clear",
+    "action": {
+     "type": "navigate",
+     "url": "{{baseUrl}}/reset"
+    },
+    "effect": "mutates",
+    "expect": [
+     {
+      "kind": "text",
+      "contains": "Test data cleared"
+     }
+    ]
+   }
+  ],
+  "resettable": true
+ }
+]
