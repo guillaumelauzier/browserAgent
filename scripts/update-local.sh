@@ -5,9 +5,9 @@
 # outside this clone; reloading the extension stays a manual step.
 #
 # Usage: scripts/update-local.sh
-# Refuses to run with uncommitted changes to tracked files, or when the
-# installed build had a Google OAuth client (oauth2 in dist/manifest.json) but
-# BIA_GOOGLE_CLIENT_ID is not set for the new build.
+# Refuses uncommitted tracked changes, the wrong Node version, or an invalid
+# installed/explicit Google OAuth client. Preserves the existing public
+# Chrome client ID unless the owner explicitly supplies another one.
 # Works with the bash 3.2 that ships with macOS.
 set -euo pipefail
 
@@ -20,16 +20,40 @@ if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
   exit 1
 fi
 
-if [ -f dist/manifest.json ] && grep -q '"oauth2"' dist/manifest.json && [ -z "${BIA_GOOGLE_CLIENT_ID:-}" ]; then
-  echo "update-local: the installed build uses a Chrome-extension OAuth client; export BIA_GOOGLE_CLIENT_ID first (docs/UPDATING.md)" >&2
-  exit 1
-fi
-
 want="$(tr -d 'v[:space:]' < .nvmrc)"
 have="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo none)"
 if [ "$have" != "${want%%.*}" ]; then
   echo "update-local: Node $have is active but .nvmrc asks for $want; run 'nvm use' (or install Node $want) first" >&2
   exit 1
+fi
+
+# Capture the prior build's public client ID before rebuilding dist/. Never
+# print it. An explicit valid value still takes precedence; a Web-client-only
+# build has no oauth2 entry and continues using its stored Settings client.
+if [ -z "${BIA_GOOGLE_CLIENT_ID:-}" ] && [ -f dist/manifest.json ]; then
+  if ! prior_client="$(node -e '
+    try {
+      const m = JSON.parse(require("node:fs").readFileSync("dist/manifest.json", "utf8"));
+      if (!m || typeof m !== "object" || Array.isArray(m)) process.exit(1);
+      if (!Object.hasOwn(m, "oauth2")) process.exit(0);
+      const id = m.oauth2?.client_id;
+      if (typeof id !== "string" || id.trim() !== id || !/^[\w.-]+\.apps\.googleusercontent\.com$/.test(id)) process.exit(1);
+      process.stdout.write(id);
+    } catch { process.exit(1); }
+  ')"; then
+    echo "update-local: cannot read a valid OAuth client from the installed manifest; set the authorized BIA_GOOGLE_CLIENT_ID explicitly (docs/UPDATING.md)" >&2
+    exit 1
+  fi
+  if [ -n "$prior_client" ]; then
+    export BIA_GOOGLE_CLIENT_ID="$prior_client"
+    echo "update-local: preserving the installed Chrome-extension OAuth client."
+  fi
+fi
+if [ -n "${BIA_GOOGLE_CLIENT_ID:-}" ]; then
+  if ! node -e 'const id = process.env.BIA_GOOGLE_CLIENT_ID ?? ""; if (id.trim() !== id || !/^[\w.-]+\.apps\.googleusercontent\.com$/.test(id)) process.exit(1)'; then
+    echo "update-local: invalid BIA_GOOGLE_CLIENT_ID; enter only the authorized public client ID." >&2
+    exit 1
+  fi
 fi
 
 old="$(git rev-parse --short HEAD)"
