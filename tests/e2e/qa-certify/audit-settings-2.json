@@ -1,0 +1,7 @@
+{
+  "vet": { "audience": "Pet owners", "pictureSeconds": 2 },
+  "tools": { "audience": "Library members", "pictureSeconds": 2 },
+  "recipes": { "audience": "Home cooks", "pictureSeconds": 2 },
+  "trains": { "audience": "Travellers", "watchSeconds": 5 },
+  "school": { "audience": "Adult learners" }
+}
