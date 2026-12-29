@@ -1,0 +1,75 @@
+import { expect, FIXTURE, test } from './fixtures';
+import type { PageSnapshot } from '../../src/shared/types/results';
+import type { ElementTarget } from '../../src/shared/types/actions';
+
+/**
+ * #371: two kinds of page the second set of test sites showed the extension could not use. Real Chromium only: jsdom
+ * has no form named properties on `children` and does no layout.
+ */
+const PAGE = `<!doctype html><html lang="en"><title>Hidden controls</title><style>
+  label{display:inline-block;padding:8px;border:1px solid #333;position:relative}
+  .clear{position:absolute;inset:0;width:100%;height:100%;opacity:0}
+  .none{display:none}
+</style><body>
+<form id="tickets">
+  <label>Adults <select name="adults"><option>1</option><option>2</option></select></label>
+  <label>Children <select name="children"><option>0</option><option>1</option></select></label>
+  <label>Date <select id="date"><option>Monday</option><option>Tuesday</option></select></label>
+  <button type="button" onclick="document.title='searched'">Search trains</button>
+</form>
+<fieldset><legend>Time</legend>
+  <label><input class="clear" type="radio" name="time" value="9"><span>09:00</span></label>
+  <label><input class="clear" type="radio" name="time" value="10"><span>10:00</span></label>
+  <label><input class="clear" type="radio" name="time" value="11" disabled><span>11:00</span></label>
+</fieldset>
+<input class="none" type="checkbox" id="news"><label for="news">Newsletter</label>
+<input class="none" type="checkbox" id="gone"><label for="gone" class="none">Unseen terms</label>
+<span style="position:relative;display:inline-block;width:20px;height:20px"><input class="clear" type="checkbox" id="bare" aria-label="Unlabelled trap"></span>
+<div style="opacity:0"><label><input type="checkbox" id="faded">Faded offer</label></div>
+<span style="position:relative;display:inline-block;width:90px;height:20px"><button class="clear" id="trap">Transparent button</button></span>
+<div style="height:40px"></div>
+<div style="position:relative"><input class="none" type="checkbox" id="covered"><label for="covered">Covered choice</label><div style="position:absolute;inset:0;background:#ddd">Notice</div></div>
+</body></html>`;
+
+test.describe('controls a page hides from a simple reader', () => {
+  test.beforeEach(async ({ context }) => {
+    await context.route(`${FIXTURE}/hidden-controls.html`, (route) => route.fulfill({ body: PAGE, contentType: 'text/html; charset=utf-8' }));
+  });
+
+  test('a form with a field named "children" is read and filled in', async ({ exec, openFixture }) => {
+    const { page, tabId } = await openFixture('/hidden-controls.html');
+    const snap = await exec({ type: 'snapshot', tabId });
+    const names = (snap.result as PageSnapshot).elements.map((e) => e.name);
+    for (const name of ['Adults', 'Children', 'Date', 'Search trains']) expect(names).toContain(name);
+    expect((await exec({ type: 'select', tabId, target: { label: 'Date' }, value: 'Tuesday' })).success).toBe(true);
+    expect((await exec({ type: 'click', tabId, target: { role: 'button', name: 'Search trains' } })).success).toBe(true);
+    expect(await page.locator('#date').inputValue()).toBe('Tuesday');
+    expect(await page.title()).toBe('searched');
+  });
+
+  test('a radio button or checkbox drawn by its label can be used; what nobody can see still cannot', async ({ exec, openFixture }) => {
+    const { page, tabId } = await openFixture('/hidden-controls.html');
+    const listed = ((await exec({ type: 'snapshot', tabId })).result as PageSnapshot).elements;
+    expect(listed.find((e) => e.role === 'radio' && e.name === '10:00')).toMatchObject({ visible: true, checked: false });
+    const news = listed.find((e) => e.role === 'checkbox' && e.name === 'Newsletter')!;
+    expect(news.box.width).toBeGreaterThan(0);
+    for (const name of ['Unseen terms', 'Unlabelled trap', 'Faded offer', 'Transparent button']) expect(listed.map((e) => e.name)).not.toContain(name);
+
+    expect((await exec({ type: 'click', tabId, target: { role: 'radio', name: '10:00' } })).success).toBe(true);
+    expect(await page.locator('input[value="10"]').isChecked()).toBe(true);
+    expect((await exec({ type: 'click', tabId, target: { name: '09:00' } })).success).toBe(true);
+    expect(await page.locator('input[value="9"]').isChecked()).toBe(true);
+    expect((await exec({ type: 'check', tabId, target: { label: 'Newsletter' }, checked: true })).success).toBe(true);
+    expect(await page.locator('#news').isChecked()).toBe(true);
+
+    const refused = async (target: ElementTarget, code: string) => {
+      const r = await exec({ type: 'click', tabId, target });
+      expect(r.success, JSON.stringify(target)).toBe(false);
+      expect(r.error?.code, JSON.stringify(target)).toBe(code);
+    };
+    await refused({ role: 'radio', name: '11:00' }, 'TARGET_NOT_INTERACTABLE');
+    for (const id of ['gone', 'bare', 'faded', 'trap']) await refused({ selector: `#${id}` }, 'TARGET_NOT_INTERACTABLE');
+    await refused({ selector: '#covered' }, 'TARGET_OCCLUDED');
+    for (const id of ['gone', 'bare', 'faded', 'covered']) expect(await page.locator(`#${id}`).isChecked(), id).toBe(false);
+  });
+});

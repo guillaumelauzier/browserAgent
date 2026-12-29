@@ -6,7 +6,7 @@
  * Not read: what a visitor typed or ticked, frames, closed shadow roots, and
  * text that is hidden or marked `aria-hidden`.
  */
-import { accessibleName, collapse, getRole, isContentEditable, labelText } from '../../browser/dom/accessibility';
+import { accessibleName, childrenOf, collapse, getRole, isContentEditable, labelText } from '../../browser/dom/accessibility';
 import { isDisabled } from '../../browser/dom/DOMInspector';
 import type { FieldFacts, Landmark } from './contract';
 
@@ -65,7 +65,7 @@ function rendered(el: Element): boolean {
 }
 
 const isControl = (el: Element) => CONTROLS.has(el.tagName.toLowerCase()) || ['button', 'link', 'checkbox', 'radio', 'textbox', 'combobox', 'switch'].includes(el.getAttribute('role') ?? '') || isContentEditable(el);
-const isInline = (el: Element): boolean => INLINE.has(el.tagName.toLowerCase()) && !el.shadowRoot && [...el.children].every((c) => isInline(c) || c.tagName.toLowerCase() === 'svg');
+const isInline = (el: Element): boolean => INLINE.has(el.tagName.toLowerCase()) && !el.shadowRoot && childrenOf(el).every((c) => isInline(c) || c.tagName.toLowerCase() === 'svg');
 
 /** Visible text without the content of controls. */
 function visibleText(node: Node): string {

@@ -1,6 +1,6 @@
 /** Reading the page for the accessibility checks: rendered tree, names, roles, selectors. Runs in the page; never changes it. */
 import type { QaElement } from '../types';
-import { accessibleName, collapse, contentText, cssEscape, implicitRole, isContentEditable, labelText } from '../../browser/dom/accessibility';
+import { accessibleName, childrenOf, collapse, contentText, cssEscape, implicitRole, isContentEditable, labelText } from '../../browser/dom/accessibility';
 
 const ROLES = new Set((
   'alert alertdialog application article banner blockquote button caption cell checkbox code columnheader combobox complementary contentinfo definition deletion dialog directory document emphasis feed figure form generic grid gridcell group heading img image insertion link list listbox listitem log main mark marquee math menu menubar menuitem menuitemcheckbox menuitemradio meter navigation none note option paragraph presentation progressbar radio radiogroup region row rowgroup rowheader scrollbar search searchbox separator slider spinbutton status strong subscript suggestion superscript switch tab table tablist tabpanel term textbox time timer toolbar tooltip tree treegrid treeitem'
@@ -65,7 +65,7 @@ export function flatChildren(el: Element): Element[] {
     const given = (el as HTMLSlotElement).assignedElements();
     if (given.length) return given;
   }
-  return Array.from(el.children);
+  return childrenOf(el);
 }
 
 export function closest(el: Element, test: (e: Element) => boolean): Element | null {
@@ -312,7 +312,7 @@ function localSelector(el: Element, root: Document | ShadowRoot): string {
       break;
     }
     const tag = cssEscape(n.localName);
-    const same = Array.from((n.parentNode as ParentNode | null)?.children ?? []).filter((c) => c.localName === n!.localName);
+    const same = (n.parentElement ? childrenOf(n.parentElement) : Array.from((n.parentNode as ParentNode | null)?.children ?? [])).filter((c) => c.localName === n!.localName);
     parts.unshift(same.length > 1 ? `${tag}:nth-of-type(${same.indexOf(n) + 1})` : tag);
   }
   return parts.join(' > ');

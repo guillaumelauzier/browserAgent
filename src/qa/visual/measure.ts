@@ -5,7 +5,7 @@
  * data: it is only shortened into names. Field values are never read.
  */
 import { isDisabled, isEditable, isInteractive, isVisible, sensitiveFieldKind, walkElements } from '../../browser/dom/DOMInspector';
-import { accessibleName, collapse, cssEscape, getRole } from '../../browser/dom/accessibility';
+import { accessibleName, childrenOf, collapse, cssEscape, getRole } from '../../browser/dom/accessibility';
 import type { BarFact, ClipHint, DialogFact, ElementFact, MaskKind, MaskRegion, MeasureOptions, PageMeasure, Rect } from './types';
 
 const MAX_FACTS = 2_500;
@@ -44,7 +44,7 @@ export function selectorOf(el: Element): string {
       break;
     }
     const tag = e.tagName.toLowerCase();
-    const same = e.parentElement ? [...e.parentElement.children].filter((s) => s.tagName === e!.tagName) : [];
+    const same = e.parentElement ? childrenOf(e.parentElement).filter((s) => s.tagName === e!.tagName) : [];
     parts.unshift(same.length > 1 ? `${tag}:nth-of-type(${same.indexOf(e) + 1})` : tag);
   }
   const own = parts.join(' > ');

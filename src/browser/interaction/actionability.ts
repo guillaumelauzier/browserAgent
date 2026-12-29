@@ -1,6 +1,6 @@
 import { AgentError } from '../../shared/types/results';
 import { accessibleName, getRole } from '../dom/accessibility';
-import { isDisabled, isVisible } from '../dom/DOMInspector';
+import { isDisabled, isVisible, standInLabel } from '../dom/DOMInspector';
 
 export interface Point { x: number; y: number }
 
@@ -24,8 +24,9 @@ function describeShort(el: Element): string {
 export function assertActionable(el: Element, opts: { checkOcclusion?: boolean } = {}): Point {
   if (!el.isConnected) throw new AgentError('STALE_REF', 'The element was removed from the page.', false, { reason: 'detached' });
   if (isDisabled(el)) throw new AgentError('TARGET_NOT_INTERACTABLE', `${describeShort(el)} is disabled.`, true);
-  const point = scrollIntoViewAndGetPoint(el);
-  if (!isVisible(el)) throw new AgentError('TARGET_NOT_INTERACTABLE', `${describeShort(el)} is not visible.`, true);
+  const label = standInLabel(el);
+  const point = scrollIntoViewAndGetPoint(label ?? el);
+  if (!label && !isVisible(el)) throw new AgentError('TARGET_NOT_INTERACTABLE', `${describeShort(el)} is not visible.`, true);
   if (opts.checkOcclusion !== false) {
     const doc = el.ownerDocument;
     const hit = typeof doc.elementFromPoint === 'function' ? deepElementFromPoint(doc, point) : null;

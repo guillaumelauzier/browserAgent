@@ -1,7 +1,7 @@
 import type { ElementTarget } from '../../shared/types/actions';
 import { AgentError, type ResolvedElement } from '../../shared/types/results';
 import { accessibleName, collapse, contentText, getRole, labelText } from './accessibility';
-import { type DOMInspector, type RefFingerprint, fingerprintOf, isInteractive, isVisible, pageKey, walkElements } from './DOMInspector';
+import { type DOMInspector, type RefFingerprint, fingerprintOf, isInteractive, isPresented, pageKey, walkElements } from './DOMInspector';
 import { inChallengeWidget } from './challenge';
 
 /** Why a ref could not be used (STALE_REF details.reason). */
@@ -136,7 +136,7 @@ export class ElementLocator {
     });
 
     // Prefer visible elements; fall back to hidden only if nothing visible matches.
-    const visible = scored.filter((s) => isVisible(s.el));
+    const visible = scored.filter((s) => isPresented(s.el));
     let matches = visible.length ? visible : scored;
     matches = dropContainers(matches);
 
@@ -154,7 +154,9 @@ export class ElementLocator {
     }
 
     const best = Math.max(...matches.map((m) => m.score));
-    const top = matches.filter((m) => m.score === best).sort((a, b) => a.order - b.order);
+    const equal = matches.filter((m) => m.score === best).sort((a, b) => a.order - b.order);
+    // A label and the control it operates are one thing to a person: take the control.
+    const top = equal.filter((m) => !(m.el instanceof HTMLLabelElement && equal.some((o) => o.el === (m.el as HTMLLabelElement).control)));
     if (top.length > 1) {
       throw new AgentError('AMBIGUOUS_TARGET', `${top.length} elements match ${describeTarget(target)} equally well. Refine the target or pass nth / ref.`, false, {
         candidates: top.slice(0, MAX_AMBIGUOUS_CANDIDATES).map((m) => this.inspector.describe(m.el)),
@@ -214,7 +216,7 @@ export class ElementLocator {
     if (!fp.name && !fp.href) return undefined;
     let found: Element | undefined;
     for (const el of this.inspector.interactiveElements()) {
-      if (el === exclude || !isVisible(el) || !sameControl(fingerprintOf(el), fp)) continue;
+      if (el === exclude || !isPresented(el) || !sameControl(fingerprintOf(el), fp)) continue;
       // Matches with their own ref count as candidates (so there is no guessing), but are never chosen.
       if (this.inspector.refs.peek(el) !== undefined) return undefined;
       if (found) return undefined;

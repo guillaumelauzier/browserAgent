@@ -1,7 +1,7 @@
 import type { BoundingBox, FrameInfo, PageSnapshot, ResolvedElement } from '../../shared/types/results';
 import type { SnapshotOptions } from '../../shared/types/messages';
 import { LIMITS } from '../../shared/constants';
-import { accessibleName, collapse, contentText, getRole, isContentEditable } from './accessibility';
+import { accessibleName, childrenOf, collapse, contentText, getRole, isContentEditable } from './accessibility';
 import { iconHint } from './iconHint';
 import { pageKey } from '../../shared/util/pageKey';
 import { detectChallenge } from './challenge';
@@ -175,12 +175,24 @@ function computeVisible(el: Element): boolean {
     for (let n: Element | null = el; n; n = n.parentElement) {
       const cs = getComputedStyle(n);
       if (cs.display === 'none' || (n === el && (cs.visibility === 'hidden' || cs.opacity === '0'))) return false;
-      if ((n as HTMLElement).hidden) return false;
+      if (n.hasAttribute('hidden')) return false;
     }
   }
   const r = el.getBoundingClientRect();
   return r.width > 0 && r.height > 0;
 }
+
+/**
+ * The visible label of a radio button or checkbox that itself cannot be seen. Sites hide the native control and draw
+ * their own in the label; a person clicks the label, which operates the control.
+ */
+export function standInLabel(el: Element): Element | undefined {
+  if (el.tagName !== 'INPUT' || !/^(radio|checkbox)$/i.test(el.getAttribute('type') ?? '') || isVisible(el)) return undefined;
+  return Array.from((el as HTMLInputElement).labels ?? []).find((l) => isVisible(l));
+}
+
+/** Whether a person can see and use the control: it is visible, or its label stands in for it. */
+export const isPresented = (el: Element): boolean => isVisible(el) || standInLabel(el) !== undefined;
 
 /** Read the options a listbox currently renders in the top document. */
 function renderedAriaOptions(control: Element, role: string): Pick<ResolvedElement, 'options' | 'optionCount' | 'selectedText'> | undefined {
@@ -276,7 +288,7 @@ export function* walkElements(root: Document | ShadowRoot | Element): Generator<
   while (stack.length) {
     const node = stack.pop()!;
     if (node instanceof Element) yield node;
-    const children: Element[] = Array.from(node instanceof Document ? (node.documentElement ? [node.documentElement] : []) : node.children);
+    const children: Element[] = node instanceof Document ? (node.documentElement ? [node.documentElement] : []) : node instanceof Element ? childrenOf(node) : Array.from(node.children);
     if (node instanceof Element && node.shadowRoot) children.unshift(...Array.from(node.shadowRoot.children));
     for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]!);
   }
@@ -468,10 +480,12 @@ export class DOMInspector {
    * value).
    */
   describe(el: Element, details = false, headings: Map<Element, HeadingMark | null> = new Map()): ResolvedElement {
-    const box = rectOf(el);
+    const label = standInLabel(el);
+    // A hidden control has no useful place of its own.
+    const box = rectOf(label ?? el);
     reads?.live.set(el, liveState(el));
     const tag = el.tagName.toLowerCase();
-    const visible = isVisible(el);
+    const visible = label !== undefined || isVisible(el);
     const role = getRole(el);
     const name = accessibleName(el).slice(0, LIMITS.elementTextLength);
     const d: ResolvedElement = {
