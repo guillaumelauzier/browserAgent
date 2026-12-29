@@ -54,9 +54,16 @@ export async function readPageLinks(limits: { links: number; states: number; qui
   const controlOf = (id: string) => (id ? controls.find((c) => c.getAttribute('aria-controls')?.split(/\s+/).includes(id) || c.getAttribute('popovertarget') === id) : undefined);
 
   /** A hidden step of a form that is filled in one part at a time: a part of the same kind next to it shows its fields. */
+  const beside = (e: Element): Element[] => {
+    // Not `parent.children`: a form gives its field named "children" there.
+    const out: Element[] = [];
+    for (let s = e.previousElementSibling; s; s = s.previousElementSibling) out.push(s);
+    for (let s = e.nextElementSibling; s; s = s.nextElementSibling) out.push(s);
+    return out;
+  };
   const laterStep = (e: Element): boolean =>
     !shown(e) && /^(section|fieldset|div)$/.test(e.localName) && e.closest('form') !== null && e.querySelector('h1, h2, h3, h4, legend') !== null &&
-    [...(e.parentElement?.children ?? [])].some((s) => s !== e && s.localName === e.localName && shown(s) && [...s.querySelectorAll('input, select, textarea')].some(shown));
+    beside(e).some((s) => s.localName === e.localName && shown(s) && [...s.querySelectorAll('input, select, textarea')].some(shown));
 
   /** The closed part an unseen link is in, if a visitor can open it. */
   const behind = (link: Element): string | undefined => {
