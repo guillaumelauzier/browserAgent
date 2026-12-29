@@ -9,6 +9,7 @@ export const MATCHES = {
   'QAT-B-01': [],
   'QAT-B-02': [{ rules: ['visual-overflow'] }],
   'QAT-B-03': [{ journey: 'vet-contact', rules: ['step-too-early'] }],
+  // The checks for B-04, B-11, B-16 and B-21 were built because of this set, and matched by the developers.
   'QAT-B-04': [{ rules: ['a11y-language-page'] }],
   'QAT-B-05': [{ rules: ['image-loads'] }],
   // Not tools-main/step-reserve: that is the closed menu of the narrow window, on both builds. In that window the control build
@@ -28,12 +29,14 @@ export const MATCHES = {
   // after the form could be read, and were matched by the developers: the total bar covers both buttons, as the key says.
   'QAT-B-14': [{ journey: 'trains-main', rules: ['step-order', 'step-commander'] }, { journey: 'trains-corrections', rules: ['step-back'] }],
   'QAT-B-15': [{ journey: 'trains-timetable', rules: ['step-sunday'] }, { journey: 'trains-change-mind', rules: ['step-sunday'] }],
-  'QAT-B-16': [],
+  // The site map reports the page that is missing and names the link that leads there.
+  'QAT-B-16': [{ rules: ['page-reachable'], page: 'general-conditions' }],
   'QAT-B-17': [{ rules: ['visual-layout-shift'] }],
   'QAT-B-18': [{ journey: 'trains-status', rules: ['step-status', 'step-trafic'] }],
   'QAT-B-19': [{ journey: 'school-missing-fields', rules: ['step-still-wrong'] }],
   'QAT-B-20': [{ journey: 'school-main', rules: ['step-search'] }, { journey: 'school-search', rules: ['step-repair'] }],
-  'QAT-B-21': [{ rules: ['a11y-focus-style'] }],
+  // The menu is the same on every page.
+  'QAT-B-21': [{ rules: ['a11y-focus-style'] }, ...['courses', 'enrol', 'account'].map((page) => ({ rules: ['a11y-focus-style'], page }))],
   'QAT-B-22': [],
   // Judgements about wording: neither a hit nor a false alarm in the score.
   'QAT-B-23': [],
