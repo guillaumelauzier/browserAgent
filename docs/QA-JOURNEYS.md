@@ -60,18 +60,18 @@ Code: [src/qa/journeys](../src/qa/journeys/JourneyService.ts). Examples for five
 | `role` | A test role by name, never an account. A precondition has to show it on the page. The journey does not sign in. |
 | `data` | Test values. Real-looking e-mail addresses, card numbers and credentials are refused, here and in every other text. |
 | `steps[].action` | navigate, reload, back, forward, click, type, pressKey, select, check, scroll. A journey stays in one tab. |
-| `steps[].effect` | `mutates` is the default for clicks, keys, selections, checkboxes and Enter. `view` says a control changes no data. It is refused when the control's name says that it saves, sends, pays or deletes. |
+| `steps[].effect` | `mutates` is the default for clicks, keys, selections, checkboxes and Enter. `view` says a control changes no data. It is refused when the control's name says that it saves, sends, pays or deletes. **A button that submits a form always counts as a possible change, also in a search form.** The project decides this from the page, whatever the step says. Declare such a step `mutates`, or let the journey use a link or a field that searches while typing. |
 | `steps[].expect` | What the page must show afterwards. Required for clicks, keys and page loads. |
 | `steps[].quickAfter`, `steps[].holdMs` | [Quick clicks](#quick-clicks), and how long the expected state must stay. |
 | `steps[].during` | A passing state, such as a loading message. Not seeing it is reported and is no failure. |
 | `steps[].budgetMs`, `budgetMs`, `goal.budgetMs` | Time limits for a step (default 10 s), for the whole journey including the read-back, and for the goal to show. |
 | `steps[].maxRecoveries` | How often a step that was proven not performed may be tried again (default 2). |
-| `steps[].covers` | Conditions the step exercises, for the report: empty, loading, slow, denied, validation_error, refresh, interruption, back_forward, unsaved. |
+| `steps[].covers` | Conditions the step exercises: empty, loading, slow, denied, validation_error, refresh, interruption, back_forward, unsaved. Declare `validation_error` or `denied` when the site is meant to refuse something, because otherwise a [refused request](#what-the-page-does-not-say) fails the step. |
 | `goal.readBack` | `"reload"`, or `{ "url": … }` for a second page. Required when a step may change data, or when a check says something was saved, submitted, published or stored. |
 | `never` | Must not show at any reading, from the start page on. |
 | `teardown` | Steps that clean up. Starts with a navigation. |
 
-Checks are the [workflow step checks](WORKFLOWS.md) (`url`, `title`, `element` by role and name) plus `text` with `contains`, and optionally `absent` or `count`. A drawing area is checked with [`canvas`](#drawing-areas). Say what must *not* show with `absent: true`. To prove that something was submitted once, count it: `count: 1` on a name only this journey uses.
+Checks are the [workflow step checks](WORKFLOWS.md) (`url`, `title`, `element` by role and name) plus `text` with `contains`, and optionally `absent` or `count`. A drawing area is checked with [`canvas`](#drawing-areas). Say what must *not* show with `absent: true`. Text is compared without case. An `absent` or `never` text does not count when it only shows inside a longer word in other capitals: "NaN" is not in "retournant", but it is in "totalNaN". To prove that something was submitted once, count it: `count: 1` on a name only this journey uses.
 
 ### Quick clicks
 
@@ -93,6 +93,16 @@ People change their mind: they choose one thing and at once another. A page that
 - Both kinds of control must be there before the first click. Only clicks declared `view` are allowed: quick clicks never change data. Every click asks the project and the policy as usual.
 - The clicks are usually 10 to 20 ms apart. If they were more than 100 ms apart, for example because one needed an approval, a good result is **uncertain**, because it does not show how the page handles quick clicks. A wrong result still fails.
 - It finds the problem only when the earlier answer really takes longer. On a site that always answers in the same order it passes.
+
+### What the page does not say
+
+After a click, key, selection or checkbox whose expected state showed, the journey asks the page three more things. It reads no content of any request and needs no permission.
+
+- **Was the request refused?** A page can say "Your visit is booked" although its server said no. If a step that may change data sent requests to its own site and all of them were refused with status 400, 409 or 422, the step **fails**. With another error, or when some requests worked, the step is **uncertain**: the journey goes on, but it cannot pass. Not counted: an address that failed before the step too, one that worked at a second try, and a page that shows an alert or marks a field as invalid. The browser does not tell whether a request was a reading or a change.
+- **Did the dialog take the focus?** A modal dialog, or a `<dialog>` with a control in it, must hold the keyboard focus within half a second after it opens. If not, that is a finding of its own (WCAG 2.4.3). The journey goes on and can pass.
+- **Is the control in a closed menu?** When a control is missing, but a visible button opens the closed part it is in, the step is **uncertain**, not failed: the journey has to open the menu first. This happens when the same journey runs in a narrow window.
+
+This does not replace a good read-back. Check the effect where it matters to someone else: after a booking, for example, that the time is no longer free.
 
 ### Drawing areas
 
@@ -116,7 +126,7 @@ It passes when the canvas has more than one colour, and waits for that as long a
 |---|---|
 | pass | The goal was seen, and seen again in the read-back if there is one. |
 | fail | A step was performed but its expected state did not show in time, something forbidden showed, or the goal or read-back is contradicted. |
-| uncertain | The goal has no check. The page could not be read completely. A submit may or may not have happened. An unconfirmed click left a page that already looked right before. |
+| uncertain | The goal has no check. The site refused something and it is not clear whether it matters. A control is in a closed menu. The page could not be read completely. A submit may or may not have happened. An unconfirmed click left a page that already looked right before. |
 | untested | The scope, the policy or a person refused, a precondition was not met, the browser was the problem, or the run was cancelled. |
 
 The report names the step where the journey ended, with what was expected and what was found. It also gives the time on task (without waiting for approvals), the number of steps, the recovery attempts and the point of abandonment. `checks` holds the same results in the common QA format.
@@ -141,6 +151,7 @@ Each step also says what a run record (#337) needs: its effect (`read`, `local` 
 - Element and text checks see the moments when the page is read, not the time between.
 - An address check ignores the query, the fragment and the port, and accepts longer paths.
 - A reload shows what the site loads again, which can include a copy kept in the browser. A second page, or another place that lists the data, is stronger evidence.
+- A request is only seen when it was answered before the expected state showed. Requests to another site, form posts that load a new page, and WebSockets are not seen.
 - A duplicate that appears only after the read-back is missed.
 - The reproduction compares page text. A page that shows the time or random text will be reported as not reproducible, and a defect without any visible message can hide that a dropped step mattered.
 

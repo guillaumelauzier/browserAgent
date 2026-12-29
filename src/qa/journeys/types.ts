@@ -138,6 +138,8 @@ export interface JourneyStepReport {
   durationMs: number;
   recoveries: number;
   covers?: JourneyCondition[];
+  /** A dialog that this step opened and that has to take the focus. */
+  dialog?: { name: string; focused: boolean };
   /** `during` checks: whether each was observed. */
   observed?: { expected: string; seen: boolean }[];
 }
