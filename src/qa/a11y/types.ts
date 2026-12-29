@@ -33,6 +33,8 @@ export interface PageScan {
   colorScheme: 'light' | 'dark';
   reducedMotion: boolean;
   locale?: string;
+  /** `text` is only compared, never reported. */
+  language?: { declared: string; text: string };
   results: A11yResult[];
   /** Rules that found nothing on the page to check. */
   notApplicable: string[];

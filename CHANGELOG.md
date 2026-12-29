@@ -7,6 +7,7 @@ No version has been published, tagged or submitted to the Chrome Web Store. Entr
 ## [Unreleased]
 
 ### Added
+- The accessibility check of the full audit finds three more problems (#351, #371): a page in another language than it declares, text that is unreadable only in dark (or only in light) display, and controls whose focus nothing marks. It presses no key ([docs/QA-ACCESSIBILITY.md](docs/QA-ACCESSIBILITY.md#rules-on-the-page)).
 - User journeys see more than the page says (#349, #352, #371): a success message although the site refused the request fails the step, a dialog that opens without taking the focus is a finding, and a control in a closed menu is a doubt about the journey instead of a failure ([docs/QA-JOURNEYS.md](docs/QA-JOURNEYS.md#what-the-page-does-not-say)).
 - The site map also opens links in later steps of a form that shows one step at a time (#348, #371). It does not fill in the form.
 - A second set of test sites with problems the developers had not seen (#371): `npm run certify:qa:2`. The proposed gate is not met there: 15 of 22 problems found, 20 of 42 reports correct. The causes are named in [docs/QA-CERTIFICATION.md](docs/QA-CERTIFICATION.md#unseen-sites).

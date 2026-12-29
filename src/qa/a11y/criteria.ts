@@ -15,6 +15,9 @@ export const RULES = {
   'a11y.image.alternative': { sc: '1.1.1', title: 'Images have a text alternative', exceptions: 'Decorative images (alt="", role="presentation", aria-hidden).' },
   'a11y.contrast.text': { sc: '1.4.3', title: 'Text contrast is at least 4.5:1 (large text 3:1)', exceptions: 'Disabled controls, invisible text, text in logos (declared or recognised, left to a person). Images, gradients and blending are uncertain.' },
   'a11y.contrast.control': { sc: '1.4.11', title: 'Field boundaries have a contrast of at least 3:1', exceptions: 'Disabled fields and unstyled browser controls.' },
+  'a11y.contrast.other-scheme': { sc: '1.4.3', title: 'Contrast also holds in the other colour scheme (light or dark)', exceptions: 'Pages without a look of their own for it. What a script changes is not seen.' },
+  'a11y.language.page': { sc: '3.1.1', title: 'The page declares the language it is written in', exceptions: 'Short pages, mixed languages and close relatives.' },
+  'a11y.focus.style': { sc: '2.4.7', title: 'A style marks the focused control', exceptions: 'Text fields, where the cursor shows it. Whether the mark is clear enough is a manual task.' },
   'a11y.target.size': { sc: '2.5.8', title: 'Pointer targets are at least 24 by 24 CSS pixels', exceptions: 'Spacing, inline in a sentence, an equivalent target, unstyled browser controls, essential (declared, left to a person).' },
   'a11y.keyboard.reachable': { sc: '2.1.1', title: 'Controls can be reached with the keyboard', exceptions: 'Parts of a composite widget that its own keys move between.' },
   'a11y.keyboard.order': { sc: '2.4.3', title: 'Focus order keeps meaning and operability', exceptions: 'Positive tabindex is left to a person.' },
@@ -34,6 +37,7 @@ export const RULES = {
   'a11y.coverage.media': { sc: undefined, title: 'Audio, video and embedded objects', exceptions: '' },
   'a11y.coverage.shadow': { sc: undefined, title: 'Closed shadow roots', exceptions: '' },
   'a11y.coverage.page': { sc: undefined, title: 'The page as a whole', exceptions: '' },
+  'a11y.coverage.scheme': { sc: '1.4.3', title: 'Light and dark display', exceptions: '' },
   'a11y.coverage.keyboard': { sc: '2.4.7', title: 'Real key presses', exceptions: '' },
 } as const satisfies Record<string, { sc: string | undefined; title: string; exceptions: string }>;
 

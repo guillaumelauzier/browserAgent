@@ -4,6 +4,7 @@ import { backdrop, checkContrast } from './contrastRule';
 import type { RuleId } from './criteria';
 import { bareUrl, contains, deepActive, find, flatParent, frameDocument, isFrame, PageDom, PIERCE, safeMatches } from './dom';
 import { computeOrder, readableFrames, tabIndexOf } from './focusOrder';
+import { checkFocusStyle, checkOtherScheme } from './restyle';
 import { Sink } from './sink';
 import { checkControls, checkCoverage, checkHeadings, checkImages, checkLabels, checkLandmarks } from './structure';
 import { checkTargets } from './targetSize';
@@ -11,7 +12,7 @@ import type { ElementState, FocusProbe, FrameSeen, PageScan, ScanOptions } from 
 
 const PAGE_RULES: RuleId[] = [
   'a11y.name.control', 'a11y.role.control', 'a11y.role.hidden-focus', 'a11y.name.frame', 'a11y.label.field', 'a11y.label.association', 'a11y.label.in-name', 'a11y.error.text',
-  'a11y.landmark.bypass', 'a11y.landmark.unique', 'a11y.heading.text', 'a11y.heading.order', 'a11y.image.alternative', 'a11y.contrast.text', 'a11y.contrast.control', 'a11y.target.size',
+  'a11y.landmark.bypass', 'a11y.landmark.unique', 'a11y.heading.text', 'a11y.heading.order', 'a11y.image.alternative', 'a11y.contrast.text', 'a11y.contrast.control', 'a11y.contrast.other-scheme', 'a11y.target.size', 'a11y.focus.style',
   'a11y.keyboard.reachable', 'a11y.keyboard.order', 'a11y.keyboard.stop-visible',
 ];
 
@@ -76,6 +77,10 @@ export function createPageApi(doc: Document): PageApi {
         checkTargets(dom, sink, options.exceptions);
         checkCoverage(dom, sink, new Set(inner.keys()));
       }
+      for (const dom of doms) {
+        checkOtherScheme(dom, sink, sink.results, options.exceptions);
+        checkFocusStyle(dom, sink, order.stops.filter((s) => s.dom === dom).map((s) => s.el));
+      }
       for (const { el, dom } of order.stops) {
         sink.seen('a11y.keyboard.order');
         if (tabIndexOf(el) > 0) sink.uncertain(dom, 'a11y.keyboard.order', el, 'A positive tabindex moves this element ahead of the page order. Check that the order still makes sense.', { actual: `tabindex="${tabIndexOf(el)}"` });
@@ -93,6 +98,7 @@ export function createPageApi(doc: Document): PageApi {
         colorScheme: media('(prefers-color-scheme: dark)') ? 'dark' : 'light',
         reducedMotion: media('(prefers-reduced-motion: reduce)'),
         ...(win.navigator.language && { locale: win.navigator.language }),
+        language: languageOf(top),
         results,
         notApplicable,
         focus: { stops: order.stops.map(({ el, dom }) => ({ ...dom.describe(el), tabIndex: tabIndexOf(el) })), ...(top.modal && { modal: top.selector(top.modal) }), caveats: order.caveats },
@@ -147,6 +153,19 @@ export function createPageApi(doc: Document): PageApi {
       return el ? signature(domOf(doc, el), el) : [];
     },
   };
+}
+
+const MAX_WORDS = 3_000;
+/** The declared language, and text of the page to compare it with. Parts with a language of their own and what someone typed are left out. */
+function languageOf(dom: PageDom): PageScan['language'] {
+  let text = '';
+  for (const el of dom.all) {
+    if (text.length >= MAX_WORDS) break;
+    if (!dom.rendered(el) || el.closest('[lang]:not(html),[translate="no"],[contenteditable],code,pre,svg,textarea,select')) continue;
+    for (const n of Array.from(el.childNodes)) if (n.nodeType === 3 && /\S/.test(n.textContent ?? '')) text += ` ${n.textContent!.trim()}`;
+  }
+  const root = dom.doc.documentElement;
+  return { declared: (root.getAttribute('lang') ?? root.getAttribute('xml:lang') ?? '').trim(), text: text.replace(/\s+/g, ' ').trim().slice(0, MAX_WORDS) };
 }
 
 const invalid = (el: Element): boolean => el.getAttribute('aria-invalid') === 'true' || (el.matches('input,select,textarea') && safeMatches(el, ':user-invalid'));

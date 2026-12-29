@@ -23,6 +23,7 @@ async function live(panel: Page, tabId: number, scope: QaScope = allow, exceptio
   const page = chromeA11yPort({
     tabUrl: (id) => panel.evaluate(async (t) => (await chrome.tabs.get(t)).url ?? '', id),
     inject: (id, file) => panel.evaluate(async ([t, f]) => void (await chrome.scripting.executeScript({ target: { tabId: t }, files: [f] })), [id, file] as const),
+    detectLanguage: (text) => panel.evaluate((t) => chrome.i18n.detectLanguage(t), text),
     call: (id, method, args) => panel.evaluate(async ([t, m, a]) => {
       const [r] = await chrome.scripting.executeScript({ target: { tabId: t }, func: (mm: string, aa: unknown[]) => (globalThis as unknown as { __biaQaA11y?: Record<string, (...x: unknown[]) => unknown> }).__biaQaA11y?.[mm]?.(...aa) ?? null, args: [m, a] });
       return r?.result;
@@ -77,6 +78,39 @@ test('live path: the check adds nothing to the page, and content.js does not car
   expect(await page.evaluate(() => '__biaQaA11y' in globalThis)).toBe(false);
   const texts = await panel.evaluate(async (files) => Promise.all(files.map(async (f) => (await fetch(`/${f}`)).text())), ['content.js', A11Y_SCRIPT_FILE]);
   expect(texts.map((t) => t.includes('__biaQaA11y'))).toEqual([false, true]);
+});
+
+test('live path: the language, the other colour scheme and the focus styles are judged without changing the page', async ({ openFixture, panel }) => {
+  const { tabId, page } = await openFixture('/qa-a11y/states-broken.html');
+  // What the page could notice: changed elements, and transitions that start or end.
+  await page.evaluate(() => {
+    const w = window as unknown as { noticed: string[] };
+    w.noticed = [];
+    new MutationObserver((m) => w.noticed.push(...m.map((x) => x.type))).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+    for (const e of ['transitionrun', 'transitioncancel', 'focusin', 'scroll']) document.addEventListener(e, () => w.noticed.push(e), true);
+  });
+  const rules = () => page.evaluate(() => [...document.styleSheets].flatMap((s) => [...s.cssRules].map((r) => r.cssText)).join('\n') + document.adoptedStyleSheets.length);
+  const colours = () => page.evaluate(() => [...document.querySelectorAll('*')].map((e) => { const c = getComputedStyle(e); return `${c.color} ${c.backgroundColor} ${c.outline}`; }).join('\n'));
+  const before = [await rules(), await colours()];
+  const broken = await live(panel, tabId);
+  expect(found(broken, 'fail')).toEqual(['contrast.other-scheme #note', 'focus.style #late', 'focus.style #lost', 'language.page -']);
+  expect(broken.results.find((r) => r.checkId === 'a11y.contrast.other-scheme')!.message).toMatch(/^In dark display: /);
+  expect(broken.results.find((r) => r.checkId === 'a11y.language.page')).toMatchObject({ actual: 'declared "en", written mostly in "fr"', criterion: 'WCAG 2.2 SC 3.1.1' });
+  expect([await rules(), await colours()]).toEqual(before);
+  await page.waitForTimeout(700);
+  expect(await page.evaluate(() => (window as unknown as { noticed: string[] }).noticed)).toEqual([]);
+  // The text that was compared is not in the report.
+  expect(JSON.stringify(broken)).not.toContain('carnet');
+
+  // In dark display the same problem is seen directly, and the light one is the other.
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForTimeout(700);
+  expect(found(await live(panel, tabId), 'fail')).toEqual(['contrast.text #note', 'focus.style #late', 'focus.style #lost', 'language.page -']);
+
+  const clean = await live(panel, (await openFixture('/qa-a11y/states-clean.html')).tabId);
+  expect(found(clean, 'fail')).toEqual([]);
+  expect(found(clean, 'uncertain')).toEqual([]);
+  expect(clean.results.filter((r) => r.outcome === 'pass').map((r) => r.checkId)).toEqual(expect.arrayContaining(['a11y.contrast.other-scheme', 'a11y.focus.style', 'a11y.language.page']));
 });
 
 const PLAN: KeyboardPlan = {

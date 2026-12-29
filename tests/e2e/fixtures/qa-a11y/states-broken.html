@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><title>États</title>
+<style>
+  :root { color-scheme: light dark; --bg: #fff; --ink: #222; --card: #eee }
+  @media (prefers-color-scheme: dark) { :root { --bg: #111; --ink: #eee; --card: #333 } }
+  body { background: var(--bg); color: var(--ink); transition: color .5s, background-color .5s }
+  .note { background: #fdf0d5; padding: 1rem }
+  a { color: inherit; display: inline-block; min-height: 24px; min-width: 24px }
+  :focus-visible { outline: 3px solid currentColor }
+  nav a:focus { outline: none }
+  #line:focus { box-shadow: 0 0 0 3px currentColor }
+  #parent:focus-within { background: #456 }
+  #late { outline: 0 }
+</style>
+</head>
+<body>
+<header><nav aria-label="Menu"><a id="lost" href="#a">Accueil</a> <a id="line" href="#b">Tarifs</a></nav></header>
+<main id="main">
+  <h1>Nos services</h1>
+  <p id="parent"><a id="within" href="#c" style="outline:none">Prendre rendez-vous</a></p>
+  <p>Nous accueillons les chiens, les chats et les lapins du lundi au samedi. Pour une première visite, apportez le carnet de vaccination et arrivez dix minutes avant l'heure prévue. Les rendez-vous peuvent être annulés jusqu'à la veille sans frais, par téléphone ou sur cette page.</p>
+  <p class="note" id="note">Pensez à garder votre animal à jeun avant une opération.</p>
+  <p><a id="plain" href="#d">Nous écrire</a> <a id="late" href="#e">Plan du site</a></p>
+</main>
+</body>
+</html>

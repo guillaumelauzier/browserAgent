@@ -40,6 +40,18 @@ export class Sink {
     this.out.push({ ...this.base(rule), outcome: 'fail', method: 'programmatic', message, elements: [dom.describe(el)], ...more });
   }
 
+  /** A failure that was found elsewhere, under the name of `rule`. */
+  add(result: A11yResult, rule: RuleId): void {
+    const n = (this.fails.get(rule) ?? 0) + 1;
+    this.fails.set(rule, n);
+    if (n <= MAX_FAILS) this.out.push({ ...result, ...this.base(rule) });
+  }
+
+  /** What was found so far. */
+  get results(): readonly A11yResult[] {
+    return this.out;
+  }
+
   /** A person has to judge. The same doubt about several elements is one result. */
   uncertain(dom: PageDom, rule: RuleId, el: Element | undefined, message: string, more: Found = {}): void {
     this.doubted.add(rule);

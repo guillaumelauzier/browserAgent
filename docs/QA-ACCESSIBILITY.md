@@ -11,9 +11,9 @@ Checks a page against parts of WCAG 2.2 A/AA and lists what a person still has t
 | Entry | `runA11yScan` in `run.ts`, with `chromeA11yPort()` | `runKeyboardChecks` in `keyboard.ts`, with a `KeyboardDriver` |
 | What it does | Reads the page. Presses no key, clicks nothing, scrolls nothing | Presses real Tab, Shift+Tab, Enter, Space, Escape and arrow keys |
 | Focus order | Worked out from the markup, with a list of caveats | Recorded from the real key presses, forward and back |
-| Visible focus, traps, dialogs, menus, skip links, errors | `untested`: an extension cannot send trusted keys without the debugger permission, which it does not ask for | Tested |
+| Real focus, traps, dialogs, menus, skip links, errors | `untested`: an extension cannot send trusted keys without the debugger permission, which it does not ask for | Tested |
 
-The page script is a separate file, `qa-a11y.js`. It is injected only when a check runs, so `content.js` does not grow. It adds no listener and does not change the page.
+The page script is a separate file, `qa-a11y.js`. It is injected only when a check runs, so `content.js` does not grow. It adds no listener and changes no element. For two rules it switches style rules for a moment, see [below](#rules-on-the-page).
 
 The caller gives a `QaScope`. It is asked before the page is read, for each same-origin frame, and before every key press and picture. It gets the full address, because an excluded path can be a `#/` route. A refusal, a cancel or a page that moves gives `untested`, never a pass.
 
@@ -51,12 +51,21 @@ Element names are shortened. A field's value, the query and the fragment of an a
 | `a11y.image.alternative` | 1.1.1 | Decorative images. An unmarked inline SVG or a file name as text: doubt |
 | `a11y.contrast.text` | 1.4.3 | See below |
 | `a11y.contrast.control` (edge of a field) | 1.4.11 | Disabled fields and Chrome's own look |
+| `a11y.contrast.other-scheme` | 1.4.3 | See below. Pages without a look of their own for light or dark display |
+| `a11y.language.page` | 3.1.1 | Text under 200 characters, mixed languages, close relatives such as Danish and Norwegian. Not sure: doubt |
+| `a11y.focus.style` | 2.4.7 | See below. Text fields, where the cursor shows the focus |
 | `a11y.target.size` | 2.5.8 | Spacing, inline, equivalent, Chrome's own look, essential (declared by the tester: doubt) |
 | `a11y.keyboard.reachable` | 2.1.1 | Items that a menu, tab list or list moves between with its own keys. `tabindex="-1"` on a native control: doubt |
 | `a11y.keyboard.order` | 2.4.3 | Positive `tabindex`: doubt |
 | `a11y.keyboard.stop-visible` | 2.4.7 | A hidden stop may appear on focus: doubt |
 
 **Contrast.** 4.5:1, or 3:1 for text from 24px, or from 14pt (18.667px) bold. The exact ratio is compared: 4.499 fails, and it is shown cut (4.49), not rounded. Transparent colours and group opacity are composited. Disabled controls and invisible text are skipped. Low contrast is a doubt for logos (an element with `logo` in its class or id, or a selector in `exceptions.logo`), symbols, and text with a shadow. The contrast is reported as not known behind images and gradients, filters and blend modes, overlapping elements, and colours such as `oklch()` or `display-p3`.
+
+**The other display.** The browser shows a page in light or dark. The check also reads the contrast in the display that is not shown, if the page has styles for it, and reports what fails only there. It switches the page's own `prefers-color-scheme` rules, reads the colours and puts the rules back before the browser draws again: nothing flickers, no element changes and no script of the page runs. A theme that a script switches is not seen.
+
+**Focus style.** In the same way the check lets the page's `:focus`, `:focus-visible` and `:focus-within` rules apply to one control after the other. It fails when the ring of the browser is turned off and nothing on, in or beside the control changes. It is a doubt when the page has styles for a class or attribute with "focus" in its name, because a script may set that, or when a style sheet of another site cannot be read. No control gets the focus. At most 40 controls without a ring are looked at. Whether the mark really shows and is clear enough needs a real Tab key.
+
+**Page language.** The browser's own detector compares the text with the `lang` of the page. This happens on the computer, and the text is not kept.
 
 **Target size.** A target passes when it is 24 by 24, or when a 24px circle on its centre touches no other target. A label around a field counts as part of the field.
 

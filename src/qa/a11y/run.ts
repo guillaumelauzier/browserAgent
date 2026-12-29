@@ -3,6 +3,7 @@ import { isRestrictedUrl } from '../../shared/util/url';
 import type { QaEnvironment, QaOutcome, QaScope } from '../types';
 import { manualTasks } from './checklist';
 import { bareUrl } from './dom';
+import { judgeLanguage, type DetectedLanguage } from './language';
 import { criterionOf, type RuleId } from './criteria';
 import type { A11yReport, A11yResult, A11ySummary, FrameSeen, ManualTask, PageScan, ScanOptions } from './types';
 
@@ -12,6 +13,8 @@ export interface A11yPagePort {
   url(tabId: number): Promise<string>;
   frames(tabId: number): Promise<FrameSeen[]>;
   scan(tabId: number, options: ScanOptions): Promise<PageScan | { moved: string }>;
+  /** The browser's own language detector, which works on this computer. */
+  detectLanguage?(text: string): Promise<DetectedLanguage>;
 }
 
 export interface A11yPorts {
@@ -37,7 +40,7 @@ const ALWAYS_OPEN = [
   'Hover, focus and selected states, icons and charts',
   'Zoom, reflow and text spacing',
   'Audio, video, movement and time limits',
-  'Page title, page language and consistency between pages',
+  'Page title, the language of single passages and consistency between pages',
 ];
 
 /**
@@ -88,8 +91,14 @@ export async function runA11yScan(req: A11yRequest, ports: A11yPorts): Promise<A
     if ('moved' in scan) return stopped('The page moved to another address before it was checked.', url);
     // A page nobody waits for any more is not evidence.
     if (ports.signal?.aborted) return stopped('The check was cancelled.', url);
-    untested('a11y.coverage.keyboard', 'No key was pressed: an extension cannot send real Tab, Enter or Escape keys. Visible focus, keyboard traps, dialog containment, dismissal, activation, skip links and focus after errors were not checked. The focus order was worked out from the markup.');
-    return done(scan);
+    const { language, ...rest } = scan;
+    if (language) {
+      const { results: said, notApplicable } = await judgeLanguage(language, ports.page.detectLanguage, ports.now());
+      results.push(...said);
+      rest.notApplicable = [...rest.notApplicable, ...notApplicable];
+    }
+    untested('a11y.coverage.keyboard', 'No key was pressed: an extension cannot send real Tab, Enter or Escape keys. Whether the focus really shows, keyboard traps, dialog containment, dismissal, activation, skip links and focus after errors were not checked. The focus order was worked out from the markup.');
+    return done(rest);
   } catch (err) {
     return stopped(`The page could not be read (${err instanceof Error ? err.message.slice(0, 200) : 'unknown error'}).`, url);
   }
