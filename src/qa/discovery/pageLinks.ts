@@ -5,7 +5,7 @@
 export interface PageLink {
   href: string;
   text: string;
-  /** The closed menu, tab or section it is in. */
+  /** The closed menu, tab or section, or the later step of a form, it is in. */
   behind?: string;
   download?: true;
 }
@@ -53,6 +53,11 @@ export async function readPageLinks(limits: { links: number; states: number; qui
   const controls = elements.filter((e) => e.matches('button, summary, [role="tab"], [role="button"], a[aria-controls], [aria-expanded], [aria-haspopup]') && shown(e));
   const controlOf = (id: string) => (id ? controls.find((c) => c.getAttribute('aria-controls')?.split(/\s+/).includes(id) || c.getAttribute('popovertarget') === id) : undefined);
 
+  /** A hidden step of a form that is filled in one part at a time: a part of the same kind next to it shows its fields. */
+  const laterStep = (e: Element): boolean =>
+    !shown(e) && /^(section|fieldset|div)$/.test(e.localName) && e.closest('form') !== null && e.querySelector('h1, h2, h3, h4, legend') !== null &&
+    [...(e.parentElement?.children ?? [])].some((s) => s !== e && s.localName === e.localName && shown(s) && [...s.querySelectorAll('input, select, textarea')].some(shown));
+
   /** The closed part an unseen link is in, if a visitor can open it. */
   const behind = (link: Element): string | undefined => {
     for (let e: Element | null = link.parentElement; e; e = e.parentElement) {
@@ -60,6 +65,7 @@ export async function readPageLinks(limits: { links: number; states: number; qui
       const control = controlOf(e.id);
       if (control && !shown(e)) return nameOf(control) || 'menu';
       if (e.matches('[role="tabpanel"], [role="menu"], dialog, [popover]') && !shown(e)) return nameOf(document.getElementById(e.getAttribute('aria-labelledby') ?? '')) || (e.matches('dialog') ? 'dialog' : 'menu');
+      if (laterStep(e)) return words(e.querySelector('h1, h2, h3, h4, legend')?.textContent) || 'a later step of the form';
       if (e.matches('nav, [role="navigation"]')) return nameOf(document.getElementById(e.getAttribute('aria-labelledby') ?? '')) || words(e.getAttribute('aria-label')) || 'navigation';
     }
     return undefined;
