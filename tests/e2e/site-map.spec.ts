@@ -141,3 +141,24 @@ test('a worker that is stopped goes on with the next page, and the panel shows t
   await run.getByText(/^Routes/).click();
   expect(await panel.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
+
+test('links in the later steps of a form are listed, traps in a form are not', async ({ context }) => {
+  const { readPageLinks } = await import('../../src/qa/discovery/pageLinks');
+  const page = await context.newPage();
+  await page.goto(`${site.origin}/`);
+  const read = async (body: string) => {
+    await page.evaluate((html) => void (document.body.innerHTML = html), body);
+    const facts = await page.evaluate(readPageLinks, { links: 50, states: 10, quietMs: 20, maxWaitMs: 500 });
+    return { links: facts.links.map((l) => [l.text, l.behind]), hidden: facts.hidden };
+  };
+  const field = '<label>From <input></label>';
+  expect(await read(`<form><section><h2>Journey</h2>${field}</section><section hidden><h2>Check and order</h2><a href="/rules">Read the rules</a></section></form>`)).toEqual({ links: [['Read the rules', 'Check and order']], hidden: 0 });
+  // A field with the name of a property of the form.
+  expect((await read(`<form><section><h2>Travellers</h2><input name="children"></section><section hidden><h2>Check</h2><a href="/rules">Rules</a></section></form>`)).links).toEqual([['Rules', 'Check']]);
+  // No heading, no visible step beside it, or no form: nothing says that a visitor will get there.
+  for (const trap of [
+    `<form><div>${field}</div><div style="display:none"><a href="/trap">Trap</a></div></form>`,
+    `<form><section hidden><h2>Old</h2><a href="/trap">Trap</a></section></form>`,
+    `<section><h2>Shown</h2>${field}</section><section hidden><h2>Old</h2><a href="/trap">Trap</a></section>`,
+  ]) expect(await read(trap)).toEqual({ links: [], hidden: 1 });
+});
