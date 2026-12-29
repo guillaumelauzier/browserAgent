@@ -7,6 +7,7 @@ No version has been published, tagged or submitted to the Chrome Web Store. Entr
 ## [Unreleased]
 
 ### Added
+- The accessibility check of the full audit finds three more problems (#351, #371): a page in another language than it declares, text that is unreadable only in dark (or only in light) display, and controls whose focus nothing marks. It presses no key ([docs/QA-ACCESSIBILITY.md](docs/QA-ACCESSIBILITY.md#rules-on-the-page)).
 - A second set of test sites with problems the developers had not seen (#371): `npm run certify:qa:2`. The proposed gate is not met there: 15 of 22 problems found, 20 of 42 reports correct. The causes are named in [docs/QA-CERTIFICATION.md](docs/QA-CERTIFICATION.md#unseen-sites).
 - User journeys can click quickly (#352, #371): `quickAfter` clicks other controls right before a step without waiting, and `holdMs` says how long the result must stay. This finds a late answer that replaces the result of a newer choice ([docs/QA-JOURNEYS.md](docs/QA-JOURNEYS.md#quick-clicks)).
 - A time limit for pictures (#352, #371) in the smoke check and the full audit, set by the owner in **Run a check**. A slow page is loaded again without the browser's stored files, and only repeated slowness is reported ([docs/RUN-PANEL.md](docs/RUN-PANEL.md)).

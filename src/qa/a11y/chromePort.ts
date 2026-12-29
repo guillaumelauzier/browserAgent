@@ -1,4 +1,5 @@
 /** Injects the page script on demand and calls it (background only). Needs `scripting` and access to the site, which the extension already asks for. */
+import type { DetectedLanguage } from './language';
 import type { PageApi } from './page';
 import type { A11yPagePort } from './run';
 import type { FrameSeen, PageScan, ScanOptions } from './types';
@@ -9,6 +10,7 @@ export interface A11yScripting {
   tabUrl(tabId: number): Promise<string>;
   inject(tabId: number, file: string): Promise<void>;
   call(tabId: number, method: 'frames' | 'scan', args: unknown[]): Promise<unknown>;
+  detectLanguage?(text: string): Promise<DetectedLanguage>;
 }
 
 const chromeScripting: A11yScripting = {
@@ -24,6 +26,7 @@ const chromeScripting: A11yScripting = {
     });
     return r?.result;
   },
+  detectLanguage: (text) => chrome.i18n.detectLanguage(text),
 };
 
 export function chromeA11yPort(api: A11yScripting = chromeScripting): A11yPagePort {
@@ -43,6 +46,7 @@ export function chromeA11yPort(api: A11yScripting = chromeScripting): A11yPagePo
       await api.inject(tabId, A11Y_SCRIPT_FILE);
       return (await call(tabId, 'frames')) as FrameSeen[];
     },
+    ...(api.detectLanguage && { detectLanguage: api.detectLanguage }),
     scan: async (tabId, options: ScanOptions) => (await call(tabId, 'scan', options)) as PageScan | { moved: string },
   };
 }
