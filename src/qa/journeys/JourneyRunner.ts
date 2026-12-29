@@ -93,6 +93,8 @@ interface Ctx {
   budgetMs: number;
   /** A step's action reached the page, or may have: only then is there something to clean up. */
   touched: boolean;
+  /** Explicit second-page read-back checks already held before the last possible write on that page. */
+  readBackAlreadyMet?: boolean;
   /** Teardown goes on after a cancel. */
   cleanup: boolean;
   /** Re-runs for a reproduction are not part of the record's steps. */
@@ -426,6 +428,28 @@ export class JourneyRunner {
       already = evaluate(expect, view, before).state === 'met';
     }
 
+    // A read-back of a page the journey is already on must establish more
+    // than a state that was true before the latest possible write. Compare
+    // only when the explicit read-back destination is the current URL; never
+    // navigate ahead of the approved action or invent a second-page check.
+    if (phase === 'steps' && changing) {
+      delete ctx.readBackAlreadyMet;
+      const rb = ctx.def.goal.readBack;
+      if (rb && typeof rb.via === 'object' && rb.checks?.length) {
+        try {
+          const tab = await this.p.getTab(ctx.tabId);
+          if (tab?.url && new URL(tab.url).href === new URL(renderText(rb.via.url, ctx.vars)).href) {
+            const checks = this.render(ctx, rb.checks);
+            const view = await this.read(ctx, checks);
+            if (ctx.refusal) return finish('untested', 'refused', { actual: ctx.refusal });
+            ctx.readBackAlreadyMet = evaluate(checks, view).state === 'met';
+          }
+        } catch {
+          // Unavailable baseline evidence does not prove the old state.
+        }
+      }
+    }
+
     const looks = phase === 'steps' && ACTS.has(action.type);
     const start = looks ? await this.probe(ctx) : undefined;
 
@@ -530,6 +554,12 @@ export class JourneyRunner {
           if (no?.certain) return finish('fail', 'failed', { expected, actual: no.text });
           // The rest of the journey can still be tested; the report ends as uncertain.
           if (no) return finish('uncertain', undefined, { expected, actual: no.text });
+        }
+        if (phase === 'read_back' && ctx.readBackAlreadyMet) {
+          return finish('uncertain', 'uncertain', {
+            expected: 'the read-back independently establishes the result of the action',
+            actual: 'the explicit read-back checks already held before the last possible write on this page; they do not prove that the claimed change was stored',
+          });
         }
         return finish('pass');
       }
