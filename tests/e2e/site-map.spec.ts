@@ -153,6 +153,8 @@ test('links in the later steps of a form are listed, traps in a form are not', a
   };
   const field = '<label>From <input></label>';
   expect(await read(`<form><section><h2>Journey</h2>${field}</section><section hidden><h2>Check and order</h2><a href="/rules">Read the rules</a></section></form>`)).toEqual({ links: [['Read the rules', 'Check and order']], hidden: 0 });
+  // A field with the name of a property of the form.
+  expect((await read(`<form><section><h2>Travellers</h2><input name="children"></section><section hidden><h2>Check</h2><a href="/rules">Rules</a></section></form>`)).links).toEqual([['Rules', 'Check']]);
   // No heading, no visible step beside it, or no form: nothing says that a visitor will get there.
   for (const trap of [
     `<form><div>${field}</div><div style="display:none"><a href="/trap">Trap</a></div></form>`,
