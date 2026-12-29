@@ -53,6 +53,24 @@ The gate is still not met. All 12 false alarms from the two defects are gone, an
 
 Four more runs did not end. The search button of the recipe site was treated as a change of data, in a journey that was said to change none.
 
+### Repeated after more causes were repaired
+
+One run on 2026-12-29, same sites, journeys and settings. **Still not an unseen score:** every new check was built because this set showed that it was missing, and the developers, not the independent judge, matched its reports to the key.
+
+| | Unseen | After two defects | Now | Needed | |
+|---|---|---|---|---|---|
+| Critical problems found | 3 of 5 | 4 of 5 | 4 of 5 | all | **not met** |
+| Recall | 15 of 22 (68%) | 16 of 22 (73%) | 20 of 22 (91%) | 90% | holds |
+| Precision | 20 of 42 (48%) | 23 of 33 (70%) | 31 of 31 | 90% | holds |
+| Runs that ended | 232 of 236 | 232 of 236 | 220 of 236 | | |
+
+- **New finds:** the wrong page language (QAT-B-04), the note that cannot be read in dark display (B-11), the broken link in the last form step (B-16) and the menu without a focus mark (B-21). None of these checks reported anything on the control builds.
+- **Still missed, critical:** the false booking message (B-01). A journey now fails when the site refuses a request and the page claims success, but Chromium does not report this request: the page never reads the answer, and the site forbids storing it ([limits](QA-JOURNEYS.md#limits)). The read-back of these journeys would also pass if nothing had been booked.
+- **Still missed, high:** the dialog without focus (B-22). The check exists and works on a test page, but the journeys that open this dialog stop earlier, at the search problem B-20.
+- **Precision has a price.** 12 runs on the tools site stop as "to judge", because the journey does not open the phone menu first. They were false alarms or failures before. In the narrow window two of its problems (B-08, B-09) are therefore not reached. The other 4 are the search button of the recipe site, which still counts as a possible change of data.
+
+The first set gives the same result as before: 3 of 3, 8 of 8, 13 of 13.
+
 ### How it was kept unseen
 
 - One agent built the sites, planted the problems and wrote the key. It got a technical contract, not the first sites, the extension or its checks. The developing session did not open pages or key before the run had ended.
