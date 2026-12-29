@@ -99,6 +99,18 @@ export function isContentEditable(el: Element): boolean {
   return attr === '' || attr.toLowerCase() === 'true' || attr.toLowerCase() === 'plaintext-only';
 }
 
+let nativeChildren: ((this: Element) => HTMLCollection) | undefined;
+
+/**
+ * The element children. Never read `el.children` of an element that can be a form: a field named "children" takes its
+ * place there, and everything in the form would be missed.
+ */
+export function childrenOf(el: Element): Element[] {
+  // Looked up on first use: the background imports this file too, and has no DOM.
+  nativeChildren ??= Object.getOwnPropertyDescriptor(Element.prototype, 'children')!.get as (this: Element) => HTMLCollection;
+  return Array.from(nativeChildren.call(el));
+}
+
 function rootOf(el: Element): Document | ShadowRoot {
   const r = el.getRootNode();
   return r instanceof ShadowRoot || r instanceof Document ? r : el.ownerDocument;
@@ -169,7 +181,7 @@ export function contentText(el: Element, maxLen = 500): string {
     const e = n as Element;
     const tag = e.tagName.toLowerCase();
     if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'template') return;
-    if (e.getAttribute('aria-hidden') === 'true' || (e as HTMLElement).hidden) return;
+    if (e.getAttribute('aria-hidden') === 'true' || e.hasAttribute('hidden')) return;
     if (tag === 'img') {
       out += ` ${e.getAttribute('alt') ?? ''} `;
       return;
