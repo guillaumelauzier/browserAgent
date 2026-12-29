@@ -115,5 +115,8 @@ export function refusedRequest(before: PageProbe | undefined, after: PageProbe |
 export function openedDialog(before: PageProbe | undefined, after: PageProbe | undefined): PageProbe['dialogs'][number] | undefined {
   if (!before || !after) return undefined;
   const count = (p: PageProbe, name: string) => p.dialogs.filter((d) => d.name === name).length;
-  return after.dialogs.find((d) => d.needsFocus && (before.mark.document !== after.mark.document || count(after, d.name) > count(before, d.name)));
+  const fresh = after.dialogs.filter((d) => d.needsFocus && (before.mark.document !== after.mark.document || count(after, d.name) > count(before, d.name)));
+  // A correctly focused dialog must not hide another newly opened dialog
+  // whose focus was never moved inside it.
+  return fresh.find((d) => !d.focused) ?? fresh[0];
 }
