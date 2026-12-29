@@ -50,6 +50,7 @@ export interface JourneyServiceDeps {
   execute(action: BrowserAction, options?: ExecuteExtras): Promise<ActionResult>;
   getTab(tabId: number): Promise<TabInfo | undefined>;
   readCanvases?: JourneyPorts['readCanvases'];
+  probe?: JourneyPorts['probe'];
   /** An empty tab in front. No site is contacted. */
   openTab(): Promise<number>;
   closeTab(tabId: number): Promise<void>;
@@ -193,6 +194,7 @@ export class JourneyService {
       },
       getTab: d.getTab,
       ...(d.readCanvases && { readCanvases: d.readCanvases }),
+      ...(d.probe && { probe: d.probe }),
       store: d.store,
       cancelApprovals: d.cancelApprovals,
       ...(d.now && { now: d.now }),
