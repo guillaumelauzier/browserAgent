@@ -43,6 +43,29 @@ describe('attributeDeliveries', () => {
     expect(out.get('b')).toMatchObject({ status: 'ambiguous' });
   });
 
+  it.each(['shared', 'nested'])('holds an unmarked document in %s submission scopes even before the other researcher finishes', async (kind) => {
+    const drive = setup();
+    if (kind === 'nested') drive.folder('nested', 'subA');
+    const folder = kind === 'nested' ? 'nested' : 'subA';
+    drive.now = T + MIN;
+    const file = drive.doc('report', folder, 'x'.repeat(300));
+    const input = {
+      scope: { rootFolderId: 'root', submissionFolders: { ra: 'subA', rb: folder } },
+      outstanding: [
+        { assignmentId: 'a', researcherId: 'ra', dispatchedAt: T, doneAt: T + 2 * MIN },
+        { assignmentId: 'b', researcherId: 'rb', dispatchedAt: T },
+      ],
+      claimed: new Set<string>(), now: T + 3 * MIN, content: { minChars: 200 },
+    };
+    const pending = await attributeDeliveries(drive, input);
+    expect(pending.get('a')).toMatchObject({ status: 'ambiguous', candidates: [{ id: file }] });
+    expect(pending.has('b')).toBe(false);
+    const both = await attributeDeliveries(drive, {
+      ...input, outstanding: input.outstanding.map((o) => ({ ...o, doneAt: T + 2 * MIN })),
+    });
+    for (const id of ['a', 'b']) expect(both.get(id)).toMatchObject({ status: 'ambiguous', candidates: [{ id: file }] });
+  });
+
   it('attributes a root file by an exclusive time window, and holds overlapping windows', async () => {
     const drive = setup();
     drive.now = T + 5 * MIN;
