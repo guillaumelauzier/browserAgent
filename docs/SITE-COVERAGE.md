@@ -34,7 +34,8 @@ because a similar one was.
 * **Sources.** Start pages, critical routes, sitemaps named in `robots.txt` (or
   `/sitemap.xml`) on the same site, and links on opened pages. A link counts when
   a visitor can see it or can unfold it: in a closed menu, tab, section or
-  dialog. Other hidden links are only counted, because they are often traps for
+  dialog, or in a later step of a form that shows one step at a time (each with
+  a heading). The form itself is not filled in. Other hidden links are only counted, because they are often traps for
   robots.
 * **Same page or not.** Tracking parameters and session names are dropped, and
   the order of parameters does not matter. Page numbers, languages, content ids
