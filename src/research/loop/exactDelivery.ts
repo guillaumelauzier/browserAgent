@@ -216,7 +216,23 @@ export async function attributeDeliveries(
     }
     if (!files.length) out.set(o.assignmentId, { status: 'missing', message: "No new document in the researcher's submission folder yet." });
     else if (files.length > 1) out.set(o.assignmentId, { status: 'ambiguous', message: `${files.length} new documents in the researcher's submission folder: pick the one that belongs to this assignment.`, candidates: candidatesOf(files) });
-    else out.set(o.assignmentId, await verify(files[0]!, o, 'researcher_folder'));
+    else {
+      const file = files[0]!;
+      // A folder is not proof of authorship if another outstanding unmarked
+      // assignment uses the same folder (or contains this file in its own
+      // folder). Include researchers still working or not yet due for a check.
+      const competing = new Set(input.outstanding
+        .filter((other) => other.assignmentId !== o.assignmentId &&
+          other.deliveryId === undefined && createdAt(file) >= other.dispatchedAt - skew)
+        .map((other) => folders[other.researcherId])
+        .filter((id): id is string => !!id));
+      const overlap = competing.size ? await walkAncestry(port, file, competing, EXACT_DELIVERY_LIMITS.maxDepth) : undefined;
+      if (overlap?.ok) {
+        out.set(o.assignmentId, { status: 'ambiguous', message: 'A new document is inside more than one outstanding researcher\'s submission scope. Confirm its assignment or use distinct submission folders or exact delivery IDs.', candidates: candidatesOf(files) });
+      } else if (overlap && !overlap.ok && overlap.inaccessible) {
+        out.set(o.assignmentId, { status: 'inaccessible', message: 'Google Drive could not verify the competing submission folder.', auth: overlap.inaccessible.reason === 'auth' });
+      } else out.set(o.assignmentId, await verify(file, o, 'researcher_folder'));
+    }
   }
 
   // 2. The project root, by time window, for researchers without their own folder.
