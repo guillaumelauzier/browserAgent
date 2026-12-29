@@ -39,6 +39,18 @@ The 20 correct reports cover 15 problems. By window and language 37 of 82 cases 
 
 The first two also stopped the journeys on the way to both missed critical problems.
 
+### Repeated after the two defects were repaired
+
+Same sites, journeys and settings, one run on 2026-12-29. **Not an unseen score:** the repairs were made because of this set.
+
+| | Unseen, 2026-12-28 | Repeated | Needed |
+|---|---|---|---|
+| Critical problems found | 3 of 5 | 4 of 5 | all |
+| Recall | 15 of 22 (68%) | 16 of 22 (73%) | 90% |
+| Precision | 20 of 42 (48%) | 23 of 33 (70%) | 90% |
+
+The gate is still not met. All 12 false alarms from the two defects are gone, and the ticket journeys now report the covered order button (QAT-B-14). The developers matched its three reports to the key, not the independent judge. The booking journeys now run to the end, but none checks that the time is taken, so QAT-B-01 is still missed, as expected above. The other 10 false alarms and the four runs that did not end are as before.
+
 Four more runs did not end. The search button of the recipe site was treated as a change of data, in a journey that was said to change none.
 
 ### How it was kept unseen

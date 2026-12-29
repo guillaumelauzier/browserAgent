@@ -24,8 +24,9 @@ export const MATCHES = {
   'QAT-B-11': [],
   'QAT-B-12': [{ journey: 'recipes-newsletter', rules: ['step-too-early'] }],
   'QAT-B-13': [{ journey: 'recipes-change-plan', rules: ['step-return'] }],
-  // Every ticket journey stopped in the first step of the order, on both builds.
-  'QAT-B-14': [],
+  // In the run judged, every ticket journey stopped in the first step of the order, on both builds. These reports came in the repeat
+  // after the form could be read, and were matched by the developers: the total bar covers both buttons, as the key says.
+  'QAT-B-14': [{ journey: 'trains-main', rules: ['step-order', 'step-commander'] }, { journey: 'trains-corrections', rules: ['step-back'] }],
   'QAT-B-15': [{ journey: 'trains-timetable', rules: ['step-sunday'] }, { journey: 'trains-change-mind', rules: ['step-sunday'] }],
   'QAT-B-16': [],
   'QAT-B-17': [{ rules: ['visual-layout-shift'] }],
