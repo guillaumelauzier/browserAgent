@@ -1,5 +1,6 @@
-import { expect, FIXTURE, test } from './fixtures';
-import type { Route } from '@playwright/test';
+import { expect, test } from './fixtures';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import type { ProjectProfile } from '../../src/projects/types';
 import type { JourneyState } from '../../src/qa/journeys/JourneyService';
 import type { JourneyCheck, JourneyStep } from '../../src/qa/journeys/types';
@@ -10,6 +11,9 @@ const PAGES: Record<string, { script?: string; body?: string }> = {
   booked: { script: send(201) },
   refused: { script: send(422) },
   broken: { script: send(500) },
+  read: { script: "const r = await fetch('/qa-probe/no-store/', { method: 'POST' }); await r.text(); out.textContent = 'Your visit is booked';" },
+  // The browser says nothing about this one (docs/QA-JOURNEYS.md, Limits).
+  unseen: { script: "await fetch('/qa-probe/no-store/', { method: 'POST' }); out.textContent = 'Your visit is booked';" },
   honest: { script: `${send(422)} field.setAttribute('aria-invalid', 'true');` },
   modal: { script: "dlg.showModal(); out.textContent = 'Your visit is booked';" },
   shown: { script: "dlg.show(); out.textContent = 'Your visit is booked';" },
@@ -22,14 +26,26 @@ const html = ({ script = '', body = '' }: (typeof PAGES)[string]) =>
   `<!DOCTYPE html><html lang="en"><title>Clinic</title><body><h1>Clinic</h1>${body}<input id="field" aria-label="Pet"><button id="go">Next</button><output id="out"></output><dialog id="dlg" aria-label="Details"><p>More</p><button>Close</button></dialog>
   <script>const [out, dlg, field] = ['out', 'dlg', 'field'].map((i) => document.getElementById(i)); document.getElementById('go').onclick = async () => { ${script} };</script></body></html>`;
 
-const answer = (r: Route) => {
-  const [, , kind, status] = new URL(r.request().url()).pathname.split('/');
-  return kind === 'api' ? r.fulfill({ status: Number(status), body: '{}' }) : r.fulfill({ contentType: 'text/html', body: html(PAGES[kind!]!) });
-};
+// A real server: Playwright's own answers are reported by the browser in cases where a server's are not.
+const server = createServer((q, r) => {
+  const [, , kind, status] = q.url!.split('/');
+  if (kind === 'api') return void r.writeHead(Number(status), { 'content-type': 'application/json' }).end('{}');
+  if (kind === 'no-store') return void r.writeHead(422, { 'cache-control': 'no-store' }).end('{}');
+  const page = PAGES[kind!];
+  r.writeHead(page ? 200 : 404, { 'content-type': 'text/html' }).end(page ? html(page) : '');
+});
+let SITE = '';
+test.beforeAll(async () => {
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  SITE = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+test.afterAll(() => {
+  server.closeAllConnections();
+  server.close();
+});
 
-test('a journey sees refused requests, dialogs without focus and closed menus', async ({ send: ask, context }) => {
+test('a journey sees refused requests, dialogs without focus and closed menus', async ({ send: ask }) => {
   test.setTimeout(120_000);
-  await context.route('**/qa-probe/**', answer);
   await ask({ type: 'updateSettings', patch: { executionMode: 'autonomous' } });
   const must = async <T>(msg: Record<string, unknown>): Promise<T> => {
     const r = await ask<T>(msg);
@@ -40,7 +56,7 @@ test('a journey sees refused requests, dialogs without focus and closed menus', 
     type: 'projectSave', active: true,
     config: {
       name: 'Synthetic clinic', roles: [], icp: [], worksheets: [], limits: { maxPages: 60, maxActions: 60, maxMinutes: 10, maxModelCalls: 0 },
-      environments: [{ id: 'staging', label: 'Staging', kind: 'staging', sites: [{ origin: FIXTURE }], excludedPaths: [], allow: ['observe', 'navigate', 'interact', 'mutate'] }],
+      environments: [{ id: 'staging', label: 'Staging', kind: 'staging', sites: [{ origin: SITE }], excludedPaths: [], allow: ['observe', 'navigate', 'interact', 'mutate'] }],
     },
   });
   const booked: JourneyCheck = { kind: 'text', contains: 'Your visit is booked' };
@@ -57,7 +73,7 @@ test('a journey sees refused requests, dialogs without focus and closed menus', 
       }),
     });
     expect(saved, JSON.stringify(saved.problems)).toMatchObject({ ok: true });
-    const { preview: { plan } } = await must<{ preview: { plan: { id: string; digest: string } } }>({ type: 'qaJourneyReview', input: { key: `${projectId}:${id}:1`, environmentId: 'staging', baseUrl: `${FIXTURE}/qa-probe/${page}` } });
+    const { preview: { plan } } = await must<{ preview: { plan: { id: string; digest: string } } }>({ type: 'qaJourneyReview', input: { key: `${projectId}:${id}:1`, environmentId: 'staging', baseUrl: `${SITE}/qa-probe/${page}` } });
     await must({ type: 'qaJourneyStart', planId: plan.id, digest: plan.digest, confirmChanges: true });
     let end: JourneyState['last'];
     await expect.poll(async () => {
@@ -70,6 +86,8 @@ test('a journey sees refused requests, dialogs without focus and closed menus', 
 
   expect(await run('booked')).toMatch(/^pass/);
   expect(await run('refused')).toMatch(/^fail: .*step 1.*the site refused the request it sent \(\/qa-probe\/api\/422 answered 422\)/);
+  expect(await run('read')).toMatch(/^fail: .*answered 422/);
+  expect(await run('unseen')).toMatch(/^pass/);
   expect(await run('refused', { covers: ['validation_error'] })).toMatch(/^pass/);
   expect(await run('honest')).toMatch(/^pass/);
   expect(await run('broken')).toMatch(/^uncertain: .*answered 500\), which may or may not matter/);
@@ -83,16 +101,15 @@ test('a journey sees refused requests, dialogs without focus and closed menus', 
 });
 
 test('the reader itself: which dialog has to take the focus', async ({ context }) => {
-  await context.route('**/qa-probe/**', answer);
   const { openedDialog, probePage } = await import('../../src/qa/journeys/probe');
   const page = await context.newPage();
   const seen: Record<string, boolean | undefined> = {};
   for (const name of ['modal', 'shown', 'unfocused', 'late', 'booked']) {
-    await page.goto(`${FIXTURE}/qa-probe/${name}/`);
-    const before = (await page.evaluate(probePage, { origin: FIXTURE }))!;
+    await page.goto(`${SITE}/qa-probe/${name}/`);
+    const before = (await page.evaluate(probePage, { origin: SITE }))!;
     await page.evaluate(() => document.getElementById('go')!.click());
     await page.waitForTimeout(500);
-    seen[name] = openedDialog(before, (await page.evaluate(probePage, { origin: FIXTURE, since: before.mark }))!)?.focused;
+    seen[name] = openedDialog(before, (await page.evaluate(probePage, { origin: SITE, since: before.mark }))!)?.focused;
   }
   expect(seen).toEqual({ modal: true, shown: true, unfocused: false, late: true, booked: undefined });
   expect(await page.evaluate(probePage, { origin: 'https://other.example.test' })).toBeNull();

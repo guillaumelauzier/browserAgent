@@ -151,7 +151,7 @@ Each step also says what a run record (#337) needs: its effect (`read`, `local` 
 - Element and text checks see the moments when the page is read, not the time between.
 - An address check ignores the query, the fragment and the port, and accepts longer paths.
 - A reload shows what the site loads again, which can include a copy kept in the browser. A second page, or another place that lists the data, is stronger evidence.
-- A request is only seen when it was answered before the expected state showed. Requests to another site, form posts that load a new page, and WebSockets are not seen.
+- **A refused request is not always visible.** Chromium does not report a request when the page never reads its answer and the site forbids storing it (`Cache-Control: no-store`). A page that ignores errors can do just that, so the read-back stays necessary. A request is also missed when it is answered later than 0.2 seconds after the expected state showed. Requests to another site, form posts that load a new page, and WebSockets are not seen.
 - A duplicate that appears only after the read-back is missed.
 - The reproduction compares page text. A page that shows the time or random text will be reported as not reproducible, and a defect without any visible message can hide that a dropped step mattered.
 
