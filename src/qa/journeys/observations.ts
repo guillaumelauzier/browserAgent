@@ -6,6 +6,7 @@
 import type { JourneyRef, RawObservation } from '../findings/contract';
 import type { CoverageItem } from '../report/contract';
 import { STATE_NOT_CHECKED } from '../retest/runner';
+import { DIALOG_GOAL, dialogFound } from './results';
 import type { JourneyDefinition, JourneyReport, JourneyStepReport } from './types';
 
 export interface JourneyFacts {
@@ -31,17 +32,23 @@ const failureOf = (s: JourneyStepReport): string =>
 /** The step as findings name it. */
 export const stepName = (s: Pick<JourneyStepReport, 'phase' | 'id'>): string => (s.phase === 'steps' ? s.id : s.phase === 'read_back' ? 'read-back' : s.phase);
 
+const DIALOG = '-dialog-focus';
+/** The dialog of a step, as findings name it. */
+export const dialogStep = (step: string): string => `${step}${DIALOG}`;
+/** The step whose dialog a finding is about. */
+export const stepOfDialog = (name: string): string | undefined => (name.endsWith(DIALOG) ? name.slice(0, -DIALOG.length) : undefined);
+
 /** The journey checks its role itself, in the preconditions. Nobody looks at the account. */
 export const journeyUserState = (def: Pick<JourneyDefinition, 'role'>): string => (def.role ? `test role ${def.role}, as the page shows it` : STATE_NOT_CHECKED);
 
 export function journeyObservations(def: JourneyDefinition, r: JourneyReport, f: JourneyFacts): RawObservation[] {
-  return r.steps.map((s, i): RawObservation => {
+  return r.steps.flatMap((s, i): RawObservation[] => {
     const step = stepName(s);
     const failure = failureOf(s);
     const failed = s.outcome === 'fail' || s.outcome === 'uncertain';
     const seen = s.evidence.filter((e) => e.kind === 'page_state').at(-1);
     const journey: JourneyRef = { id: def.id, version: def.version, digest: f.digest, step };
-    return {
+    const own: RawObservation = {
       id: `step-${i + 1}`,
       runId: f.runId,
       projectKey: f.projectKey,
@@ -70,6 +77,26 @@ export function journeyObservations(def: JourneyDefinition, r: JourneyReport, f:
       evidence: seen ? [{ kind: 'text', ref: `seen-${i + 1}`, text: seen.summary }] : [],
       journey,
     };
+    if (!s.dialog) return [own];
+    const problem = !s.dialog.focused;
+    return [own, {
+      ...own,
+      id: `step-${i + 1}-dialog`,
+      basis: 'observed',
+      rule: `step-${dialogStep(step)}`,
+      failureCondition: `The dialog that step "${s.id}" opens does not take the focus`,
+      title: `${def.name}: the dialog that step "${s.id}" opens does not take the focus`,
+      expected: DIALOG_GOAL,
+      actual: dialogFound(s.dialog),
+      steps: r.steps.slice(0, i + 1).map((x) => x.title),
+      attempts: 1,
+      failures: problem ? 1 : 0,
+      severity: { level: 'high', rationale: 'People who use the keyboard or a screen reader do not get into the dialog. Does not meet WCAG 2.2 SC 2.4.3' },
+      impact: { blocksCriticalPath: false, accessibilityBarrier: problem },
+      confidence: 'high',
+      acceptanceTest: `In a repeated run of the journey "${def.name}", version ${def.version}, the focus is in the dialog after step "${s.id}"`,
+      journey: { ...journey, step: dialogStep(step) },
+    }];
   });
 }
 
