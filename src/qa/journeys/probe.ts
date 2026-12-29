@@ -72,7 +72,7 @@ export function probePage(ask: ProbeAsk): PageProbe | null {
   const openerOf = (el: Element): string | null => {
     for (let e: Element | null = el.parentElement; e; e = e.parentElement) {
       if (shown(e) && !(e instanceof HTMLDetailsElement && !e.open)) continue;
-      const { id } = e;
+      const id = e.getAttribute('id');
       const by = e instanceof HTMLDetailsElement ? e.querySelector('summary') : id ? openers.find((o) => o.getAttribute('aria-controls')?.split(/\s+/).includes(id) || o.getAttribute('popovertarget') === id) : undefined;
       if (by && shown(by)) return nameOf(by).slice(0, 60) || 'menu';
     }

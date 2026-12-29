@@ -513,6 +513,8 @@ export class JourneyRunner {
           return finish('uncertain', 'uncertain', { expected: `clicks at most ${JOURNEY_LIMITS.quickGapMs} ms apart`, actual: `the right result showed, but the clicks were ${gapMs === 'unknown' ? 'at unknown times' : `${gapMs} ms apart`}, so this does not show how the page handles quick clicks` });
         }
         if (looks) {
+          // The browser reports an answer that the page does not read a moment late.
+          if (changing && start) await this.sleep(REPORT_MS);
           let now = await this.probe(ctx, start);
           let opened = openedDialog(start, now);
           if (opened && !opened.focused) {
@@ -872,6 +874,7 @@ export class JourneyRunner {
 /** What can open a dialog or send something. */
 const ACTS: ReadonlySet<BrowserAction['type']> = new Set(['click', 'pressKey', 'select', 'check']);
 const DIALOG_MS = 500;
+const REPORT_MS = 200;
 const PAGE_LOADS: ReadonlySet<BrowserAction['type']> = new Set(['navigate', 'reload', 'back', 'forward']);
 
 /** The tested site's address: http(s), no account in it, without query and fragment. */
