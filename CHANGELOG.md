@@ -8,6 +8,7 @@ No version has been published, tagged or submitted to the Chrome Web Store. Entr
 
 ### Added
 - The accessibility check of the full audit finds three more problems (#351, #371): a page in another language than it declares, text that is unreadable only in dark (or only in light) display, and controls whose focus nothing marks. It presses no key ([docs/QA-ACCESSIBILITY.md](docs/QA-ACCESSIBILITY.md#rules-on-the-page)).
+- User journeys see more than the page says (#349, #352, #371): a success message although the site refused the request fails the step, a dialog that opens without taking the focus is a finding, and a control in a closed menu is a doubt about the journey instead of a failure ([docs/QA-JOURNEYS.md](docs/QA-JOURNEYS.md#what-the-page-does-not-say)).
 - The site map also opens links in later steps of a form that shows one step at a time (#348, #371). It does not fill in the form.
 - A second set of test sites with problems the developers had not seen (#371): `npm run certify:qa:2`. The proposed gate is not met there: 15 of 22 problems found, 20 of 42 reports correct. The causes are named in [docs/QA-CERTIFICATION.md](docs/QA-CERTIFICATION.md#unseen-sites).
 - User journeys can click quickly (#352, #371): `quickAfter` clicks other controls right before a step without waiting, and `holdMs` says how long the result must stay. This finds a late answer that replaces the result of a newer choice ([docs/QA-JOURNEYS.md](docs/QA-JOURNEYS.md#quick-clicks)).
@@ -35,6 +36,7 @@ No version has been published, tagged or submitted to the Chrome Web Store. Entr
 - Business research (#367): a deterministic reader for the public pages of an approved company website, with evidence for every fact and contradictions kept. Not connected to the browser yet; `npm run eval:business` scores it on 100 synthetic sites ([docs/BUSINESS-WEBSITE-FACTS.md](docs/BUSINESS-WEBSITE-FACTS.md)).
 
 ### Fixed
+- A forbidden text such as "NaN" is no longer found inside a longer word written in other capitals, such as "retournant" (#371).
 - A form with a field named `children` was invisible to the extension: none of its fields or buttons could be read or used (#371).
 - Radio buttons and checkboxes that a site hides and draws in their label counted as not visible and could not be used. They can now, when the label is visible and nothing covers it (#371).
 - Typing into date, time, month, week and date-time fields left them empty, and `-5` or `1.5` in a number field became `5` (#447). These fields now get the whole value at once. A value the field does not accept is refused and the old one stays.

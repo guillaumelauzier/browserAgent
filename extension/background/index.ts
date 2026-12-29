@@ -110,6 +110,7 @@ import { IssuePublisher } from '../../src/qa/issues/IssuePublisher';
 import { IssueStore, openQaIssuesDatabase } from '../../src/qa/issues/IssueStore';
 import { LocalProjectRepositories } from '../../src/qa/issues/projectRepository';
 import { readCanvases } from '../../src/qa/journeys/canvas';
+import { probePage } from '../../src/qa/journeys/probe';
 import { JourneyService } from '../../src/qa/journeys/JourneyService';
 import { IndexedDbJourneyLibrary, IndexedDbJourneyStore, openJourneyDatabase } from '../../src/qa/journeys/store';
 import { RetestService } from '../../src/qa/retest/RetestService';
@@ -403,6 +404,10 @@ const qaJourneys = new JourneyService({
   readCanvases: async (tabId, url) => {
     if (!(await domainAllowed(url))) return undefined;
     return (await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: readCanvases, args: [new URL(url).origin] }))[0]?.result ?? undefined;
+  },
+  probe: async (tabId, url, ask) => {
+    if (!(await domainAllowed(url))) return undefined;
+    return (await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: probePage, args: [{ ...ask, origin: new URL(url).origin }] }))[0]?.result ?? undefined;
   },
   openTab: () => openEmptyTab(true),
   closeTab: (tabId) => tabs.close(tabId),

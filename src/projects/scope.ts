@@ -131,6 +131,8 @@ export interface ScopeRequest {
 
 export type ScopeDecision = { ok: true; projectId: string; environmentId: string; action: ScopeAction } | (ScopeRefusal & { projectId?: string; environmentId?: string });
 
+export const CHANGES_NOT_ALLOWED = 'This may change data on the site. The owner has to allow changes for this run.';
+
 /**
  * One decision for one address and action. `granted` is what the owner approved
  * for this run; without `mutate` in it, a consequential action is refused with
@@ -162,7 +164,7 @@ export function decideScope(profiles: readonly ProjectProfile[], req: ScopeReque
   if (!environment.allow.includes(action)) {
     return no('ACTION_NOT_ALLOWED', action !== req.action ? `Opening this address may change something on the site, and ${environment.label} does not allow changes.` : `${environment.label} does not allow "${action}".`);
   }
-  if (action === 'mutate' && !granted.includes('mutate')) return no('AUTHORIZATION_REQUIRED', 'This may change data on the site. The owner has to allow changes for this run.');
+  if (action === 'mutate' && !granted.includes('mutate')) return no('AUTHORIZATION_REQUIRED', CHANGES_NOT_ALLOWED);
   return { ok: true, ...where, action };
 }
 

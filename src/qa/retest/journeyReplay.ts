@@ -12,7 +12,7 @@ import type { ProjectProfile } from '../../projects/types';
 import { AgentError } from '../../shared/types/results';
 import { routeTemplate } from '../findings/text';
 import { journeyNeeds, startOf, type JourneyService } from '../journeys/JourneyService';
-import { journeyUserState, stepName } from '../journeys/observations';
+import { journeyUserState, stepName, stepOfDialog } from '../journeys/observations';
 import type { JourneyReport } from '../journeys/types';
 import { addressOf, declared, Halt, PageGate, problemOf, resultOf, type PageGateDeps, type SeenPage } from './pageGate';
 import { journeyTestVersion, sameBuild } from './pins';
@@ -25,6 +25,13 @@ export interface JourneyReplayDeps extends PageGateDeps {
 
 /** The step this result is about, or why the journey gave no answer about it. */
 export function journeyVerdict(r: JourneyReport, step: string): { passed: boolean } | { problem: Problem } {
+  const opener = stepOfDialog(step);
+  if (opener !== undefined && !r.steps.some((s) => stepName(s) === step)) {
+    // The journey itself can pass or end elsewhere; only the dialog counts.
+    const { dialog } = r.steps.find((s) => stepName(s) === opener) ?? {};
+    if (dialog) return { passed: dialog.focused };
+    if (r.outcome === 'pass') return { problem: 'not-run' };
+  }
   if (r.outcome === 'pass') return { passed: true };
   if (r.outcome === 'uncertain') return { problem: 'uncertain' };
   const { failed } = r;

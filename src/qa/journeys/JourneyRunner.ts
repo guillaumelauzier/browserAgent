@@ -19,11 +19,13 @@ import { WorkflowRunner, type WorkflowTaskPort } from '../../workflows/WorkflowR
 import { MemoryWorkflowRunRepository } from '../../workflows/WorkflowRunRepository';
 import type { WorkflowDefinitionRepository } from '../../workflows/WorkflowDefinitionRepository';
 import type { QaOutcome, QaScope, QaScopeAction } from '../types';
-import { clean, countBefore, describeJourneyCheck, describeNever, evaluate, firstNever, needsCanvas, needsText, type JourneyView } from './checks';
+import { clean, countBefore, describeJourneyCheck, describeNever, evaluate, firstNever, missingTargets, needsCanvas, needsText, type JourneyView } from './checks';
+import { CHANGES_NOT_ALLOWED } from '../../projects/scope';
 import { isManualOnlyDomain } from '../../security/policy/SecurityPolicy';
 import { toCheckResults, withChecks, type Reading, type StepDraft } from './results';
 import { asStepChecks, compileStep, compileWorkflow, JOURNEY_LIMITS, mutates, neverAsAbsent, scopeActions, validateJourney } from './schema';
 import type { CanvasReading } from './canvas';
+import { openedDialog, refusedRequest, type PageProbe, type ProbeAsk } from './probe';
 import type { JourneyStore } from './store';
 import type { JourneyAttempt, JourneyCheck, JourneyDefinition, JourneyEvidence, JourneyPhase, JourneyRecord, JourneyReport, JourneyStep, JourneyStepReport, NeverCheck } from './types';
 
@@ -38,6 +40,8 @@ export interface JourneyPorts {
   getTab: (tabId: number) => Promise<TabInfo | undefined>;
   /** What the drawing areas of the page at this address show. Undefined when it cannot be read. */
   readCanvases?: (tabId: number, url: string) => Promise<CanvasReading | undefined>;
+  /** Refused requests, open dialogs and closed menus of the page at this address. Undefined when it cannot be read. */
+  probe?: (tabId: number, url: string, ask: Omit<ProbeAsk, 'origin'>) => Promise<PageProbe | undefined>;
   store: JourneyStore;
   /** Other work that holds the browser, as a short description. */
   otherWork?: () => string | undefined;
@@ -361,6 +365,7 @@ export class JourneyRunner {
     const title = titleOf(step, ctx.vars);
     let recoveries = 0;
     let observed: JourneyStepReport['observed'];
+    let dialog: JourneyStepReport['dialog'];
     let expect: JourneyCheck[] = [];
     /** The last reading after the action. */
     let reading: Reading | undefined;
@@ -383,6 +388,7 @@ export class JourneyRunner {
         durationMs: this.elapsed(ctx) - from,
         recoveries,
         ...(step.covers && { covers: step.covers }),
+        ...(dialog && { dialog }),
         ...(observed && { observed }),
       };
       const report = withChecks(ctx.def.id, draft, expect, reading, this.now());
@@ -420,6 +426,9 @@ export class JourneyRunner {
       already = evaluate(expect, view, before).state === 'met';
     }
 
+    const looks = phase === 'steps' && ACTS.has(action.type);
+    const start = looks ? await this.probe(ctx) : undefined;
+
     // Saved before the action, so an interruption leaves its trace.
     ctx.record.current = { phase, stepId: step.id, mutates: changing, startedAt: this.now() };
     await this.save(ctx);
@@ -449,12 +458,19 @@ export class JourneyRunner {
       acted = await attempt(() => runner.resume(runId), clicks);
     }
 
-    if (acted.kind === 'refused') return finish('untested', 'refused', { actual: ctx.refusal ?? acted.why });
+    if (acted.kind === 'refused') {
+      const why = ctx.refusal ?? acted.why;
+      // Never decided here: the project and the policy judge the control, not what the journey says about it.
+      const hint = step.effect === 'view' && why.includes(CHANGES_NOT_ALLOWED) ? ' The step says "view", but this control may change data, for example because it submits a form. Declare "mutates".' : '';
+      return finish('untested', 'refused', { actual: `${why}${hint}` });
+    }
     if (acted.kind === 'not_performed') {
       if (this.cancelled(ctx)) return finish('untested', 'cancelled', { actual: 'cancelled; the action was not performed' });
       if (NO_PAGE.has(acted.code)) return finish('untested', 'could_not_run', { actual: acted.why });
       if (acted.code === 'AMBIGUOUS_TARGET') return finish('uncertain', 'uncertain', { expected: `one control for: ${title}`, actual: acted.why });
       if (acted.code === 'TIMEOUT') return finish('fail', 'failed', slow(this.elapsed(ctx) - from));
+      const closed = 'target' in action && action.target ? await this.closedPart(ctx, [action.target]) : undefined;
+      if (closed) return finish('uncertain', 'uncertain', { expected: `this can be done: ${title}`, actual: closed });
       return finish('fail', 'failed', { expected: `this can be done: ${title}`, actual: acted.why });
     }
 
@@ -496,6 +512,25 @@ export class JourneyRunner {
         if (gapMs !== undefined && !(typeof gapMs === 'number' && gapMs <= JOURNEY_LIMITS.quickGapMs)) {
           return finish('uncertain', 'uncertain', { expected: `clicks at most ${JOURNEY_LIMITS.quickGapMs} ms apart`, actual: `the right result showed, but the clicks were ${gapMs === 'unknown' ? 'at unknown times' : `${gapMs} ms apart`}, so this does not show how the page handles quick clicks` });
         }
+        if (looks) {
+          // The browser reports an answer that the page does not read a moment late.
+          if (changing && start) await this.sleep(REPORT_MS);
+          let now = await this.probe(ctx, start);
+          let opened = openedDialog(start, now);
+          if (opened && !opened.focused) {
+            // Some pages move the focus after an animation.
+            await this.sleep(DIALOG_MS);
+            now = (await this.probe(ctx, start)) ?? now;
+            opened = openedDialog(start, now);
+          }
+          if (opened) dialog = { name: clean(opened.name), focused: opened.focused };
+          // A step that shows how errors are handled is refused on purpose.
+          const no = changing && !step.covers?.some((c) => c === 'validation_error' || c === 'denied') ? refusedRequest(start, now) : undefined;
+          const expected = 'the site accepts what the page says it did';
+          if (no?.certain) return finish('fail', 'failed', { expected, actual: no.text });
+          // The rest of the journey can still be tested; the report ends as uncertain.
+          if (no) return finish('uncertain', undefined, { expected, actual: no.text });
+        }
         return finish('pass');
       }
       if (since !== undefined) lost = true;
@@ -507,6 +542,8 @@ export class JourneyRunner {
       if (over || gone) {
         if (unsettled) return finish('uncertain', 'uncertain', { ...detail, actual: `${v.actual}; ${mayHave} (${(acted as { why: string }).why})` });
         if (gone) return finish(changing ? 'uncertain' : 'untested', changing ? 'uncertain' : 'could_not_run', { ...detail, actual: 'the tab is gone, so the result could not be read' });
+        const closed = v.state === 'unmet' ? await this.closedState(ctx, expect, view, before) : undefined;
+        if (closed) return finish('uncertain', 'uncertain', { ...detail, actual: closed });
         return v.state === 'unknown' ? finish('uncertain', 'uncertain', detail) : finish('fail', 'failed', detail);
       }
       await this.sleep(Math.min(POLL_MS[Math.min(i, POLL_MS.length - 1)]!, Math.max(1, budget - spent)));
@@ -552,7 +589,11 @@ export class JourneyRunner {
       if (v.state === 'met') return finish('pass');
       const detail = { expected: v.expected, actual: v.actual };
       if (this.cancelled(ctx)) return finish('untested', 'cancelled', detail);
-      if (spent >= budget) return v.state === 'unknown' ? finish('uncertain', 'uncertain', detail) : finish('fail', 'failed', detail);
+      if (spent >= budget) {
+        const closed = v.state === 'unmet' ? await this.closedState(ctx, checks, view, new Map()) : undefined;
+        if (closed) return finish('uncertain', 'uncertain', { ...detail, actual: closed });
+        return v.state === 'unknown' ? finish('uncertain', 'uncertain', detail) : finish('fail', 'failed', detail);
+      }
       await this.sleep(Math.min(POLL_MS[Math.min(i, POLL_MS.length - 1)]!, Math.max(1, budget - spent)));
     }
   }
@@ -670,6 +711,34 @@ export class JourneyRunner {
     return view;
   }
 
+  /** Asks the page, if the scope allows reading. Nothing depends on an answer: without one nothing is claimed. */
+  private async probe(ctx: Ctx, from?: PageProbe, missing?: ElementTarget[]): Promise<PageProbe | undefined> {
+    if (!this.p.probe) return undefined;
+    const tab = await this.p.getTab(ctx.tabId).catch(() => undefined);
+    if (!tab?.url || !withinDomains(tab.url, [ctx.host])) return undefined;
+    const kept = ctx.refusal;
+    const no = await this.refused(ctx, tab.url, ['observe']);
+    if (kept === undefined) delete ctx.refusal;
+    else ctx.refusal = kept;
+    if (no) return undefined;
+    const names = missing?.map(({ role, name, text, label }) => ({ ...(role && { role }), ...(name && { name }), ...(text && { text }), ...(label && { label }) }));
+    return this.p.probe(ctx.tabId, tab.url, { ...(from && { since: from.mark }), ...(names && { missing: names }) }).catch(() => undefined);
+  }
+
+  /** Why controls are not there: they are in a menu that the journey did not open. Undefined unless that is so for all of them. */
+  private async closedPart(ctx: Ctx, targets: ElementTarget[]): Promise<string | undefined> {
+    const closed = targets.length ? (await this.probe(ctx, undefined, targets))?.closed : undefined;
+    if (!closed?.length || closed.some((c) => c === null)) return undefined;
+    return `it is on the page, but inside "${closed[0]}", which is closed in a window of this size or state; add a step that opens it first`;
+  }
+
+  /** The same for an expected state. Whatever else is wrong with the page counts first. */
+  private async closedState(ctx: Ctx, checks: readonly JourneyCheck[], view: JourneyView, before: ReadonlyMap<string, number>): Promise<string | undefined> {
+    const missing = missingTargets(checks, view);
+    const others = checks.filter((c) => !(c.kind === 'element' && missing.includes(c.target)));
+    return missing.length && evaluate(others, view, before).state !== 'unmet' ? this.closedPart(ctx, missing) : undefined;
+  }
+
   /* ---------------- Reproduction ---------------- */
 
   /**
@@ -762,7 +831,8 @@ export class JourneyRunner {
 
   private report(ctx: Ctx, end: StepResult | undefined, timeOnTaskMs: number): JourneyReport {
     const { def, record } = ctx;
-    const at = end?.report;
+    // A step can leave a doubt without ending the journey.
+    const at = end?.report ?? record.steps.find((s) => s.outcome === 'uncertain');
     const outcome: QaOutcome = at?.outcome ?? 'pass';
     const position = at?.phase === 'steps' ? def.steps.findIndex((s) => s.id === at.id) + 1 : 0;
     const where = at && (at.phase === 'steps' ? `step ${position}, "${at.title}"` : `"${at.title}"`);
@@ -801,6 +871,10 @@ export class JourneyRunner {
   }
 }
 
+/** What can open a dialog or send something. */
+const ACTS: ReadonlySet<BrowserAction['type']> = new Set(['click', 'pressKey', 'select', 'check']);
+const DIALOG_MS = 500;
+const REPORT_MS = 200;
 const PAGE_LOADS: ReadonlySet<BrowserAction['type']> = new Set(['navigate', 'reload', 'back', 'forward']);
 
 /** The tested site's address: http(s), no account in it, without query and fragment. */

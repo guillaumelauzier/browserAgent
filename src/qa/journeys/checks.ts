@@ -46,6 +46,21 @@ function occurrences(text: string, wanted: string): number {
   return w ? norm(text).split(w).length - 1 : 0;
 }
 
+/**
+ * How often a text shows that must not. "NaN" inside "retournant" is another word: a match that begins in the middle of
+ * a word and is written in other capitals does not count. "totalNaN", "12NaN" and "loadError" do.
+ */
+function forbidden(text: string, wanted: string): number {
+  const w = wanted.replace(/\s+/g, ' ').trim();
+  if (!w) return 0;
+  const t = text.replace(/\s+/g, ' ');
+  const inside = (m: RegExpMatchArray): boolean => {
+    const before = t.slice(Math.max(0, m.index! - 2), m.index);
+    return /\p{L}$/u.test(before) && /^\p{L}/u.test(m[0]) && !(/\p{Ll}$/u.test(before) && /^\p{Lu}/u.test(m[0]));
+  };
+  return [...t.matchAll(new RegExp(w.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'), 'giu'))].filter((m) => m[0] === w || !inside(m)).length;
+}
+
 const SHOWS: Record<CanvasSeen['pixels'], string> = {
   drawn: 'it shows more than one colour',
   uniform: 'it is blank: every pixel has the same colour',
@@ -73,7 +88,7 @@ function one(c: JourneyCheck, view: JourneyView, before: ReadonlyMap<string, num
   const expected = describeJourneyCheck(c);
   if (isTextCheck(c)) {
     if (view.text === undefined) return { state: 'unknown', expected, actual: 'the page text could not be read' };
-    const n = occurrences(view.text, c.contains);
+    const n = c.absent ? forbidden(view.text, c.contains) : occurrences(view.text, c.contains);
     const cut = view.textTruncated === true;
     if (c.absent) return n ? { state: 'unmet', expected, actual: `it is shown ${n} time(s)` } : cut ? { state: 'unknown', expected, actual: 'the page has more text than one reading covers' } : { state: 'met' };
     if (c.count !== undefined) {
@@ -105,9 +120,14 @@ export function evaluate(checks: readonly JourneyCheck[], view: JourneyView, bef
   return unknown ?? { state: 'met' };
 }
 
+/** Controls that should be there and are not. */
+export function missingTargets(checks: readonly JourneyCheck[], view: JourneyView): ElementTarget[] {
+  return checks.flatMap((c) => (c.kind === 'element' && !c.absent && c.added === undefined && c.count !== 0 && view.snapshot && !matching(view.snapshot, c.target).length ? [c.target] : []));
+}
+
 /** The first thing that must never show and does. */
 export function firstNever(never: readonly NeverCheck[], view: JourneyView): NeverCheck | undefined {
-  return never.find((c) => (c.kind === 'text' ? view.text !== undefined && occurrences(view.text, c.contains) > 0 : matching(view.snapshot, c.target).length > 0));
+  return never.find((c) => (c.kind === 'text' ? view.text !== undefined && forbidden(view.text, c.contains) > 0 : matching(view.snapshot, c.target).length > 0));
 }
 
 /** Matches just before an action, for `added` checks. Nothing is counted on a reading that left elements out. */

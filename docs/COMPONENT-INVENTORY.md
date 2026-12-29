@@ -46,6 +46,8 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `scripts/bench-builds.mjs` | COMPLETE | 1 | 143 | 1 | 5 | Compares two builds on the five workloads in turns (#372, npm run bench:builds); report and comparison rules in workload-budgets.test.ts. Run by hand, not in CI. | #372 |
 | `scripts/bench-workloads.mjs` | COMPLETE | 1 | 75 | 0 | - | Runner of the five workloads (#338) and the long-run scenarios (#372), npm run bench:workloads: Node and Chromium parts on synthetic data and local mocks, merged into one result file; run by hand, not in CI. | #338 |
 | `scripts/build-info.mjs` | COMPLETE | 1 | 49 | 1 | - | Build identity (version, commit, -dirty, reproducible date from SOURCE_DATE_EPOCH or commit time) injected by vite.shared.ts; build-info.test.tsx, build-info-update.spec.ts E2E. | #46, #76 |
+| `scripts/certify-all.mjs` | NEEDS VERIFICATION | 1 | 96 | 0 | - | New component: not yet reviewed. | no open issue |
+| `scripts/certify-all.test.mjs` | NEEDS VERIFICATION | 1 | 46 | 0 | - | New component: not yet reviewed. | no open issue |
 | `scripts/check-docs.mjs` | COMPLETE | 1 | 347 | 1 | 13 | CI step check:docs; links, anchors, Mermaid structure (#2), schemas, certification status; check-docs.test.ts. | no open issue |
 | `scripts/component-inventory.mjs` | COMPLETE | 1 | 318 | 1 | 12 | CI step check:inventory (#2); component-inventory.test.ts. | no open issue |
 | `scripts/dev.mjs` | COMPLETE | 1 | 22 | 0 | - | npm run dev (#144): builds the extension and the content script into dist/, then watches both; no test (thin wrapper over the Vite build API). | no open issue |
