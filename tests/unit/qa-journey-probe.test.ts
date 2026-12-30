@@ -39,6 +39,8 @@ describe('opened dialogs', () => {
     expect(openedDialog(page(), page({ dialogs: [d('Details')] }))).toMatchObject({ focused: false });
     expect(openedDialog(page({ dialogs: [d('Cookies')] }), page({ dialogs: [d('Cookies')] }))).toBeUndefined();
     expect(openedDialog(page(), page({ dialogs: [d('Hint', false, false)] }))).toBeUndefined();
+    expect(openedDialog(page(), page({ dialogs: [d('First', true), d('Second', false)] }))).toMatchObject({ name: 'Second', focused: false });
+    expect(openedDialog(page({ dialogs: [d('Old', false)] }), page({ dialogs: [d('Old', false), d('New', true)] }))).toMatchObject({ name: 'New', focused: true });
   });
 });
 

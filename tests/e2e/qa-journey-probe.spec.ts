@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { ProjectProfile } from '../../src/projects/types';
 import type { JourneyState } from '../../src/qa/journeys/JourneyService';
-import type { JourneyCheck, JourneyStep } from '../../src/qa/journeys/types';
+import type { JourneyCheck, JourneyDefinition, JourneyStep } from '../../src/qa/journeys/types';
 
 /** What a journey asks the page besides its text (#352, #371), with the installed extension: requests, dialogs, closed menus. */
 const send = (status: number, text = 'Your visit is booked') => `const r = await fetch('/qa-probe/api/${status}', { method: 'POST', body: 'x' }); out.textContent = ${JSON.stringify(text)};`;
@@ -62,14 +62,14 @@ test('a journey sees refused requests, dialogs without focus and closed menus', 
   const booked: JourneyCheck = { kind: 'text', contains: 'Your visit is booked' };
   const catalogue = { role: 'link', name: 'Catalogue' };
   let n = 0;
-  const run = async (page: string, over: Partial<JourneyStep> = {}) => {
+  const run = async (page: string, over: Partial<JourneyStep> = {}, readBack?: JourneyDefinition['goal']['readBack']) => {
     const id = `probe-${++n}`;
     const saved = await must<{ ok: boolean; problems?: unknown }>({
       type: 'qaJourneySave', projectId,
       json: JSON.stringify({
         schemaVersion: 1, id, name: `Book on ${id}`, version: 1, start: '{{baseUrl}}/', budgetMs: 30_000,
         steps: [{ id: 'send', action: { type: 'click', target: { role: 'button', name: 'Next' } }, budgetMs: 1_500, expect: [booked], ...over }],
-        goal: { description: 'The visit is booked.', checks: [{ kind: 'text', contains: 'Clinic' }], readBack: { via: 'reload' } },
+        goal: { description: 'The visit is booked.', checks: [{ kind: 'text', contains: 'Clinic' }], readBack: readBack ?? { via: 'reload' } },
       }),
     });
     expect(saved, JSON.stringify(saved.problems)).toMatchObject({ ok: true });
@@ -88,6 +88,11 @@ test('a journey sees refused requests, dialogs without focus and closed menus', 
   expect(await run('refused')).toMatch(/^fail: .*step 1.*the site refused the request it sent \(\/qa-probe\/api\/422 answered 422\)/);
   expect(await run('read')).toMatch(/^fail: .*answered 422/);
   expect(await run('unseen')).toMatch(/^pass/);
+  // A no-store request that the page never consumes may be invisible to
+  // Resource Timing. A static second-page read-back cannot verify the claim;
+  // checking for the claimed record itself after navigating again fails.
+  expect(await run('unseen', {}, { via: { url: '{{baseUrl}}/' }, checks: [{ kind: 'text', contains: 'Clinic' }] })).toMatch(/^uncertain: .*already held before the last possible write/);
+  expect(await run('unseen', {}, { via: { url: '{{baseUrl}}/' }, checks: [booked] })).toMatch(/^fail/);
   expect(await run('refused', { covers: ['validation_error'] })).toMatch(/^pass/);
   expect(await run('honest')).toMatch(/^pass/);
   expect(await run('broken')).toMatch(/^uncertain: .*answered 500\), which may or may not matter/);

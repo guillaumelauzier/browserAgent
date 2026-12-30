@@ -234,6 +234,27 @@ describe('running a journey', () => {
     expect(r.reproduction).toMatchObject({ minimized: false, stepIds: ['start', 'theme', 'title', 'save', 'read-back'] });
   });
 
+  it('does not certify a false save with an explicit read-back that already held before the write', async () => {
+    const { app, run } = setup();
+    app.bug.falseSave = true;
+    const def = journey();
+    def.goal.readBack = { via: { url: '{{baseUrl}}/notes' }, checks: [{ kind: 'text', contains: 'Notes' }] };
+    const r = await run(def);
+    expect(r).toMatchObject({ outcome: 'uncertain', failed: { phase: 'read_back', actual: expect.stringContaining('already held before the last possible write') } });
+    expect(app.log.filter((l) => l === 'click Save')).toHaveLength(1);
+  });
+
+  it('keeps decisive second-page read-back evidence: newly stored record passes, lost save fails', async () => {
+    for (const falseSave of [false, true]) {
+      const { app, run } = setup();
+      if (falseSave) app.bug.falseSave = true;
+      const def = journey();
+      def.goal.readBack = { via: { url: '{{baseUrl}}/notes' }, checks: [{ kind: 'element', target: { role: 'link', name: '{{title}}' }, count: 1 }] };
+      expect((await run(def)).outcome).toBe(falseSave ? 'fail' : 'pass');
+      expect(app.log.filter((l) => l === 'click Save')).toHaveLength(1);
+    }
+  });
+
   it('a submit that lands twice fails on the count the page shows', async () => {
     const { app, run } = setup();
     app.bug.duplicate = true;
