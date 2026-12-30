@@ -31,14 +31,15 @@ export const stages = [
   npm('browser-workloads', ['run', 'bench:workloads'], ['chromium-ready']),
   npm('qa-runtime', ['run', 'bench:qa-runtime'], ['chromium-ready']),
   npm('session-tabs', ['run', 'bench:tabs'], ['chromium-ready'], { BENCH_E2E: '1' }),
-  npm('qa-site-certification', ['run', 'certify:qa'], ['chromium-ready']),
+  npm('qa-site-certification', ['run', 'certify:qa'], ['chromium-ready'], { CERTIFY_QA_SET: '1' }),
+  npm('qa-site-certification-2', ['run', 'certify:qa:2'], ['chromium-ready'], { CERTIFY_QA_SET: '2' }),
   npm('production-build', ['run', 'build']),
   npm('release-integrity', ['run', 'check:gates'], ['production-build']),
 ];
 
 /** Strip even accidentally inherited live-benchmark switches and private output paths. */
 export function syntheticEnv(env) {
-  return Object.fromEntries(Object.entries(env).filter(([key]) => !/^(?:BENCH_|BIA_BENCH_|BIA_REAL_SERVICE_|BIA_LIVE_|CERTIFY_QA_OUT$)/.test(key)));
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !/^(?:BENCH_|BIA_BENCH_|BIA_REAL_SERVICE_|BIA_LIVE_|CERTIFY_QA_)/.test(key)));
 }
 
 /** Continue independent checks after a failure, recording every dependent block. */
