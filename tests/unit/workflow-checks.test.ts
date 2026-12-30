@@ -56,6 +56,18 @@ describe('evaluateChecks', () => {
     expect(evaluateChecks([{ kind: 'element', target: D }], {})).toMatchObject({ ok: false, failed: expect.stringContaining('could not be read') });
   });
 
+  it('distinguishes an unavailable slot from an enabled slot or missing state evidence', () => {
+    const target = { role: 'radio', name: '09:45' };
+    const slot = el({ ref: 'slot', ...target, tag: 'input' });
+    const check: StepCheck = { kind: 'element', target, disabled: true };
+    expect(evaluateChecks([check], { snapshot: snap([{ ...slot, disabled: true }]) })).toEqual({ ok: true });
+    expect(evaluateChecks([check], { snapshot: snap([{ ...slot, disabled: false }]) })).toMatchObject({ ok: false, failed: expect.stringContaining('it is enabled') });
+    const unknown = { ...slot };
+    delete unknown.disabled;
+    expect(evaluateChecks([check], { snapshot: snap([unknown]) })).toMatchObject({ ok: false, failed: expect.stringContaining('not known') });
+    expect(evaluateChecks([check], { snapshot: snap([{ ...slot, disabled: true }, { ...slot, disabled: false }]) })).toMatchObject({ ok: false, failed: expect.stringContaining('ambiguous') });
+  });
+
   it("never writes a sensitive field's value into the failure", () => {
     const r = evaluateChecks([{ kind: 'element', target: { name: 'Password' }, value: 'x' }], { snapshot: snap([secret]) });
     expect(r).toEqual({ ok: false, failed: 'expected "Password" is value "x", but its value is different' });
@@ -75,6 +87,11 @@ describe('workflow format 2: typed checks are validated', () => {
     const r = validateWorkflowDefinition(def(step));
     return r.ok ? [] : r.errors.map((e) => `${e.path}: ${e.message}`);
   };
+  it('validates a disabled state without allowing it on count checks', () => {
+    expect(errors({ expect: [{ kind: 'element', target: D, disabled: true }] })).toEqual([]);
+    expect(errors({ expect: [{ kind: 'element', target: D, disabled: 'yes' }] })).not.toEqual([]);
+    expect(errors({ expect: [{ kind: 'element', target: D, disabled: true, count: 1 }] })).toEqual([expect.stringContaining('do not combine')]);
+  });
   it('accepts well-formed checks with templates', () => {
     expect(errors({ require: [{ kind: 'url', host: 'forms.example.test' }], expect: [{ kind: 'element', target: { role: 'textbox', name: 'Quantity' }, value: '{{qty}}' }, { kind: 'element', target: D, added: 1 }] })).toEqual([]);
   });

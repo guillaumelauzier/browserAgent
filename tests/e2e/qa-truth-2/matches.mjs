@@ -6,7 +6,7 @@
 /** @type {Record<string, { rules: string[], page?: string, journey?: string }[]>} */
 export const MATCHES = {
   // Every booking journey stopped at "time", on both builds, before the form was sent.
-  'QAT-B-01': [],
+  'QAT-B-01': [{ journey: 'vet-persistence-regression', rules: ['read-back', 'step-send'] }],
   'QAT-B-02': [{ rules: ['visual-overflow'] }],
   'QAT-B-03': [{ journey: 'vet-contact', rules: ['step-too-early'] }],
   // The checks for B-04, B-11, B-16 and B-21 were built because of this set, and matched by the developers.
@@ -37,7 +37,7 @@ export const MATCHES = {
   'QAT-B-20': [{ journey: 'school-main', rules: ['step-search'] }, { journey: 'school-search', rules: ['step-repair'] }],
   // The menu is the same on every page.
   'QAT-B-21': [{ rules: ['a11y-focus-style'] }, ...['courses', 'enrol', 'account'].map((page) => ({ rules: ['a11y-focus-style'], page }))],
-  'QAT-B-22': [],
+  'QAT-B-22': [{ journey: 'school-dialog-regression', rules: ['step-details-dialog-focus'] }],
   // Judgements about wording: neither a hit nor a false alarm in the score.
   'QAT-B-23': [],
   'QAT-B-24': [],

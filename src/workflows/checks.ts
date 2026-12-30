@@ -65,7 +65,7 @@ export function describeCheck(c: StepCheck): string {
       if (c.absent) return `no visible ${t}`;
       if (c.count !== undefined) return `${c.count} visible ${t}`;
       if (c.added !== undefined) return `${c.added} new visible ${t}`;
-      const states = [c.value !== undefined && `value "${c.value}"`, c.checked !== undefined && (c.checked ? 'checked' : 'not checked'), c.expanded !== undefined && (c.expanded ? 'expanded' : 'collapsed')].filter(Boolean);
+      const states = [c.value !== undefined && `value "${c.value}"`, c.checked !== undefined && (c.checked ? 'checked' : 'not checked'), c.expanded !== undefined && (c.expanded ? 'expanded' : 'collapsed'), c.disabled !== undefined && (c.disabled ? 'disabled' : 'enabled')].filter(Boolean);
       return states.length ? `${t} is ${states.join(', ')}` : `one visible ${t}`;
     }
   }
@@ -131,6 +131,7 @@ export function evaluateChecks(checks: readonly StepCheck[], page: PageView, bef
         // A password, code or payment field's value is never written to the run log.
         if (c.value !== undefined && (el.valueTruncated || (el.value ?? '').trim() !== c.value.trim())) return fail(el.sensitiveField ? 'its value is different' : `its value is "${el.value ?? ''}"`);
         if (c.checked !== undefined && el.checked !== c.checked) return fail(el.checked === undefined ? 'it has no checked state' : `it is ${el.checked ? 'checked' : 'not checked'}`);
+        if (c.disabled !== undefined && el.disabled !== c.disabled) return fail(el.disabled === undefined ? 'its disabled state is not known' : `it is ${el.disabled ? 'disabled' : 'enabled'}`);
         if (c.expanded !== undefined && el.expanded !== c.expanded) return fail(el.expanded === undefined ? 'it has no expanded state' : `it is ${el.expanded ? 'expanded' : 'collapsed'}`);
         break;
       }

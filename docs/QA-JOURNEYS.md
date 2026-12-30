@@ -4,7 +4,7 @@
 
 A journey is a user goal written as data: where to start, what to do, what must show, and what "done" means. It answers a different question from "did the click work?". **A journey passes only when its goal was read from the page. If the journey may change data, the goal must also be read again after a fresh load or on a second page.**
 
-When explicit second-page read-back checks already hold on that very page before the last possible write, the journey is uncertain rather than verified. Choose checks that establish the new record, a changed quantity or the newly unavailable slot, not static page labels. This comparison does not navigate early or make extra writes, and it does not claim that a missing network timing entry proves a refusal.
+When explicit second-page read-back checks already hold on that very page before the last possible write, the journey is uncertain rather than verified. Choose checks that establish the new record, a changed quantity or the newly unavailable slot, not static page labels. An element check with `disabled: true` verifies an unavailable control; missing state evidence is not a pass. This comparison does not navigate early or make extra writes, and it does not claim that a missing network timing entry proves a refusal.
 
 ## Running one
 

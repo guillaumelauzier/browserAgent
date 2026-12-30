@@ -105,6 +105,7 @@ function one(c: JourneyCheck, view: JourneyView, before: ReadonlyMap<string, num
   else if (c.kind === 'title') unknown = view.snapshot === undefined && view.title === undefined;
   else if (!view.snapshot || (c.added !== undefined && !before.has(JSON.stringify(c.target)))) unknown = true;
   // Elements left out of the snapshot: none found, or not countable, proves nothing. Seeing one that must be absent does.
+  else if (c.disabled !== undefined && matching(view.snapshot, c.target).length === 1 && matching(view.snapshot, c.target)[0]?.disabled === undefined) unknown = true;
   else if (view.snapshot.truncated) unknown = c.absent ? matching(view.snapshot, c.target).length === 0 : c.count !== undefined || c.added !== undefined || matching(view.snapshot, c.target).length === 0;
   return { state: unknown ? 'unknown' : 'unmet', expected, actual };
 }
