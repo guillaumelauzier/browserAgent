@@ -107,12 +107,9 @@ export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
       // Milestone 03 (#33): semantic "Ask a follow-up" / "Ask anything" composers (textarea or contenteditable).
       'textarea[aria-label*="follow-up" i]',
       '[contenteditable="true"][aria-label*="follow-up" i]',
-      'textarea[aria-label^="Ask" i]',
-      '[contenteditable="true"][aria-label^="Ask" i]',
-      '[contenteditable="true"][aria-placeholder*="Ask" i]',
-      'textarea[placeholder*="follow" i]',
-      'textarea[placeholder*="Ask" i]',
-      '[data-lexical-editor="true"][contenteditable="true"][role="textbox"][data-placeholder*="Ask" i]',
+      'textarea:is([aria-label^="Ask anything" i], [aria-label^="Ask Perplexity" i], [placeholder^="Ask a follow-up" i], [placeholder^="Ask anything" i])',
+      '[contenteditable="true"]:is([aria-label^="Ask anything" i], [aria-label^="Ask Perplexity" i], [aria-placeholder^="Ask a follow-up" i], [aria-placeholder^="Ask anything" i])',
+      '[data-lexical-editor="true"][contenteditable="true"][role="textbox"]:is([data-placeholder^="Ask a follow-up" i],[data-placeholder^="Ask anything" i])',
     ],
     send: ['button[data-testid="submit-button"]', 'button[aria-label="Submit"]', 'button[aria-label="Send"]'],
     stop: ['button[data-testid="stop-generating-response-button"]', 'button[aria-label="Stop generating response"]', 'button[aria-label="Stop"]'],
@@ -127,7 +124,7 @@ export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
     login: ['button[data-testid="login-button"]', 'a[href*="/auth/signin"]'],
     errors: ['[data-testid="answer-error"]', '[data-testid="query-limit-notice"]', '[data-testid="research-error"]'],
     researcher: {
-      composerScope: 'form, [data-testid="composer"], [data-testid="follow-up-composer"]',
+      composerScope: '[data-testid="composer"], [data-testid="follow-up-composer"]',
       selectedConversation: 'nav a[aria-current="page"][href*="/search/"], nav a[aria-current="page"][href*="/session/"]',
       streaming: '[aria-busy="true"], [data-state="streaming"], [data-testid="answer-streaming"]',
       replyExtras: '[data-testid="action-confirmation"], [data-testid="related-questions"], [data-testid="sources"], [data-testid="sources-list"]',
@@ -181,7 +178,7 @@ export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
     // In-conversation failures; transient toasts ("Something went wrong") are read through role="alert" with the error wording.
     errors: ['.error-message', 'model-response .response-error', '[data-test-id="response-error"]', '[data-test-id="quota-exhausted"]', '[data-test-id="research-error"]'],
     researcher: {
-      composerScope: 'input-area-v2, input-area, form, [data-test-id="composer"]',
+      composerScope: 'input-area-v2, input-area, [data-test-id="composer"]',
       selectedConversation: ':is(nav, [role="navigation"]) a:is([aria-current="page"], .conversation.selected)[href]',
       streaming: '[aria-busy="true"], [data-state="streaming"], [data-test-id="response-streaming"]',
       replyExtras: 'model-thoughts, message-actions, .drafts-container, follow-up-suggestions, .follow-up-suggestions',

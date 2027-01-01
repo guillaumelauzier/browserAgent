@@ -499,7 +499,7 @@ export class ChatPage {
   }
 
   private researcherSend(p: ChatProfile, composer: Element): HTMLElement | undefined {
-    const scope = composer.closest(p.researcher!.composerScope) ?? this.doc;
+    const scope = composer.closest(`${p.researcher!.composerScope}, form`) ?? this.doc;
     const candidates = Array.from(scope.querySelectorAll<HTMLElement>(`${p.send.join(',')},button,[role="button"]`))
       .filter((el) => providerVisible(el) && !el.closest(PROVIDER_CONTROL_EXCLUDED) &&
         !this.inMessage(el, p) && !inChallengeWidget(el) &&

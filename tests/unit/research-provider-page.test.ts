@@ -64,6 +64,9 @@ describe.each(['gemini', 'perplexity'] as const)('%s persistent researcher page'
     await expect(page.insert(provider, 'synthetic')).rejects.toThrow(/PROVIDER_COMPOSER_UNVERIFIED/);
     await expect(page.insert(provider, 'synthetic', aliases[provider])).rejects.toThrow(/PROVIDER_THREAD_CHANGED/);
     await expect(page.submit(provider, 'synthetic', aliases[provider])).rejects.toThrow(/PROVIDER_THREAD_CHANGED/);
+    document.body.innerHTML = '<form><textarea aria-label="Ask support" placeholder="Ask support"></textarea><button type="button">Send</button></form>';
+    expect(page.inspect(provider).composer.found).toBe(false);
+    await expect(page.insert(provider, 'synthetic')).rejects.toThrow(/PROVIDER_COMPOSER_UNVERIFIED/);
   });
 
   it('single-flights delayed Send and rejects a matching bubble in two new turns', async () => {
