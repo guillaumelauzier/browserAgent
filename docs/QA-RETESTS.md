@@ -4,6 +4,8 @@ Status: partly implemented (#357). Comparing two saved runs, entering a result, 
 
 A retest checks on a new build whether a [finding](QA-FINDINGS.md) of a saved [run](QA-REPORTS.md) still fails.
 
+A saved-run comparison counts observations carrying the selected run ID. A passing observation also needs a timestamp inside that run. Reopening an already saved comparison does not count its earlier passes again. A retest keeps separate conditions for the viewport, locale, user state, audience and saved journey. The shortest reproduction comes from the newest recorded failing build for that condition.
+
 ```text
 owner starts a plan ──────┐
 new build sent or seen ───┴▶ claim, saved first ─▶ runner ─┐
