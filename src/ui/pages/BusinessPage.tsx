@@ -3,6 +3,7 @@ import type { BusinessResponseMap } from '../../shared/types/businessMessages';
 import type { ExtractRequest } from '../../business/workbench';
 import { request } from '../api/client';
 import { Button, Card, Empty, Field, Input, Select } from '../components/primitives';
+import { DirectoryCard } from '../components/business/DirectoryCard';
 import { humanize, RegistryImport, ReviewDecision } from '../components/business/RegistryReview';
 
 type VentureList = BusinessResponseMap['businessVentures'];
@@ -104,6 +105,7 @@ export function BusinessPage() {
         <Button type="submit" disabled={busy}>Add company</Button>
       </form>
     </Card>}
+    {venture && <DirectoryCard key={venture.id} ventureId={venture.id} evidenceRevision={revision} />}
     {!venture && <Empty title="Choose a venture">Each venture has its own companies, evidence and reviews.</Empty>}
     {detail && <>
       <Card title={detail.company.profile.name} actions={<Button variant="ghost" size="sm" disabled={busy} onClick={removeCompany}>Delete company</Button>}>

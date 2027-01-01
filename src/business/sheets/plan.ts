@@ -113,8 +113,11 @@ export function planSheet(binding: SheetBinding, view: { rows: readonly ViewRow[
     const hits = own ?? old;
     if (old && view.rows.some((r) => r !== row && r.domainKey === row.domainKey)) {
       plan.held.push({ kind: 'provisional_row_ambiguous', key: row.key, provisionalKey: row.domainKey! });
-      if (!own) continue;
-    } else if (own && old) plan.held.push({ kind: 'two_rows_for_one_company', key: row.key, provisionalKey: row.domainKey! });
+      continue;
+    } else if (own && old) {
+      plan.held.push({ kind: 'two_rows_for_one_company', key: row.key, provisionalKey: row.domainKey! });
+      continue;
+    }
     if (hits && hits.length > 1) {
       plan.held.push({ kind: 'duplicate_rows', key: own ? row.key : row.domainKey!, count: hits.length });
       continue;
@@ -124,6 +127,10 @@ export function planSheet(binding: SheetBinding, view: { rows: readonly ViewRow[
       continue;
     }
     const sheetKey = own ? row.key : row.domainKey!;
+    if (sheet.rows[hits[0]!]![at.key - 1]?.formula) {
+      plan.held.push({ kind: 'formula', key: sheetKey, column: 'key' });
+      continue;
+    }
     const changes: CellChange[] = [];
     for (const c of MANAGED) {
       const cell = sheet.rows[hits[0]!]![at[c] - 1];
@@ -136,6 +143,7 @@ export function planSheet(binding: SheetBinding, view: { rows: readonly ViewRow[
       else if (c !== 'key' && before.trim() && before !== written[sheetKey]?.[c]) plan.held.push({ kind: 'edited_by_hand', key: sheetKey, column: c, current: before, proposed: after });
       else changes.push({ column: c, before, after });
     }
+    if (!own && !changes.some((c) => c.column === 'key')) continue;
     if (!changes.length) plan.unchanged++;
     else if (changes.every((x) => x.column === 'sourceDate')) plan.dateOnly++;
     else plan.changes.push({ id: `${own ? 'update' : 'rekey'}:${sheetKey}`, kind: own ? 'update' : 'rekey', key: sheetKey, newKey: row.key, recordId: row.recordId, changes });
