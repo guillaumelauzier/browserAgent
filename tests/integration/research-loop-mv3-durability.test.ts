@@ -304,8 +304,12 @@ describe('MV3 worker termination at every step boundary of a wave (synthetic)', 
     }).catch((error: unknown) => error);
     expect(interrupted).toBe(true);
     expect(s.nexts).toHaveLength(1);
-    expect(String(r)).toMatch(/requesting_next:.*wave W-001 could not be reconciled/);
-    expect((await s.repo.getProject(s.id))?.status).toBe('awaiting_user');
+    expect(r).toBeInstanceOf(Error);
+    expect(await s.repo.getProject(s.id)).toMatchObject({
+      status: 'awaiting_user',
+      phase: 'requesting_next',
+      blockedReason: expect.stringContaining('wave W-001 could not be reconciled'),
+    });
     expect(s.world.userTexts(s.coord).filter((text) => text.includes('verified_receipts'))).toHaveLength(1);
 
     // Repair the existing delivery. The same saved Next can proceed after Resume.
