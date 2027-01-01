@@ -31,7 +31,7 @@ import type { LoopRepository } from './LoopRepository';
 import { StepLeases, acquireOrTakeOver, acquiringOwned, claimRecordedLease, findOrphanedDispatch, instanceHolder, isEngineHolder, mutateSchedulerState, newDurabilityStats, refreshInPlace, transientStepError, withSchedulerLock, type DurabilityStats } from './durability';
 import { ASSIGNMENT_PROTOCOL, newWaveNonce, nextMessage } from '../orchestration/assignmentProtocol';
 import { baselineFolder, evaluateWaveDeliveries, recheckReceipt, verifyDelivery, waveGateMessage, type DeliveryReceipt as PoolReceipt, type DriveReadPort } from '../orchestration/deliveryReceipt';
-import { receiptsMessage, runRegisterGate, type GateResult, type SheetsReadPort } from '../orchestration/registerGate';
+import { receiptsMessage, receiptAcknowledgementProblem, runRegisterGate, type GateResult, type SheetsReadPort } from '../orchestration/registerGate';
 import { hubAccountCheck, hubRegisterProblems, hubVerifyDelivery, withScopeHolds, withdrawReceipt, type HubDeliveryResult, type LoopVerificationHook, type VerificationPass } from './hubGate';
 import type { ChangeCheckPlan } from '../verification/changeHints';
 import { blockerHold, duplicateHold, scopeHold, type DeliveryHold } from '../orchestration/deliveryHolds';
@@ -226,7 +226,8 @@ const fnv = (s: string) => {
 /** Strong evidence of a new message since the saved attempt, not merely an increased count. */
 function newPromptInHistory(turn: ChatTurn, ins: ChatInspection): boolean {
   if (!turn.baseline || ins.userCount !== turn.baseline.userCount + 1) return false;
-  if (turn.marker) return ins.markers.includes(turn.marker) && ins.lastUserText.includes(turn.marker);
+  if (turn.marker) return ins.markers.includes(turn.marker) && (ins.lastUserFingerprint !== undefined
+    ? submittedMatches(ins.lastUserText, turn.text, ins.lastUserFingerprint) : ins.lastUserText.includes(turn.marker));
   // A full-message fingerprint detects long-message changes beyond the preview.
   return submittedMatches(ins.lastUserText, turn.text, ins.lastUserFingerprint);
 }
@@ -511,7 +512,7 @@ export class ResearchLoopEngine {
       await this.assertIsolated(id, p.config, rp);
       if (await rolloverHolds(p, this.d.orchestration?.rollover))
         throw new AgentError('INVALID_STATE', 'Finish the coordinator rollover before importing.');
-      const preview = previewReply(input.reply, await this.exactLoop().roster(p));
+      const preview = previewReply(input.reply, await this.exactLoop().roster(p), rp.id);
       if (!preview.prompts) throw new AgentError('INVALID_ACTION', preview.error);
       p.exactPoolLaunch = { registryProjectId: rp.id, registryRevision: rp.revision,
         requiredIds: rp.researchers.map(r => r.id), pendingReply: input.reply };
@@ -2266,7 +2267,8 @@ export class ResearchLoopEngine {
     if (observeInspection(p, turn.session, seen, this.now())) await this.save(p);
     if (attention) return this.needsObservedAttention(p, turn, attention, { tabId, url: ins.url });
     // A full coordinator conversation (#31) only proposes a rollover to the owner; it never starts one.
-    const full = exhaustionProposal(p, turn, ins, this.now());
+    const full = exhaustionProposal(p, turn, turn.session === 'coordinator' && turn.state === 'submitted' && turn.kind !== 'adopt' && !newPromptInHistory(turn, ins)
+      ? { ...ins, lastAssistantText: '' } : ins, this.now());
     if (full) {
       await this.save(p);
       return this.blockTurn(p, turn, full, 'other');
@@ -2290,7 +2292,7 @@ export class ResearchLoopEngine {
 
     if (turn.state === 'submitting') {
       // Interrupted while sending (worker or browser restart). The page decides.
-      const seen = turn.marker ? ins.markers.includes(turn.marker) : !!turn.baseline && ins.userCount > turn.baseline.userCount && submittedMatches(ins.lastUserText, turn.text, ins.lastUserFingerprint);
+      const seen = turn.session === 'coordinator' ? newPromptInHistory(turn, ins) : turn.marker ? ins.markers.includes(turn.marker) : newPromptInHistory(turn, ins);
       recordAttempt(turn, 'interrupted', this.now());
       recordAttempt(turn, seen ? 'found_in_history' : 'not_found_after_restart', this.now());
       if (seen) acknowledge(turn, 'found_in_history', this.now());
@@ -2392,10 +2394,13 @@ export class ResearchLoopEngine {
     // submitted: wait for a finished reply.
     const base = turn.baseline ?? { userCount: 0, assistantCount: 0 };
     const text = ins.lastAssistantText;
-    const hasReply = ins.assistantCount > base.assistantCount && text.trim().length > 0;
+    // A reply count is only a freshness hint. Bind a coordinator response
+    // to the actual latest user turn before extraction or a correction.
+    const answersTurn = turn.session !== 'coordinator' || turn.kind === 'adopt' || newPromptInHistory(turn, ins);
+    const hasReply = answersTurn && ins.assistantCount > base.assistantCount && text.trim().length > 0;
     // Milestone 03: a new, quiet reply that asks for confirmation or was stopped is never read as finished.
     // It is held for the owner on the #66 attention path (replyHold is the single decision); nothing is typed.
-    if (ins.assistantCount > base.assistantCount && !ins.generating && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000)) {
+    if (answersTurn && ins.assistantCount > base.assistantCount && !ins.generating && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000)) {
       // #33: a confirmation is parsed and compared with the approved assignment (policy context); auto_exact answers once.
       const policy = ins.confirmation ? await confirmationContext(this.d.repo, p, turn, platform) : undefined;
       const label = SESSION_LABEL[turn.session];
@@ -2422,7 +2427,7 @@ export class ResearchLoopEngine {
       return;
     }
     if (hasReply && !ins.generating) {
-      const hash = fnv(text);
+      const hash = fnv(turn.session === 'coordinator' && ins.codeBlocks?.length ? JSON.stringify([text, ins.codeBlocks]) : text);
       // The page has not changed for `quietMs`, so this text has been there at least that long (#174):
       // the quiet window may start then instead of at this step. The rule itself is unchanged.
       // Only for the first text seen or the same text: a text that changed since the last step starts now.
@@ -2463,7 +2468,9 @@ export class ResearchLoopEngine {
     }
     if (turn.deadline && this.now() > turn.deadline) {
       turn.state = 'timed_out';
-      turn.error = `No finished reply within ${Math.round(this.timeoutFor(p, turn) / 60_000)} min. The platform may still be working: retry to keep waiting.`;
+      turn.error = !answersTurn && ins.assistantCount > base.assistantCount
+        ? '[COORDINATOR_REPLY_UNBOUND] The newest reply could not be tied to the submitted prompt. Check the latest exchange in the saved conversation, then resume to read again.'
+        : `No finished reply within ${Math.round(this.timeoutFor(p, turn) / 60_000)} min. The platform may still be working: retry to keep waiting.`;
       await save();
     }
   }
@@ -2512,7 +2519,7 @@ export class ResearchLoopEngine {
       recordAttempt(turn, 'not_sent', this.now(), 'typing not verified');
       // A transport timeout does not cancel the page's pending edit. Avoid
       // automatically replaying a write or inventing a zero-length readback.
-      const editorFailure = turn.kind === 'research' && 'error' in typed;
+      const editorFailure = (turn.kind === 'research' || turn.session === 'coordinator') && 'error' in typed;
       turn.state = editorFailure || turn.attempts >= this.t.maxTypingAttempts ? 'failed' : 'pending';
       if ('error' in typed) {
         turn.error = typed.error.code === 'TIMEOUT'
@@ -2524,6 +2531,16 @@ export class ResearchLoopEngine {
       await save();
       await this.audit(p, turn, 'failure');
       return;
+    }
+    if (turn.session === 'coordinator') {
+      const current = await chat.inspect(tabId, platform).catch(() => undefined);
+      if (!current || !sameConversation(current.url, turn.url) || current.generating || current.blocker ||
+          current.userCount !== ins.userCount || current.assistantCount !== ins.assistantCount ||
+          current.lastUserFingerprint !== ins.lastUserFingerprint || current.lastUserText !== ins.lastUserText ||
+          current.lastAssistantText !== ins.lastAssistantText) {
+        recordAttempt(turn, 'not_sent', this.now());
+        return this.blockTurn(p, turn, '[COORDINATOR_CHANGED_BEFORE_SEND] Review the latest exchange and draft in the saved conversation, then resume. Nothing was sent.', 'other');
+      }
     }
     // The step lease (#174 D1) is checked again right before Send: a worker that lost it sends nothing.
     const lost = (await this.steps?.lost(p.id)) ?? (lease && !(await this.exactScheduling!.valid(lease))
@@ -3689,7 +3706,7 @@ export class ResearchLoopEngine {
       const rp = await this.pool(p);
       const receipts = after.filter((a) => a.v2?.receipt).map((a) => a.v2!.receipt!);
       const missing = after.filter((a) => a.v2 && !a.v2.receipt).map((a) => a.v2!.assignmentId);
-      const body = receiptsMessage(rp.id, wave.waveId!, receipts) + (missing.length ? `\nNot delivered (optional researchers, do not record): ${missing.join(', ')}.` : '');
+      const body = receiptsMessage(rp.id, wave.waveId!, receipts, { requireAcknowledgement: true }) + (missing.length ? `\nNot delivered (optional researchers, do not record): ${missing.join(', ')}.` : '');
       const turn = await this.newTurn(p, 'coordinator', 'receipts', (m) => `[Browser Agent · ref ${m}]\n${body}`, { roundId: round.id, key: `${round.id}:receipts` });
       wave.receiptsTurnId = turn.id;
       round.turnIds.push(turn.id);
@@ -3713,6 +3730,17 @@ export class ResearchLoopEngine {
     await this.stepTurn(p, turn);
     if (turn.state === 'blocked' || turn.state === 'uncertain' || turn.state === 'failed' || turn.state === 'timed_out') return this.coordinatorProblem(p, turn);
     if (turn.state !== 'replied') return;
+    if (receiptAcknowledgementProblem(turn, (await this.pool(p)).id, round.wave!.waveId!)) {
+      turn.state = 'submitted';
+      delete turn.reply;
+      delete turn.replyBlocks;
+      delete turn.replyPage;
+      delete turn.repliedAt;
+      turn.deadline = this.now() + this.timeoutFor(p, turn);
+      turn.updatedAt = this.now();
+      await this.d.repo.putTurn(turn);
+      return this.block(p, '[COORDINATOR_WAVE_ACK] The coordinator did not acknowledge the verified receipts for this project and wave. Regenerate or correct the reply to that receipts message in the saved conversation, then resume. The receipts will not be resent.');
+    }
     await this.runGate(p, round);
   }
 
