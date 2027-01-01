@@ -91,6 +91,7 @@ const SETTLE_ARM_MAX_MS = 30 * 60_000;
 export class ChatPage {
   private readonly typer = new TypingController();
   private inserting = false;
+  private submitting = false;
   private coordinatorDraft?: { address: string; history: string };
   private readonly clicker = new ClickController();
   private lastMutation = Date.now();
@@ -109,14 +110,14 @@ export class ChatPage {
 
   /** Starts watching the page so `quietMs` can tell whether a reply is still being written. */
   private watch(): void {
-    if (this.observer || !this.doc.body) return;
+    if (this.observer || !this.doc.documentElement) return;
     // Quiet time counts from when the page is first watched, never from before (#174).
     this.lastMutation = Date.now();
     this.observer = new MutationObserver(() => {
       this.lastMutation = Date.now();
       if (this.settle) this.scheduleSettle(this.settle.quietMs);
     });
-    this.observer.observe(this.doc.body, { subtree: true, childList: true, characterData: true, attributes: true,
+    this.observer.observe(this.doc.documentElement, { subtree: true, childList: true, characterData: true, attributes: true,
       attributeFilter: ['aria-busy', 'aria-hidden', 'hidden', 'inert', 'class', 'style', 'data-state', 'data-is-streaming', 'data-message-author-role', 'data-turn'] });
   }
 
@@ -882,7 +883,7 @@ export class ChatPage {
   /** Puts the whole text in the composer and reads it back. Nothing is sent. */
   async insert(platform: ChatPlatform, text: string): Promise<ChatInsertResult> {
     // A worker timeout does not cancel the original content-side operation.
-    if (this.inserting) throw new AgentError('INVALID_STATE', 'The previous edit is still being verified.');
+    if (this.inserting || this.submitting) throw new AgentError('INVALID_STATE', 'The previous composer operation is still being verified.');
     this.inserting = true;
     try {
       return await this.prepareDraft(platform, text);
@@ -1004,6 +1005,20 @@ export class ChatPage {
    * indicator alone could follow a failed Send, so the outcome stays unclear.
    */
   async submit(platform: ChatPlatform, expected: string): Promise<ChatSubmitResult> {
+    if (this.submitting) {
+      return { sent: 'unclear', evidence: ['A Send is already awaiting confirmation. Check the conversation before retrying.'],
+        userCount: this.conversationMessages(CHAT_PROFILES[platform]).users.length };
+    }
+    if (this.inserting) throw new AgentError('INVALID_STATE', 'The composer edit is still being verified.');
+    this.submitting = true;
+    try {
+      return await this.verifySubmit(platform, expected);
+    } finally {
+      this.submitting = false;
+    }
+  }
+
+  private async verifySubmit(platform: ChatPlatform, expected: string): Promise<ChatSubmitResult> {
     const p = CHAT_PROFILES[platform];
     const composer = this.writableComposer(p);
     const address = this.doc.location?.href ?? '';

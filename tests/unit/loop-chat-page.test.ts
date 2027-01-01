@@ -72,6 +72,20 @@ it('refuses a prepared Next when the owner edits the latest exchange before Send
   expect(clicked).not.toHaveBeenCalled();
 });
 
+it('does not click Next twice while a delayed Send is awaiting confirmation', async () => {
+  const button = mount('chatgpt', { ignoreClick: true });
+  const page = new ChatPage(document, { submitConfirmMs: 300 });
+  const clicked = vi.fn(() => setTimeout(() => {
+    document.querySelector('main')!.insertAdjacentHTML('beforeend', '<div data-message-author-role="user">Next</div>');
+  }, 20));
+  button.addEventListener('click', clicked);
+  expect((await page.insert('chatgpt', 'Next')).verified).toBe(true);
+  const first = page.submit('chatgpt', 'Next');
+  expect(await page.submit('chatgpt', 'Next')).toMatchObject({ sent: 'unclear' });
+  expect(await first).toMatchObject({ sent: 'verified' });
+  expect(clicked).toHaveBeenCalledOnce();
+});
+
 describe('current Perplexity submitted query bubbles (#33)', () => {
   function userBubble(text: string, collapsed = true): HTMLElement {
     const bubble = document.createElement('div');
