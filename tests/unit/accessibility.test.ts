@@ -47,4 +47,14 @@ describe('accessibleName', () => {
     ['#co', 'Company'],
     ['#cb', 'Remember me'],
   ])('%s is "%s"', (sel, name) => expect(accessibleName($(sel))).toBe(name));
+
+  it('keeps rendered line breaks in explicit and wrapping native labels', () => {
+    document.body.innerHTML = `
+      <label><input id="wrapped" type="radio"><strong>Evening</strong><small style="display:block">Indoors</small>available</label>
+      <label for="explicit">Morning<br>Outdoors</label><input id="explicit" type="radio">
+      <label><input id="inline" type="radio"><span>Week</span><strong>day</strong></label>`;
+    expect(accessibleName($('#wrapped'))).toBe('Evening Indoors available');
+    expect(accessibleName($('#explicit'))).toBe('Morning Outdoors');
+    expect(accessibleName($('#inline'))).toBe('Weekday');
+  });
 });
