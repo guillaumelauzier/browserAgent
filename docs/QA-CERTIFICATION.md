@@ -2,6 +2,8 @@
 
 Status: NOT CERTIFIED. **On five sites whose problems the developers had not seen, the proposed gate is not met** (#371). It is met only on the first five sites, whose problems are known and led to changes of the extension. Both sets are synthetic. The owner's trial on five real projects and the human ratings are open.
 
+The full synthetic runner records both QA sets in `qa-certification/full-report.json`. Its per-stage `qaScore` includes the original score denominators and thresholds, counts of ended and incomplete runs, the confusion matrix, missed seeded IDs, and counts of observed leaks and unauthorized actions. A QA stage passes only when its command succeeds and a newly written, valid score report shows that the original gates hold. Raw findings and request details stay in the local score reports. A run can meet the score gates while leaving some cases incomplete, so read the coverage counts alongside the scores.
+
 ## Known-defect regression supplement (PR #480)
 
 The original second-set journeys, answer key and score thresholds remain unchanged. Two additional, explicitly non-blind journeys in `tests/e2e/qa-certify/journeys-2-regressions.json` exercise appointment persistence (the chosen slot must become disabled on a fresh page) and direct course-details dialog focus (without depending on unrelated search). The runner now understands the disabled state in strict element checks. The score mapping adds only the specific observable failure rules from these supplemental journeys; findings on control revisions remain false alarms. No score is claimed until the installed-extension run completes and the evidence is reviewed. This is a known-defect regression repeat, not a new independent or live certification.
