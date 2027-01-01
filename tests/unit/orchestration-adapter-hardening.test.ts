@@ -266,7 +266,8 @@ describe('Gemini account and plan variants (#34)', () => {
       [geminiUrl('gm-1', 1), { url: geminiUrl('gm-1'), accountIndex: 0 }, 'account_mismatch'],
       [geminiUrl('gm-1', 0), { url: geminiUrl('gm-1'), accountIndex: 0 }, 'ready'],
       [geminiUrl('gm-1', 1), { url: geminiUrl('gm-1', 1), accountIndex: 2 }, 'account_mismatch'],
-      ['https://gemini.google.com/u/2/app', { url: geminiUrl('gm-1', 1), accountIndex: 1 }, 'wrong_conversation'],
+      ['https://gemini.google.com/u/2/app', { url: geminiUrl('gm-1', 1), accountIndex: 1 }, 'account_mismatch'],
+      ['https://gemini.google.com/u/1/app', { url: geminiUrl('gm-1', 1), accountIndex: 1 }, 'wrong_conversation'],
     ];
     for (const [url, exp, state] of cases) {
       const c = geminiAdapter.classify(inspection(url), exp);

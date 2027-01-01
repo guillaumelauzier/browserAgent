@@ -30,6 +30,8 @@ export interface ChatProfile {
    * Read only: the plan's approval button is never clicked by the extension.
    */
   research?: { plan: string[]; running: string[]; done: string[] };
+  /** Provider-owned composer and transcript controls, never generic page inputs. */
+  researcher?: { composerScope: string; selectedConversation: string; streaming: string; replyExtras?: string };
   /*
    * Latest-response signals (Milestone 03, optional). Read only, and only for
    * the latest assistant response (ChatPage scopes them); never clicked.
@@ -105,11 +107,10 @@ export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
       // Milestone 03 (#33): semantic "Ask a follow-up" / "Ask anything" composers (textarea or contenteditable).
       'textarea[aria-label*="follow-up" i]',
       '[contenteditable="true"][aria-label*="follow-up" i]',
-      'textarea[aria-label^="Ask" i]',
-      '[contenteditable="true"][aria-label^="Ask" i]',
-      '[contenteditable="true"][aria-placeholder*="Ask" i]',
-      'textarea[placeholder*="follow" i]',
-      'textarea[placeholder*="Ask" i]',
+      'textarea:is([aria-label^="Ask anything" i], [aria-label^="Ask Perplexity" i], [placeholder^="Ask a follow-up" i], [placeholder^="Ask anything" i])',
+      '[contenteditable="true"]:is([aria-label^="Ask anything" i], [aria-label^="Ask Perplexity" i], [aria-placeholder^="Ask a follow-up" i], [aria-placeholder^="Ask anything" i])',
+      '[data-lexical-editor="true"][contenteditable="true"][role="textbox"]:is([data-placeholder^="Ask a follow-up" i],[data-placeholder^="Ask anything" i])',
+      'form:has(button:is([data-testid="submit-button"],[aria-label="Submit"])) [data-lexical-editor="true"][contenteditable="true"][role="textbox"]',
     ],
     send: ['button[data-testid="submit-button"]', 'button[aria-label="Submit"]', 'button[aria-label="Send"]'],
     stop: ['button[data-testid="stop-generating-response-button"]', 'button[aria-label="Stop generating response"]', 'button[aria-label="Stop"]'],
@@ -122,7 +123,13 @@ export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
     },
     assistantMessages: ['[id^="markdown-content-"]', '[data-testid="answer"]'],
     login: ['button[data-testid="login-button"]', 'a[href*="/auth/signin"]'],
-    errors: ['[data-testid="answer-error"]'],
+    errors: ['[data-testid="answer-error"]', '[data-testid="query-limit-notice"]', '[data-testid="research-error"]'],
+    researcher: {
+      composerScope: '[data-testid="composer"], [data-testid="follow-up-composer"]',
+      selectedConversation: 'nav a[aria-current="page"][href*="/search/"], nav a[aria-current="page"][href*="/session/"]',
+      streaming: '[aria-busy="true"], [data-state="streaming"], [data-testid="answer-streaming"]',
+      replyExtras: '[data-testid="action-confirmation"], [data-testid="related-questions"], [data-testid="sources"], [data-testid="sources-list"]',
+    },
     turn: ['[data-testid="thread-entry"]', '[data-testid="query-block"]', '[data-testid="answer-block"]'],
     responseBody: ['.prose'],
     suggestions: ['[data-testid="related-questions"] [role="button"]', '[data-testid="related-questions"] button', '[data-testid="related-question"]'],
@@ -134,9 +141,9 @@ export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
     mode: ['[role="radiogroup"][aria-label="Search mode"] [aria-checked="true"]', '[data-testid="search-mode"] [aria-pressed="true"]', '[role="tablist"][aria-label*="mode" i] [aria-selected="true"]'],
     sources: ['[data-testid="sources"] a[href]', '[data-testid="source-item"] a[href]', '[data-testid="sources-list"] a[href]', '[aria-label="Sources"] a[href]', '.citation a[href]'],
     research: {
-      plan: [],
-      running: ['[data-testid="research-progress"]', '[data-testid="deep-research-status"][data-state="running"]'],
-      done: ['[data-testid="deep-research-status"][data-state="done"]'],
+      plan: ['[data-testid="research-plan"][data-state="awaiting-approval"]'],
+      running: ['[data-testid="research-progress"]:not([data-state="done"]):not([data-state="failed"])', '[data-testid="deep-research-status"]:is([data-state="running"],[data-state="queued"])'],
+      done: ['[data-testid="deep-research-status"][data-state="done"]', '[data-testid="research-progress"][data-state="done"]'],
     },
   },
   gemini: {
@@ -158,6 +165,9 @@ export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
       'rich-textarea .ql-editor[contenteditable="true"]',
       'rich-textarea [contenteditable="true"]',
       'div.ql-editor[contenteditable="true"]',
+      'textarea[aria-label="Enter a prompt here" i]',
+      'textarea[aria-label*="Ask Gemini" i]',
+      'textarea[placeholder*="Ask Gemini" i]',
     ],
     // The Send button turns into the Stop button in place (same slot, class `stop`): never read a Stop as Send.
     send: ['button[aria-label="Send message"]', 'button.send-button:not(.stop)'],
@@ -167,7 +177,13 @@ export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
     // Signed out: a Google sign-in link or button (the signed-in account menu has none of these).
     login: ['a[href*="accounts.google.com/ServiceLogin"]', 'a[href*="accounts.google.com/v3/signin"]', 'a[aria-label="Sign in"]', 'button[aria-label="Sign in"]'],
     // In-conversation failures; transient toasts ("Something went wrong") are read through role="alert" with the error wording.
-    errors: ['.error-message', 'model-response .response-error', 'model-response [data-test-id="response-error"]'],
+    errors: ['.error-message', 'model-response .response-error', '[data-test-id="response-error"]', '[data-test-id="quota-exhausted"]', '[data-test-id="research-error"]'],
+    researcher: {
+      composerScope: 'input-area-v2, input-area, [data-test-id="composer"]',
+      selectedConversation: ':is(nav, [role="navigation"]) a:is([aria-current="page"], .conversation.selected)[href]',
+      streaming: '[aria-busy="true"], [data-state="streaming"], [data-test-id="response-streaming"]',
+      replyExtras: 'model-thoughts, message-actions, .drafts-container, follow-up-suggestions, .follow-up-suggestions',
+    },
     turn: ['.conversation-container', '[data-test-id="conversation-turn"]'],
     responseBody: ['message-content.model-response-text', 'message-content', '.markdown.markdown-main-panel'],
     suggestions: ['[aria-label="Suggested follow-ups"] button', '[aria-label="Suggested follow-ups"] [role="button"]', 'follow-up-suggestions button', '.follow-up-suggestions button'],
@@ -192,7 +208,7 @@ export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
     sources: ['sources-list a[href]', '.source-footnote a[href]'],
     research: {
       plan: ['deep-research-confirmation-widget', '[data-test-id="research-plan"]'],
-      running: ['deep-research-immersive-panel .research-in-progress', '[data-test-id="research-in-progress"]'],
+      running: ['deep-research-immersive-panel .research-in-progress', '[data-test-id="research-in-progress"]', 'deep-research-immersive-panel[data-state="running"]'],
       done: ['deep-research-immersive-panel .research-complete', '[data-test-id="research-complete"]'],
     },
   },

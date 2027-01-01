@@ -171,11 +171,12 @@ export class OpenAICompatibleProvider implements ModelProvider {
     if (decision.send) headers.authorization = `Bearer ${decision.secret}`;
     else if (decision.reason) throw new AgentError('PROVIDER_NOT_CONFIGURED', `The API key was not sent. ${decision.reason}`, false);
     const scrub = (text: string) => scrubSecrets(text, [cred?.secret]);
-    const promptChars = JSON.stringify(body.messages).length + (body.tools ? JSON.stringify(body.tools).length : 0);
+    const payload = JSON.stringify(body);
     const offeredTools = (req.tools ?? []).map((t) => t.name);
 
     const firstSendAt = Date.now();
     for (let attempt = 0; ; attempt++) {
+      if (req.signal?.aborted) throw cancelled();
       const ctrl = new AbortController();
       const onAbort = () => ctrl.abort();
       req.signal?.addEventListener('abort', onAbort);
@@ -195,7 +196,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
       try {
         let res: Response;
         try {
-          res = await this.fetchFn(url, { method: 'POST', headers, body: JSON.stringify(body), signal: ctrl.signal, redirect: 'manual' });
+          res = await this.fetchFn(url, { method: 'POST', headers, body: payload, signal: ctrl.signal, redirect: 'manual' });
         } catch (err) {
           watch.stop();
           if (req.signal?.aborted) throw cancelled();
@@ -217,8 +218,13 @@ export class OpenAICompatibleProvider implements ModelProvider {
           throw new AgentError('MODEL_ERROR', 'The model provider redirected the request elsewhere; it was not followed and the API key was not sent there. Check the base URL.', false, { redirect: true });
         }
         if (!res.ok) {
+          const text = await untilAborted(res.text(), ctrl.signal).catch(() => '');
           watch.stop();
-          const text = await res.text().catch(() => '');
+          if (req.signal?.aborted) throw cancelled();
+          if (watch.fired) {
+            await limitFired();
+            continue;
+          }
           // llama-server run with --no-jinja refuses every request that offers tools, with HTTP 500, while its /props still
           // reports tool support (#134, build b13602): a resend cannot succeed and only a restart helps.
           if (localKind === 'llamacpp' && body.tools && LLAMACPP_NEEDS_JINJA.test(text)) {
@@ -275,7 +281,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
         if (parsed.cutOffInReasoning) out.reasoningCutOff = true;
         if (answer.usage) out.usage = { inputTokens: answer.usage.prompt_tokens ?? 0, outputTokens: answer.usage.completion_tokens ?? 0 };
         // Performance figures (#174): the server's own, else an estimate from lengths (flagged). Numbers only.
-        const metrics = answer.metrics ?? estimateCallMetrics(promptChars, outputChars(answer.message));
+        const metrics = answer.metrics ?? estimateCallMetrics(JSON.stringify(body.messages).length + (body.tools ? JSON.stringify(body.tools).length : 0), outputChars(answer.message));
         out.serverMetrics = metrics;
         if (!out.usage && !metrics.estimated) out.usage = { inputTokens: metrics.promptTokens, outputTokens: metrics.outputTokens };
         const firstTokenMs = watch.firstTokenSince(firstSendAt);

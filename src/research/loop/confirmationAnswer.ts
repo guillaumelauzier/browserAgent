@@ -81,7 +81,7 @@ export async function answerConfirmation(
   let option: string | undefined;
   let reason: string | undefined;
   try {
-    const r = await d.chat.confirm(tabId, platform, requestText);
+    const r = await d.chat.confirm(tabId, platform, requestText, turn.url);
     outcome = r.outcome;
     option = r.option;
     reason = r.reason;

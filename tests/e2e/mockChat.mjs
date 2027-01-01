@@ -35,7 +35,11 @@ function seedExact() {
   conv('chatgpt', 'coord-e2e-0001').messages.push({ role: 'user', text: 'Owner master prompt (synthetic).', at: Date.now() }, { role: 'assistant', text: exactWave(1), at: Date.now() });
 }
 
-const conv = (platform, id) => (state.convs[`${platform}/${id}`] ??= { platform, id, messages: [], due: null });
+const conv = (platform, id) => (state.convs[`${platform}/${id}`] ??= {
+  platform, id, due: null,
+  messages: state.scenario.rotateResearcherEditors && platform !== 'chatgpt'
+    ? [{ role: 'user', text: 'Previous synthetic task' }, { role: 'assistant', text: 'Previous synthetic answer' }] : [],
+});
 
 /** Finishes a reply whose time has come (called on every read, so no timers). */
 function settle(c) {
@@ -306,17 +310,34 @@ const ACCESSIBLE=${accessible};
 if(${composerDelay}>0)setTimeout(()=>document.getElementById('composer').style.visibility='visible',${composerDelay});
 const esc=(s)=>s.replace(/[&<>]/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;'})[c]);
 const T={user:${L.user.toString()},assistant:${L.assistant.toString()}};
-const box=document.querySelector('#prompt-textarea,#ask-input,.ql-editor');
+let box=document.querySelector('#prompt-textarea,#ask-input,.ql-editor');
 const sendBtn=document.querySelector('[data-testid=send-button],[data-testid=submit-button],.send-button');
 const stopBtn=document.querySelector('[data-testid=stop-button],[data-testid=stop-generating-response-button],button.stop');
 let last='',sending=false;
+const rotateResearchers=${!!state.scenario.rotateResearcherEditors}&&PLATFORM!=='chatgpt';
+function replaceEditor(){
+ const editing=box;
+ setTimeout(()=>{
+   if(box!==editing)return;
+   const next=editing.cloneNode(true);
+   if(editing instanceof HTMLTextAreaElement)next.value=editing.value;
+   editing.replaceWith(next); box=next;
+   box.addEventListener('input',replaceEditor,{once:true});
+ },20);
+}
+if(rotateResearchers)box.addEventListener('input',replaceEditor,{once:true});
 const CONFIRM=(t)=>'<div data-testid="confirmation-request"><p>'+t+'</p> <button type="button" data-answer="Yes">Yes</button> <button type="button" data-answer="No">No</button></div>';
 document.getElementById('thread').addEventListener('click',async(e)=>{const a=e.target.closest('[data-answer]')?.dataset.answer;if(a)render(await (await fetch('/mock-chat-api/'+PLATFORM+'/'+ID+'?answer='+a,{method:'POST'})).json());});
 function render(s){const k=JSON.stringify(s);if(k===last)return;last=k;
- let ai=0;document.getElementById('thread').innerHTML=s.messages.map((m,i)=>ACCESSIBLE
+ let ai=0;const thread=document.getElementById('thread');
+ thread.innerHTML=s.messages.map((m,i)=>ACCESSIBLE
  ? '<section data-testid="conversation-turn-'+i+'"><h5 class="sr-only" style="position:absolute;width:1px;height:1px;overflow:hidden">'+(m.role==='user'?'You said:':'ChatGPT said:')+'</h5><div class="msg">'+esc(m.text)+'</div></section>'
  : m.role==='user'?T.user(esc(m.text)):T.assistant(m.confirm?CONFIRM(esc(m.text)):esc(m.text),ai++)).join('');
- stopBtn.hidden=!s.generating;sendBtn.hidden=s.generating;}
+ if(rotateResearchers&&s.generating){
+   const status=PLATFORM==='gemini'?'data-test-id="research-in-progress"':'data-testid="research-progress"';
+   thread.insertAdjacentHTML('beforeend',T.assistant('A synthetic working draft',ai)+'<div '+status+'>Researching in the background</div>');
+ }
+ stopBtn.hidden=!s.generating||rotateResearchers;sendBtn.hidden=s.generating;}
 async function poll(){if(sending||!ID)return;try{const r=await fetch('/mock-chat-api/'+PLATFORM+'/'+ID);if(!sending)render(await r.json());}catch{}}
 function draftText(){
  if(box instanceof HTMLTextAreaElement)return box.value;

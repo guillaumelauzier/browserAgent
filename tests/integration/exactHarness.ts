@@ -30,6 +30,8 @@ export interface ExactOptions {
   pools?: { perplexity: number; gemini: number };
   optional?: readonly number[];
   disabled?: readonly number[];
+  /** Number of independent browser sessions per provider (default four). */
+  perProvider?: number;
   /** Researchers publish into their own submission folders (default true); false: into the research root. */
   ownFolders?: boolean;
   /** Waves the coordinator hands out after the first reply (then a reply without prompts). */
@@ -77,7 +79,8 @@ async function exactProject(env: ExactEnv, engine: () => ResearchLoopEngine, o: 
   drive.folder(o.folderId);
   env.legacyDrive.folders.set(o.folderId, `Fixture research root ${o.name}`);
   const tag = o.tag;
-  const researchers = roster(o.pools?.perplexity ?? 4, o.pools?.gemini ?? 4, tag).map((r, i) => ({
+  const count = o.perProvider ?? 4;
+  const researchers = roster(o.pools?.perplexity ?? count, o.pools?.gemini ?? count, tag).map((r, i) => ({
     ...r,
     enabled: !o.disabled?.includes(i),
     required: !o.disabled?.includes(i) && !o.optional?.includes(i),
@@ -92,9 +95,11 @@ async function exactProject(env: ExactEnv, engine: () => ResearchLoopEngine, o: 
   if (o.ownFolders !== false) env.scopes.set(rp.id, folders);
 
   const maxWaves = o.waves ?? 2;
-  const reply = o.reply ?? (o.pools || o.optional || o.disabled
+  const variablePool = !!(o.pools || o.optional || o.disabled);
+  const labels = !variablePool && count === 4 ? LABELS : rp.researchers.map((r) => r.label);
+  const reply = o.reply ?? (variablePool
     ? (n) => waveReply(n, rp.researchers.filter((r) => r.enabled && r.required).map((r) => r.id))
-    : waveReply);
+    : (n) => waveReply(n, labels));
   let wave = 1;
   /** When each "Next" reached the coordinator. */
   const nextAt: number[] = [];
@@ -114,12 +119,12 @@ async function exactProject(env: ExactEnv, engine: () => ResearchLoopEngine, o: 
     convs.set(
       r.id,
       world.add(r.conversationUrl!, r.provider, (): Scripted => ({
-        text: `Research finished for ${r.label}. The document is in Drive.`,
+        text: `Research finished for ${labels[i]}. The document is in Drive.`,
         polls: 3,
         onDone: () => {
           const publish = () => {
             drive.now = clock.t;
-            const id = drive.doc(`Report ${o.name} ${r.label} ${clock.t}`, o.ownFolders === false ? o.folderId : folders[r.id]!, 'Synthetic findings. '.repeat(30));
+            const id = drive.doc(`Report ${o.name} ${labels[i]} ${clock.t}`, o.ownFolders === false ? o.folderId : folders[r.id]!, 'Synthetic findings. '.repeat(30));
             if (o.register !== false) sheet.values.push([id, 'integrated']);
           };
           if (o.withhold?.has(i)) late.set(i, [...(late.get(i) ?? []), publish]);

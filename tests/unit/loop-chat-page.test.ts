@@ -407,10 +407,12 @@ describe('ChatPage page variants (#32–#34)', () => {
   });
 
   it('recognises challenge pages by widget, title and wording', () => {
-    for (const html of ['<div class="cf-turnstile"></div>', '<input type="hidden" name="cf-turnstile-response">', '<div id="challenge-stage"></div>', '<form id="captcha-form"></form>']) {
+    for (const html of ['<div class="cf-turnstile"></div>', '<div id="challenge-stage"></div>', '<form id="captcha-form"></form>']) {
       document.body.innerHTML = html;
       expect(inspect('perplexity').blocker?.kind, html).toBe('captcha');
     }
+    document.body.innerHTML = '<input type="hidden" name="cf-turnstile-response">';
+    expect(inspect('perplexity').blocker).toBeUndefined();
     for (const title of ['Just a moment...', 'Un instant…', 'Nur einen Moment…', 'Un momento…', 'Attention Required! | Cloudflare']) {
       document.body.innerHTML = '<p>Checking</p>';
       document.title = title;

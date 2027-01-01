@@ -68,7 +68,7 @@ export class LimitedChatDriver implements ChatDriver, NewChatOpener {
   private readonly timings = new Map<number, TabActionTiming[]>();
   private readonly waits: number[] = [];
   /** Present only when the wrapped driver can answer (#33), so callers can still tell a driver that cannot. */
-  readonly confirm?: (tabId: number, platform: ChatPlatformId, expectedText: string) => Promise<ChatConfirmResult>;
+  readonly confirm?: (...args: Parameters<NonNullable<ChatDriver['confirm']>>) => Promise<ChatConfirmResult>;
 
   constructor(
     private readonly inner: ChatDriver & Partial<NewChatOpener>,
@@ -78,7 +78,7 @@ export class LimitedChatDriver implements ChatDriver, NewChatOpener {
     this.inspectGate = new Semaphore(limits.inspections);
     this.now = limits.now ?? Date.now;
     // It presses a button on the page, so it takes an action permit like Send. The page checks the request again when it is pressed.
-    if (inner.confirm) this.confirm = (tabId, platform, expectedText) => this.actionGate.run(() => inner.confirm!(tabId, platform, expectedText));
+    if (inner.confirm) this.confirm = (...args) => this.actionGate.run(() => inner.confirm!(...args));
   }
 
   open(url: string, knownTabId?: number): Promise<number> {
@@ -103,7 +103,8 @@ export class LimitedChatDriver implements ChatDriver, NewChatOpener {
     return this.inspectGate.run(async () => this.inner.peek?.(tabId, url, platform));
   }
 
-  async insert(tabId: number, platform: ChatPlatformId, text: string): Promise<ChatInsertResult> {
+  async insert(...args: Parameters<ChatDriver['insert']>): Promise<ChatInsertResult> {
+    const [tabId, , text] = args;
     const asked = this.now();
     const release = await this.actionGate.acquire();
     const started = this.now();
@@ -111,7 +112,7 @@ export class LimitedChatDriver implements ChatDriver, NewChatOpener {
     const t: TabActionTiming = { typingStartedAt: started, chars: text.length, waitMs: started - asked };
     this.push(tabId, t);
     try {
-      const r = await this.inner.insert(tabId, platform, text);
+      const r = await this.inner.insert(...args);
       if (r.verified) t.typedAt = this.now();
       return r;
     } finally {
@@ -119,12 +120,13 @@ export class LimitedChatDriver implements ChatDriver, NewChatOpener {
     }
   }
 
-  async submit(tabId: number, platform: ChatPlatformId, expected: string): Promise<ChatSubmitResult> {
+  async submit(...args: Parameters<ChatDriver['submit']>): Promise<ChatSubmitResult> {
+    const [tabId] = args;
     const asked = this.now();
     const release = await this.actionGate.acquire();
     this.noteWait(this.now() - asked);
     try {
-      const r = await this.inner.submit(tabId, platform, expected);
+      const r = await this.inner.submit(...args);
       const t = this.timings.get(tabId)?.at(-1);
       if (t && t.typedAt !== undefined && t.submittedAt === undefined) t.submittedAt = this.now();
       return r;

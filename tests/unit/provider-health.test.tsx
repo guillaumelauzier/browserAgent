@@ -147,6 +147,15 @@ function health(config: Partial<ModelProviderConfig>, routes: Record<string, Rou
 }
 
 describe('ProviderHealth: status and the pre-task check', () => {
+  it('shares one concurrent status and preflight probe for the same configuration', async () => {
+    const t = health({}, healthy);
+    const [opened, , polled] = await Promise.all([t.h.status(), t.h.preflight(), t.h.status()]);
+    expect(opened.status).toBe('ready');
+    expect(polled).toBe(opened);
+    expect(t.s.calls.filter((call) => call === 'GET /api/tags')).toHaveLength(1);
+    expect(t.s.calls.filter((call) => call === 'POST /api/show qwen3:8b')).toHaveLength(1);
+  });
+
   it('caches a ready server briefly, never a failure', async () => {
     const t = health({}, healthy);
     expect((await t.h.status()).status).toBe('ready');

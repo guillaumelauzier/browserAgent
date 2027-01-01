@@ -170,6 +170,16 @@ Create the two helper scripts of the [appendix](#11-appendix-helper-scripts) in 
 
 **What a result means.** Every row you fill is an **owner-executed live result** for one candidate SHA, on one machine, on the date you write. It says nothing about other machines, builds or models.
 
+### Paired baseline and candidate measurements
+
+1. Use two worktrees and record the full baseline and candidate SHAs. Run `npm ci` and `npm run build` in each with the same Node version. Use dedicated Chrome profiles with identical settings and the synthetic pages in P7. Record macOS and Chrome versions, unified memory, inference server version, model digest and quantization, profile, context size, and whether streaming is enabled.
+2. Measure the same deterministic form, URL and outline checks, and a model-backed interpretation/plan/action/verification task in each build. Use the same approval decisions and time them separately. Run warm and cold batches separately, alternating which build goes first. Use at least 20 samples per build for p50 and p95. Count correct outcomes from the browser state and reports. Count duplicate writes, sends and unexpected approval requests separately.
+3. Use Section B to collect server-reported prompt, cached and completion tokens. Record p50 and p95 wall, model and browser time, completed tasks per minute and generated tokens per second. A paired run keeps model and context constant. To compare Ollama and llama.cpp, repeat the complete paired run with each server. For llama.cpp record whether `cache_prompt` was effective using its reported cache count and separate a restarted server from a reused slot.
+4. Sample the resident memory of Chrome’s test processes and the local server with Activity Monitor or `ps -o rss= -p <pid>` at the same intervals in each batch. Report per-process peak sampled RSS and note unified-memory pressure, thermal warnings and swap separately. The process readings alone do not measure Metal allocations.
+5. Export the numeric receipts from both builds and check that model sends, retries and final ledger records reconcile. Settled model intervals start at provider dispatch after the task checkpoint. Server timings divide that interval into prompt evaluation, generation and other provider work when the server reports them. `npm run perf:compare -- before.json after.json --all` compares the numeric Section B result files. Record rates, totals and any unavailable metrics from the extension alongside that output.
+
+The local synthetic counterpart runs `tests/perf/deterministic-entry.perf.test.ts` and `tests/perf/local-inference-entry.perf.test.ts` with `npx vitest run -c vitest.perf.config.ts --maxWorkers=1 --silent=false`. Copy the same test files and `tests/agent/formFixture.ts` to the baseline worktree and set `BROWSERAGENT_PERF_BASELINE=1` there so earlier work counts are recorded. Run the candidate with the variable unset. Repeat in reverse order when sharing a runner. Keep prompts, URLs, credentials, project names and source data out of shared measurement files.
+
 ## 4. Section A: Ollama server checks per model
 
 These checks call Ollama's native API directly, so they work before PERF-02 lands. They answer the research note's open questions (§2.4): cached prompt count, backend, `think` honoured, default context.

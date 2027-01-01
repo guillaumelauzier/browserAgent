@@ -144,6 +144,25 @@ Status: **fixture-certified, live NOT executed.** Selectors are synthetic, appro
   - the model pill's inner structure;
   - how the selected tool is marked.
 
+## Persistent Gemini and Perplexity sessions
+
+The browser checks the assigned conversation before typing, clicking Send, or answering an eligible Perplexity confirmation. The content script rechecks the address because a tab can navigate after the worker's last inspection. The provider's selected conversation link, when available, must agree with the address. Resolve duplicate tabs or associate the intended tab before dispatch. Gemini's account slot is part of the conversation binding. The slot cannot identify the person signed in to it, and Perplexity's thread URL carries no stable account identifier. Verify the signed-in account in the provider UI during initial setup and after reauthentication.
+
+A supported composer must resolve to one eligible editor with a matching Send control. The extension samples the draft again after the editor renders and checks the full text immediately before Send. If the editor has a different draft, review it in the tab before resuming. After Send the extension waits for one new matching user message. The dispatch record survives a restart. If the browser loses the outcome or the transcript changes, the extension checks the conversation and waits for an owner decision when it cannot establish what happened.
+
+An acknowledged prompt, a streaming reply, background research, a plan awaiting approval, a completed reply, a provider failure, and an uncertain Send have distinct evidence. Only a quiet, current reply tied to the assigned prompt can reach delivery checks. A research-plan approval always requires the owner. In a linked pool, a researcher requiring verification, sign-in or a decision waits while other eligible sessions work. The chosen dispatch order and required Drive verification still govern the wave barrier. Cooldowns use the existing conversation and account budgets. The extension never switches accounts.
+
+| Diagnostic | What to check |
+|---|---|
+| `PROVIDER_TAB_AMBIGUOUS` | Close duplicate tabs or associate the intended tab in the control centre. |
+| `PROVIDER_THREAD_CHANGED`, `PROVIDER_THREAD_CONFLICT` | Reopen the assigned conversation and verify the selected thread and account. If Send may have happened, inspect its transcript first. |
+| `PROVIDER_COMPOSER_UNVERIFIED`, `PROVIDER_EDIT_IN_FLIGHT` | Let the editor load, close other editors or dialogs, and check the draft. |
+| `PROVIDER_SEND_IN_FLIGHT`, `PROVIDER_SEND_INTERRUPTED`, `PROVIDER_REPLY_UNBOUND` | Check the newest user message and reply before reconciling or retrying. |
+| `PROVIDER_PLAN_APPROVAL` | Review and approve the research plan directly on the provider page, then resume monitoring. |
+| `PROVIDER_LIMIT`, `PROVIDER_REPLY_ERROR` | Follow the provider's limit or recovery instructions and check the existing conversation. |
+
+The synthetic checks cover the provider adapters, mixed history, a hidden challenge marker versus a visible challenge, DOM replacement, background progress, worker restart and several concurrent sessions per provider. The signed-in layouts, real browser redirects, provider quotas and live publication still require the owner-supervised [Gemini](GEMINI-LIVE-CERTIFICATION.md) and [Perplexity](PERPLEXITY-LIVE-CERTIFICATION.md) checks.
+
 ## Job sources
 
 Status: **registry only (#341). No adapter exists, no job site is contacted, and no automated job action is enabled.** The data is in [`src/integrations/jobs/registry.ts`](../src/integrations/jobs/registry.ts); [`decide.ts`](../src/integrations/jobs/decide.ts) answers whether an action may run.

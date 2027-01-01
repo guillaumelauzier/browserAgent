@@ -132,11 +132,11 @@ export class PageController {
       case 'chatInspect':
         return this.chat().inspect(req.platform, req.settleMs);
       case 'chatInsert':
-        return this.chat().insert(req.platform, req.text);
+        return this.chat().insert(req.platform, req.text, req.expectedUrl);
       case 'chatSubmit':
-        return this.chat().submit(req.platform, req.expected);
+        return this.chat().submit(req.platform, req.expected, req.expectedUrl);
       case 'chatConfirm':
-        return this.chat().confirm(req.platform, req.expectedText);
+        return this.chat().confirm(req.platform, req.expectedText, req.expectedUrl);
     }
   }
 

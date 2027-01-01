@@ -71,6 +71,7 @@ export function preflightError(probe: Pick<ProviderProbe, 'status' | 'problems' 
 
 export class ProviderHealth {
   private cache?: { key: string; at: number; view: ProviderStatusView };
+  private pending?: { key: string; probe: Promise<ProviderStatusView> };
   private readonly now: () => number;
 
   constructor(private readonly d: ProviderHealthDeps) {
@@ -80,11 +81,15 @@ export class ProviderHealth {
   /** Forgets the cached result (the settings changed, or a request failed). */
   invalidate(): void {
     delete this.cache;
+    delete this.pending;
   }
 
   /** The current status; probes a local server unless a recent ready result exists (or `force`). */
   async status(force = false): Promise<ProviderStatusView> {
-    const c = await this.d.getConfig();
+    return this.statusFor(await this.d.getConfig(), force);
+  }
+
+  private async statusFor(c: Awaited<ReturnType<ProviderHealthDeps['getConfig']>>, force: boolean): Promise<ProviderStatusView> {
     const localOnly = c.localOnly === true;
     if (!c.baseUrl || !c.model) {
       return { configured: false, localOnly, status: 'not_configured', problems: ['Choose a model provider and a model in Settings → Model provider.'] };
@@ -95,16 +100,35 @@ export class ProviderHealth {
       if (localOnly) return { ...base, kind: 'remote', status: 'error', problems: [localOnlyRefusal(c.baseUrl)] };
       return { ...base, kind: 'remote', status: 'remote', problems: [] };
     }
-    const key = `${c.baseUrl}\n${c.model}`;
+    const key = `${c.baseUrl}\n${c.model}\n${localOnly}`;
     const t = this.now();
     if (!force && this.cache && this.cache.key === key && t - this.cache.at < (this.d.ttlMs ?? 60_000)) return this.cache.view;
+    if (!force && this.pending?.key === key) return this.pending.probe;
+    const pending = { key, probe: this.inspect(base, local, c, t) };
+    this.pending = pending;
+    try {
+      const view = await pending.probe;
+      // A newer probe or settings invalidation must win over a late result.
+      if (this.pending === pending) this.cache = view.status === 'ready' ? { key, at: t, view } : undefined;
+      return view;
+    } finally {
+      if (this.pending === pending) this.pending = undefined;
+    }
+  }
+
+  private async inspect(
+    base: Pick<ProviderStatusView, 'configured' | 'baseUrl' | 'model' | 'localOnly'>,
+    local: NonNullable<ReturnType<typeof detectLocalProvider>>,
+    c: Awaited<ReturnType<ProviderHealthDeps['getConfig']>>,
+    t: number,
+  ): Promise<ProviderStatusView> {
     const hostAccess = this.d.hostAccess ? await this.d.hostAccess(local.origin).catch(() => undefined) : undefined;
     const probe = await probeProvider(c, this.d.fetchFn, {
       ...(this.d.timeoutMs !== undefined && { timeoutMs: this.d.timeoutMs }),
       ...(this.d.extensionOrigin && { extensionOrigin: this.d.extensionOrigin }),
       ...(hostAccess !== undefined && { hostAccess }),
     });
-    const view: ProviderStatusView = {
+    return {
       ...base,
       kind: probe.kind,
       status: probe.status ?? (probe.reachable ? 'ready' : 'not_running'),
@@ -119,9 +143,6 @@ export class ProviderHealth {
       ...(probe.notes?.length && { notes: probe.notes }),
       ...(probe.availableModels && { availableModels: probe.availableModels }),
     };
-    if (view.status === 'ready') this.cache = { key, at: t, view };
-    else this.invalidate();
-    return view;
   }
 
   /**
@@ -134,7 +155,7 @@ export class ProviderHealth {
     const c = await this.d.getConfig();
     if (c.localOnly && c.baseUrl && !detectLocalProvider(c.baseUrl)) throw new AgentError('PROVIDER_NOT_CONFIGURED', localOnlyRefusal(c.baseUrl));
     if (!c.baseUrl || !detectLocalProvider(c.baseUrl)) return;
-    const v = await this.status(opts.fresh === true);
+    const v = await this.statusFor(c, opts.fresh === true);
     if (v.status !== 'not_configured' && BLOCKING.has(v.status as ProbeStatus)) {
       // A failed check is never cached: the next attempt probes again.
       throw preflightError({ status: v.status as ProbeStatus, problems: v.problems });

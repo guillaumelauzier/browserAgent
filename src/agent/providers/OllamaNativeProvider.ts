@@ -434,7 +434,7 @@ export class OllamaNativeProvider implements ModelProvider {
     if (decision.send) headers.authorization = `Bearer ${decision.secret}`;
     else if (decision.reason) throw new AgentError('PROVIDER_NOT_CONFIGURED', `The API key was not sent. ${decision.reason}`, false);
     const scrub = (text: string) => scrubSecrets(text, [cred?.secret]);
-    const promptChars = JSON.stringify(body.messages).length + (body.tools ? JSON.stringify(body.tools).length : 0);
+    const payload = JSON.stringify(body);
     const offeredTools = tools.map((t) => t.name);
     const maxRetries = this.opts.maxRetries ?? 2;
 
@@ -454,7 +454,7 @@ export class OllamaNativeProvider implements ModelProvider {
       try {
         let res: Response;
         try {
-          res = await this.fetchFn(url, { method: 'POST', headers, body: JSON.stringify(body), signal: ctrl.signal, redirect: 'manual' });
+          res = await this.fetchFn(url, { method: 'POST', headers, body: payload, signal: ctrl.signal, redirect: 'manual' });
         } catch (err) {
           watch.stop();
           if (req.signal?.aborted) throw cancelled();
@@ -472,9 +472,12 @@ export class OllamaNativeProvider implements ModelProvider {
           throw new AgentError('MODEL_ERROR', 'The model provider redirected the request elsewhere; it was not followed and the API key was not sent there. Check the base URL.', false, { redirect: true });
         }
         if (!res.ok) {
+          const text = await untilAborted(res.text(), ctrl.signal).catch(() => '');
           watch.stop();
-          const text = await res.text().catch(() => '');
           if (req.signal?.aborted) throw cancelled();
+          if (watch.fired) {
+            limitFired();
+          }
           const message = providerMessage(text);
           // A 404 that names the model is a missing model, not a missing endpoint: reported, never a fallback.
           if (res.status === 404 && !/model\b[\s\S]*not found/i.test(message)) throw new NativeUnavailable('http_404');
@@ -529,7 +532,7 @@ export class OllamaNativeProvider implements ModelProvider {
         }
         if (parsed.cutOffInReasoning) out.reasoningCutOff = true;
         // Server-reported figures (no `estimated` flag), else an estimate from lengths (flagged `estimated`).
-        const metrics = answer.metrics ?? estimateCallMetrics(promptChars, outputChars(answer.message));
+        const metrics = answer.metrics ?? estimateCallMetrics(JSON.stringify(body.messages).length + (body.tools ? JSON.stringify(body.tools).length : 0), outputChars(answer.message));
         out.serverMetrics = metrics;
         if (!metrics.estimated) out.usage = { inputTokens: metrics.promptTokens, outputTokens: metrics.outputTokens };
         const firstTokenMs = watch.firstTokenSince(firstSendAt);

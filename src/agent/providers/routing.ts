@@ -28,6 +28,7 @@
  * The rationale is built from fixed sentences, enums and model names only;
  * it never quotes the instruction or page text, so it is safe for diagnostics.
  */
+import { untilAborted, cancelled } from './OpenAICompatibleProvider';
 import { AgentError } from '../../shared/types/results';
 import type { ModelRole, PerformanceProfile, RoutingQualification, RoutingQualificationResult } from '../../shared/types/settings';
 import type { Complexity } from '../complexity';
@@ -286,12 +287,25 @@ export function withModelRouting(config: ModelProviderConfig, build: (model: str
   };
   return {
     complete: async (req): Promise<CompletionResponse> => {
+      if (req.signal?.aborted) throw cancelled();
       if (!req.route) return providerFor(config.model).complete(strip(req));
-      const s = await opts.settings();
-      // Asked only when routing is on and something is qualified: otherwise no extra request ever goes out.
-      const anyQualified = s.enabled && s.qualification?.source === 'live' && s.qualification.results.some((r) => r.passed);
-      const installed = anyQualified ? await opts.installed().catch(() => undefined) : undefined;
-      const choice = routeRequest(req.route, { enabled: s.enabled, profile: s.profile, configuredModel: config.model, qualification: s.qualification, installed, unavailable: unavailable() });
+      const wait = async <T>(p: Promise<T>): Promise<T> => {
+        try {
+          return await (req.signal ? untilAborted(p, req.signal) : p);
+        } catch (error) {
+          if (req.signal?.aborted) throw cancelled();
+          throw error;
+        }
+      };
+      const s = await wait(Promise.resolve(opts.settings()));
+      const inputs = { enabled: s.enabled, profile: s.profile, configuredModel: config.model, qualification: s.qualification, unavailable: unavailable() };
+      // Ask the server only when a passing candidate could actually serve this phase.
+      const qualified = new Set(s.qualification?.source === 'live' ? s.qualification.results.filter((r) => r.passed).map((r) => r.model) : []);
+      const possible = routeRequest(req.route, { ...inputs, installed: qualified });
+      const choice = possible.routed
+        ? routeRequest(req.route, { ...inputs, installed: await wait(opts.installed().catch(() => undefined)) })
+        : possible;
+      if (req.signal?.aborted) throw cancelled();
       req.onRouted?.(choice);
       try {
         return await providerFor(choice.model).complete(strip(req));
@@ -301,7 +315,23 @@ export function withModelRouting(config: ModelProviderConfig, build: (model: str
         unavailable().add(choice.model);
         const retry: RouteChoice = { role: choice.role, model: config.model, routed: false, rationale: 'load_failed', text: `${choice.model} failed to load for ${choice.role}: retried once on configured model ${config.model}`, fallback: { wanted: choice.model, reason: 'load_failed' } };
         req.onRouted?.(retry);
-        return providerFor(config.model).complete(strip(req));
+        const first = e instanceof AgentError ? e.details?.attempts as CompletionResponse['attempts'] : undefined;
+        const accounts = (after?: CompletionResponse['attempts']) => ({
+          retries: 1 + (first?.retries ?? 0) + (after?.retries ?? 0),
+          timeouts: (first?.timeouts ?? 0) + (after?.timeouts ?? 0),
+        });
+        try {
+          const response = await providerFor(config.model).complete(strip(req));
+          return { ...response, attempts: accounts(response.attempts) };
+        } catch (error) {
+          if (error instanceof AgentError) {
+            const after = error.details?.attempts as CompletionResponse['attempts'];
+            throw new AgentError(error.code, error.message, error.retryable, {
+              ...error.details, attempts: accounts(after ?? { retries: 0, timeouts: error.details?.timeout ? 1 : 0 }),
+            });
+          }
+          throw error;
+        }
       }
     },
   };
