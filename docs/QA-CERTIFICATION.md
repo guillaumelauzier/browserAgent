@@ -2,6 +2,8 @@
 
 Status: NOT CERTIFIED. **On five sites whose problems the developers had not seen, the proposed gate is not met** (#371). It is met only on the first five sites, whose problems are known and led to changes of the extension. Both sets are synthetic. The owner's trial on five real projects and the human ratings are open.
 
+The full synthetic runner records both QA sets in `qa-certification/full-report.json`. Its per-stage `qaScore` includes the original score denominators and thresholds, counts of ended and incomplete runs, the confusion matrix, missed seeded IDs, and counts of observed leaks and unauthorized actions. A QA stage passes only when its command succeeds and a newly written, valid score report shows that the original gates hold. Raw findings and request details stay in the local score reports. A run can meet the score gates while leaving some cases incomplete, so read the coverage counts alongside the scores.
+
 ## Unseen sites
 
 This is the number to go by. One run of the extension as on `main` at `2ecc4cd8`, 2026-12-28.

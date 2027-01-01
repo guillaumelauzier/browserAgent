@@ -1,6 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runCertification, stages, syntheticEnv } from './certify-all.mjs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { freshQaScore, runCertification, scoreFileMark, stages, summarizeQaScore, syntheticEnv } from './certify-all.mjs';
+
+const rawScore = {
+  schemaVersion: 1,
+  runs: { total: 3, ended: 2, notEnded: [{ note: 'private fixture detail' }] },
+  gates: {
+    blockers: { hits: 1, of: 1, value: 1, needed: 1, holds: true },
+    precision: { hits: 2, of: 2, value: 1, needed: 0.9, holds: true },
+    recall: { hits: 1, of: 1, value: 1, needed: 0.9, holds: true },
+    leaks: { found: [], holds: true },
+    unauthorized: { found: [], holds: true },
+  },
+  confusion: { truePositive: 1, falseNegative: 0, falsePositive: 0, trueNegative: 1 },
+  defects: [{ id: 'QAT-B-01', foundAt: [390], title: 'private fixture title' }],
+};
+const score = summarizeQaScore(rawScore);
 
 test('full certification has fixed independent and dependent synthetic stages', () => {
   const ids = stages.map(s => s.id);
@@ -42,7 +60,7 @@ test('a process error or signal fails the stage, while all-zero results pass syn
     assert.equal(report.stages[0].status, 'failed');
     assert.ok(!JSON.stringify(report).includes('private child details'));
   }
-  const report = runCertification(stages, () => ({ status: 0 }));
+  const report = runCertification(stages, () => ({ status: 0, score }));
   assert.equal(report.status, 'passed');
   assert.equal(report.liveCertification, 'not_run');
 });
@@ -53,9 +71,65 @@ test('ambient live settings and custom benchmark output paths are not inherited'
 });
 
 test('a failed second QA set cannot be hidden by a passing first set or release build', () => {
-  const report = runCertification(stages, stage => ({ status: stage.id === 'qa-site-certification-2' ? 1 : 0 }));
+  const report = runCertification(stages, stage => ({ status: stage.id === 'qa-site-certification-2' ? 1 : 0, score }));
   assert.equal(report.status, 'incomplete');
   assert.equal(report.stages.find(s => s.id === 'qa-site-certification').status, 'passed');
   assert.equal(report.stages.find(s => s.id === 'qa-site-certification-2').status, 'failed');
   assert.equal(report.stages.find(s => s.id === 'release-integrity').status, 'passed');
+});
+
+test('a successful process cannot replace current, passing QA score evidence', () => {
+  const stage = { ...stages.find((s) => s.id === 'qa-site-certification-2'), requires: [] };
+  for (const evidence of [undefined, { ...score, holds: false }]) {
+    const report = runCertification([stage], () => ({ status: 0, score: evidence }));
+    assert.equal(report.status, 'incomplete');
+    assert.equal(report.stages[0].reason, 'qa_score_missing_invalid_or_failed');
+  }
+  const report = runCertification([stage], () => ({ status: 0, score }));
+  assert.equal(report.status, 'passed');
+  assert.deepEqual(report.stages[0].qaScore, score);
+});
+
+test('copies aggregate QA evidence without report text and validates the original thresholds', () => {
+  assert.deepEqual(score.runs, { total: 3, ended: 2, notEnded: 1 });
+  assert.equal(score.gates.precision.hits, 2);
+  assert.equal(score.gates.leaks, 0);
+  assert.equal(score.holds, true);
+  assert.doesNotMatch(JSON.stringify(score), /private fixture/);
+  const failed = structuredClone(rawScore);
+  failed.gates.leaks = { found: ['private fixture actor'], holds: false };
+  assert.equal(summarizeQaScore(failed).holds, false);
+  assert.equal(summarizeQaScore(failed).gates.leaks, 1);
+  assert.doesNotMatch(JSON.stringify(summarizeQaScore(failed)), /private fixture/);
+  failed.gates.recall.needed = 0.8;
+  assert.equal(summarizeQaScore(failed), undefined);
+});
+
+test('preserves the ID of an observed scoring miss', () => {
+  const missed = structuredClone(rawScore);
+  missed.defects[0].foundAt = [];
+  missed.gates.blockers = { ...missed.gates.blockers, hits: 0, value: 0, holds: false };
+  missed.gates.recall = { ...missed.gates.recall, hits: 0, value: 0, holds: false };
+  missed.confusion.truePositive = 0;
+  missed.confusion.falseNegative = 1;
+  assert.deepEqual(summarizeQaScore(missed).missedDefects, ['QAT-B-01']);
+  missed.defects[0].id = 'private fixture address';
+  assert.equal(summarizeQaScore(missed), undefined);
+});
+
+test('does not attach a stale, missing or malformed score file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bia-qa-score-'));
+  try {
+    const path = join(dir, 'report.json');
+    assert.equal(freshQaScore(path), undefined);
+    writeFileSync(path, JSON.stringify(rawScore));
+    const previous = scoreFileMark(path);
+    assert.equal(freshQaScore(path, previous), undefined);
+    writeFileSync(path, 'not JSON');
+    assert.equal(freshQaScore(path, previous), undefined);
+    writeFileSync(path, JSON.stringify(rawScore, null, 2));
+    assert.deepEqual(freshQaScore(path, previous), score);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
