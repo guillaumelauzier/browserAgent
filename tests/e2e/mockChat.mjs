@@ -298,12 +298,13 @@ function page(platform, id) {
   // Model a provider SPA whose accessible editor is temporarily hidden while
   // the thread hydrates. Synthetic, no real provider identifiers.
   const composerDelay = platform === 'perplexity' ? Number(state.scenario.perplexityComposerDelayMs ?? 0) : 0;
-  const composer = composerDelay > 0 ? L.composer.replace('<textarea id="ask-input" placeholder="Ask a follow-up"></textarea>', '<div id="ask-input" class="composer-editable" contenteditable="true" role="textbox" aria-label="Ask a follow-up"></div>') : L.composer;
+  const composer = composerDelay > 0 ? L.composer.replace('<textarea id="ask-input" placeholder="Ask a follow-up"></textarea>',
+    '<form><span id="follow-up-label">Ask a follow-up</span><div id="ask-input" class="composer-editable" contenteditable="true" role="textbox" aria-labelledby="follow-up-label"></div></form>') : L.composer;
   return `<!doctype html><html><head><meta charset="utf-8"><title>Mock ${platform} · ${id ?? 'new chat'}</title>
 <style>body{font:14px system-ui;margin:16px}.msg{white-space:pre-wrap;border:1px solid #ccc;margin:6px 0;padding:6px}
 [data-message-author-role=user] .msg,[data-testid=user-query],user-query{display:block;background:#eef}model-response{display:block}
 #prompt-textarea,.ql-editor,#ask-input{display:block;min-height:40px;width:90%;border:1px solid #888;padding:4px;white-space:pre-wrap}</style></head>
-<body><h3>Mock ${platform} ${id ? `conversation ${id}` : 'new chat'} (test fixture)</h3><main><div id="thread"></div><div id="composer"${composerDelay > 0 ? ' style="visibility:hidden"' : ''}>${composer}</div></main>
+<body><h3>Mock ${platform} ${id ? `conversation ${id}` : 'new chat'} (test fixture)</h3><main><div id="thread"></div><div id="composer"${composerDelay > 0 ? ' data-testid="follow-up-composer" style="visibility:hidden"' : ''}>${composer}</div></main>
 <script>
 const PLATFORM=${JSON.stringify(platform)};let ID=${JSON.stringify(id)};
 const COORDINATOR_LAYOUT=${JSON.stringify(coordinatorLayout)};

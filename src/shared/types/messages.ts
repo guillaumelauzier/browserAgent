@@ -810,6 +810,8 @@ export interface ChatInspection {
   lastUserText: string;
   /** Fingerprint of the full whitespace-normalized newest user message. A preview alone cannot prove a long prompt. */
   lastUserFingerprint?: string;
+  /** Full posted-message evidence immediately preceding the newest researcher user bubble. */
+  previousUserFingerprint?: string;
   /** Extension markers (bia-…) found in the user's messages. */
   markers: string[];
   /** The full text of the last reply (untrusted). */

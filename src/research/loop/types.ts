@@ -354,6 +354,8 @@ export type TurnState =
   | 'blocked';
 
 export interface TurnBaseline {
+  /** Last posted user bubble before a researcher Send, when readable. */
+  lastUserFingerprint?: string;
   userCount: number;
   assistantCount: number;
   /** Full posted-prompt comparison for a read-only coordinator adoption. */

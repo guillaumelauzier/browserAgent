@@ -244,7 +244,8 @@ describe('Google Connect recovery (#435)', () => {
   it.each([
     ['redirect_uri_mismatch', 'oauth_redirect'], ['invalid_client', 'oauth_client'],
     ['admin_policy_enforced', 'oauth_policy'], ['access_denied', 'oauth_denied'],
-    ['Authorization page could not be loaded.', 'oauth_window'], ['The user canceled the dialog.', 'oauth_cancelled'],
+    ['Authorization page could not be loaded.', 'oauth_window'], ['Failed to create a window.', 'oauth_window_create'],
+    ['The user canceled the dialog.', 'oauth_cancelled'],
     ['unknown provider error', 'oauth_unknown'],
   ])('preserves the safe classification of %s through the worker', async (message, kind) => {
     const d = await setup(async () => { throw new Error(message + ' ' + GOOGLE_RAW); });
@@ -257,6 +258,7 @@ describe('Google Connect recovery (#435)', () => {
   it.each([
     ['The user is not signed in.', 'oauth_chrome_profile'],
     ['Invalid OAuth2 Client ID', 'oauth_chrome_client'],
+    ['getAuthToken is not a function', 'oauth_chrome_unavailable'],
     ['OAuth2 request failed', 'oauth_chrome_unknown'],
     ['', 'oauth_chrome_unknown'],
     ['admin_policy_enforced', 'oauth_policy'],
@@ -270,6 +272,35 @@ describe('Google Connect recovery (#435)', () => {
     expect(problem.kind).toBe(kind);
     expect(problem.fix).not.toContain('redirect URI');
     expect((err as AgentError).message).not.toContain(GOOGLE_RAW);
+  });
+
+  it('refuses a malformed manifest client or callback destination before opening authorization', async () => {
+    let opens = 0;
+    const observed = { ...identity, getAuthToken: async () => (opens++, undefined),
+      launchWebAuthFlow: async () => (opens++, undefined), getRedirectURL: () => 'https://example.invalid/' };
+    const native = new GoogleAuth({ identity: observed, session: new Area(), local: new Area(), manifestClientId: 'malformed' });
+    await expect(native.connect([SCOPES.driveReadonly])).rejects.toMatchObject({ details: { kind: 'oauth_chrome_client' } });
+    const web = new GoogleAuth({ identity: observed, session: new Area(), local: new Area() });
+    await web.setClientId('fixture.apps.googleusercontent.com');
+    await expect(web.connect([SCOPES.driveReadonly])).rejects.toMatchObject({ details: { kind: 'oauth_redirect' } });
+    expect(opens).toBe(0);
+  });
+
+  it('shares concurrent identical owner Connect attempts without reopening the window after denial', async () => {
+    let calls = 0;
+    let deny!: (error: Error) => void;
+    let started!: () => void;
+    const opening = new Promise<void>((resolve) => { started = resolve; });
+    const window = new Promise<undefined>((_resolve, reject) => { deny = reject; });
+    const d = await setup(async () => { calls++; started(); return window; });
+    const first = d.google.connect([SCOPES.driveReadonly], true).catch((error: unknown) => error);
+    await opening;
+    const second = d.google.connect([SCOPES.driveReadonly], true).catch((error: unknown) => error);
+    deny(new Error('access_denied'));
+    for (const result of await Promise.all([first, second])) {
+      expect(result).toMatchObject({ details: { kind: 'oauth_denied' } });
+    }
+    expect(calls).toBe(1);
   });
 
   it('requires explicit Web selection on a Chrome build, survives restart and supports restoring Chrome', async () => {

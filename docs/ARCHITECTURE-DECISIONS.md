@@ -224,6 +224,15 @@ The new panel request binds rows to the imported queue and an opaque worksheet k
 - Consequences: the request fields are additive, and existing coordinator calls keep their existing contract. No stored schema, permission, external transfer or verification authority changes. The worker retains the conversation URL only where it was already authorized for that session.
 - Evidence: the #33 and #34 provider session PR, `tests/unit/research-browser-limits.test.ts`, `tests/unit/research-provider-page.test.ts`, and the two-wave installed-extension fixture in `tests/e2e/research-pool-wave.spec.ts`.
 
+### ADR-018 — Preserve researcher Send evidence across a restart
+
+- **Status** Proposed for #33, #34 and #435.
+- **Context** A provider may post a prompt after a browser bridge timeout. A preceding user turn may also change while the provider rehydrates the transcript. A message count and a matching newest prompt cannot detect that second change.
+- **Alternatives** Comparing only during the click misses restart reconciliation. Persisting the preceding prompt would duplicate private text.
+- **Decision** Save the existing normalized comparison fingerprint of the preceding posted user message in the local turn baseline when that message can be read. The live inspection supplies the second-to-last user's fingerprint. Accept a reconciled send only when the conversation, expected count, newest prompt and available saved preceding evidence agree. After a bridge timeout, perform a read-only check.
+- **Consequences** Existing records without the field still compare the saved count and latest prompt. The schema version, scopes and owner authorization model stay the same. Raw prompts are excluded from these diagnostics. A change to the preceding message can require owner review.
+- **Evidence** Base `7d8cf28c`. See the exact mode timeout cases in `tests/integration/research-loop-exact.test.ts` and the provider DOM suites linked in [Provider compatibility](PROVIDER-COMPATIBILITY.md).
+
 ## Proposed · Owner-mediated task inbox (#321)
 
 The extension accepts a fixed title check from a conversation bound by the

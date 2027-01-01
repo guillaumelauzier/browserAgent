@@ -128,6 +128,7 @@ export class FakeChatWorld implements ChatDriver {
       assistantCount: assistants.length,
       lastUserText: (users.at(-1)?.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 500),
       ...(users.length && { lastUserFingerprint: postedFingerprint(users.at(-1)?.text ?? '') }),
+      ...(users.length > 1 && { previousUserFingerprint: postedFingerprint(users.at(-2)!.text) }),
       markers: [...new Set(users.flatMap((u) => u.text.match(/bia-[0-9a-f]{12}/g) ?? []))],
       lastAssistantText: assistants.at(-1)?.text ?? '',
       quietMs: this.clock.now() - c.lastChange,
