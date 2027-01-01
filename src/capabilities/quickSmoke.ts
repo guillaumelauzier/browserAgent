@@ -8,7 +8,8 @@ import { LOCALE_RE, redactObservation, type RedactedObservation } from '../qa/fi
 import { routeTemplate } from '../qa/findings/text';
 import { sampleObservations, type RunContext } from '../qa/runtime/observations';
 import { MAX_LOADS, needsAnotherLoad, pictureObservation } from '../qa/runtime/pictureTime';
-import type { RuntimeSample } from '../qa/runtime/contract';
+import type { RuntimeSample, RuntimeTarget } from '../qa/runtime/contract';
+import { readRuntimeTargets } from '../qa/runtime/targets';
 import type { RuntimeCheckInput, RuntimeCheckResult } from '../qa/runtime/runCheck';
 import { scopeError, type GuardDecision, type GuardRequest } from '../projects/ProjectService';
 import type { ProjectRunRef } from '../projects/types';
@@ -27,6 +28,10 @@ export interface SmokeSettings {
   background?: boolean;
   /** The owner's limit for a picture. Without it, pictures are not timed. */
   pictureSeconds?: number;
+  /** Explicitly declared parts and read-only signals. */
+  runtimeTargets?: RuntimeTarget[];
+  /** Start a bounded listener for uncaught page errors while watching. */
+  watchScriptErrors?: boolean;
 }
 
 export interface SmokeDeps {
@@ -96,7 +101,8 @@ function opens(ctx: RunContext, sample: { build: string; viewport: RawObservatio
 export function parseSmokeSettings(input: unknown): { ok: true; settings: SmokeSettings } | { ok: false; errors: string[] } {
   const errors: string[] = [];
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return { ok: false, errors: ['The settings are not valid.'] };
-  const { watchSeconds = DEFAULT_SECONDS, audience, background, pictureSeconds, ...rest } = input as Record<string, unknown>;
+  const { watchSeconds = DEFAULT_SECONDS, audience, background, pictureSeconds, runtimeTargets, watchScriptErrors, ...rest } = input as Record<string, unknown>;
+  const targets = runtimeTargets === undefined ? undefined : readRuntimeTargets(runtimeTargets);
   for (const k of Object.keys(rest)) errors.push(`Unknown setting: ${k.slice(0, 40)}.`);
   if (typeof watchSeconds !== 'number' || !(watchSeconds >= SECONDS.min && watchSeconds <= SECONDS.max)) errors.push(`Watch each page for ${SECONDS.min} to ${SECONDS.max} seconds.`);
   if (audience !== undefined && (typeof audience !== 'string' || !audience.trim() || audience.length > 80)) errors.push('Describe the audience in at most 80 characters.');
@@ -107,8 +113,10 @@ export function parseSmokeSettings(input: unknown): { ok: true; settings: SmokeS
     // Several pages at once slow each other down.
     if (background === true) errors.push('Timing pictures needs the page in front. Turn off background tabs, or empty the limit for pictures.');
   }
+  if (runtimeTargets !== undefined && !targets) errors.push('Declare valid runtime targets with unique component names and bounded selectors.');
+  if (watchScriptErrors !== undefined && typeof watchScriptErrors !== 'boolean') errors.push('Choose true or false for watching uncaught script errors.');
   if (errors.length) return { ok: false, errors };
-  return { ok: true, settings: { watchSeconds: watchSeconds as number, ...(audience !== undefined && { audience: (audience as string).trim() }), ...(background === true && { background: true }), ...(pictureSeconds !== undefined && { pictureSeconds: pictureSeconds as number }) } };
+  return { ok: true, settings: { watchSeconds: watchSeconds as number, ...(audience !== undefined && { audience: (audience as string).trim() }), ...(background === true && { background: true }), ...(pictureSeconds !== undefined && { pictureSeconds: pictureSeconds as number }), ...(targets?.length && { runtimeTargets: targets }), ...(watchScriptErrors === true && { watchScriptErrors: true }) } };
 }
 
 /** How the pages are opened, for the plan the owner approves. */
@@ -117,7 +125,9 @@ export const openingSteps = (s: SmokeSettings): string[] => (s.background
       `Opens each start page once in background tabs of its own, at most ${READ_LIMITS.perOrigin} at once per site, and closes them. Your tabs stay as they are.`,
       'A background tab is not drawn. Fonts, videos and images that load only when visible may not be checked, and nothing is reported about them.',
     ]
-  : ['Opens each start page once in the chosen tab. The page you have open there is replaced.']);
+  : ['Opens each start page once in the chosen tab. The page you have open there is replaced.'])
+  .concat(s.runtimeTargets?.length ? [`Reads the configured signals and playback of ${s.runtimeTargets.length} declared page components.`] : [],
+    s.watchScriptErrors ? ['Watches for uncaught script errors while the page is open. The local report keeps redacted evidence.'] : []);
 
 /** What happens when the owner set a limit for pictures, for the plan the owner approves. */
 export const pictureTimeSteps = (s: SmokeSettings): string[] => (s.pictureSeconds === undefined ? [] : [
@@ -147,14 +157,15 @@ export async function openAndWatch(d: SmokeDeps, item: CapabilityItem, settings:
   if (answer.kind === 'no_access') throw new AgentError('PERMISSION_REQUIRED', 'Allow the extension to read this site, then resume.');
 
   const { build = BUILD_NOT_STATED, locale } = (await d.conditions?.({ projectKey: evidence.projectKey, tabId, url }).catch(() => undefined)) ?? {};
-  const result = await d.check({ tabId, clearedUrl: url, build, profile: { name: 'warm', how: `opened in ${background ? 'a background tab' : 'the owner’s tab'}, with whatever the browser had stored` }, durationMs: settings.watchSeconds * 1000, targets: [], signal });
+  const targets = settings.runtimeTargets ?? [];
+  const result = await d.check({ tabId, clearedUrl: url, build, profile: { name: 'warm', how: `opened in ${background ? 'a background tab' : 'the owner’s tab'}, with whatever the browser had stored` }, durationMs: settings.watchSeconds * 1000, targets, watchPageErrors: settings.watchScriptErrors, signal });
   if (result.status !== 'complete') throw new AgentError('CONTENT_SCRIPT_UNAVAILABLE', result.reason, true);
   const ctx: RunContext = {
     ...evidence, checkId: item.id, area: areaOf(item.url), url: item.url, userState: may.confirmedRole === undefined ? 'sign-in state not checked' : `signed in as test role ${may.confirmedRole}`,
     audience: { label: settings.audience ?? 'visitors', reach: 'unknown' },
     ...(locale && LOCALE_RE.test(locale) && { locale }),
   };
-  const raw = [opens(ctx, result.sample, answer.status), ...sampleObservations(result.sample, [], ctx)];
+  const raw = [opens(ctx, result.sample, answer.status), ...sampleObservations(result.sample, targets, ctx)];
   if (settings.pictureSeconds !== undefined && (answer.status ?? 0) < 400) {
     const limitMs = settings.pictureSeconds * 1000;
     const loads = [result.sample];

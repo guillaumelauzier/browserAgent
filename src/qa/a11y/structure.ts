@@ -95,6 +95,24 @@ function flatDescendant(el: Element, test: (e: Element) => boolean): boolean {
 /** Controls whose content is their label. The content of a custom combobox or slider is its value. */
 const LABELLED_BY_CONTENT = new Set(['button', 'link', 'checkbox', 'radio', 'switch', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'option', 'treeitem']);
 
+export function checkPageIdentity(dom: PageDom, sink: Sink, top: boolean): void {
+  if (top) {
+    sink.seen('a11y.title.page');
+    if (!collapse(dom.doc.title)) sink.fail(dom, 'a11y.title.page', dom.doc.documentElement, 'The browser tab has no page title.', {
+      expected: 'A nonempty title that describes the page topic or purpose',
+      actual: 'Empty page title',
+    });
+  }
+  for (const el of dom.all) {
+    if (!['dialog', 'alertdialog'].includes(dom.role(el)) || !dom.exposed(el) || dom.visuallyHidden(el)) continue;
+    sink.seen('a11y.name.dialog');
+    if (!dom.attributeName(el) && !collapse(el.getAttribute('title'))) sink.fail(dom, 'a11y.name.dialog', el, 'The open dialog has no accessible name.', {
+      expected: 'A dialog name linked to its visible title or supplied with aria-label',
+      actual: 'Empty accessible name',
+    });
+  }
+}
+
 function checkVisibleLabel(dom: PageDom, sink: Sink, el: Element, label?: string): void {
   if (label === undefined && !LABELLED_BY_CONTENT.has(dom.role(el))) return;
   const shown = label ?? dom.contentName(el, false, true);
@@ -122,11 +140,18 @@ function checkField(dom: PageDom, sink: Sink, el: Element): void {
     if (label) checkVisibleLabel(dom, sink, el, dom.contentName(label, false, true));
   }
 
-  if (el.getAttribute('aria-invalid') !== 'true' && el.getAttribute('aria-invalid') !== 'grammar' && el.getAttribute('aria-invalid') !== 'spelling') return;
+  const explicit = ['true', 'grammar', 'spelling'].includes(el.getAttribute('aria-invalid') ?? '');
+  let native = false;
+  try { native = el.matches(':user-invalid'); } catch { /* Older browsers do not expose this state. */ }
+  if (!explicit && !native) return;
   if (nativelyDisabled(el)) return;
   sink.seen('a11y.error.text');
   const linked = [...dom.refs(el, 'aria-errormessage').found, ...dom.refs(el, 'aria-describedby').found];
   if (linked.some((t) => dom.rendered(t) && dom.contentName(t))) return;
+  if (!explicit) {
+    sink.uncertain(dom, 'a11y.error.text', el, 'The browser marks the field invalid after interaction. Check what its validation message says and whether a keyboard or screen reader user can reach it.');
+    return;
+  }
   const near = dom.all.some((e) => (/^(alert|status)$/.test(dom.role(e)) || e.hasAttribute('aria-live')) && dom.exposed(e) && dom.contentName(e));
   // Text in the same small group as the field, beyond its own label.
   const group = el.parentElement;

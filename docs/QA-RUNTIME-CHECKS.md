@@ -6,6 +6,10 @@ A runtime check watches one open page for a short time and reports what plain pa
 
 Every value is a **lab observation**: one tab, one machine, one time window. It is not field data and not a Core Web Vitals score.
 
+Quick smoke checks and full UX audits include runtime evidence. Their saved settings accept `runtimeTargets` for explicitly named elements and `watchScriptErrors: true` for a bounded, opt-in listener. Errors captured by that listener belong to the post-navigation observation window. Page measurements appear with their sample context. The extension's own orchestration time stays separate. Missing resource timing or an unfinished image leaves the corresponding check unverified.
+
+An example target is `{ "component": "product-scene", "selector": "#scene", "kind": "canvas", "webgl": true, "signal": { "attribute": "data-state", "ready": "ready", "failed": "failed" } }`. It must match one element of the top document. The runtime observer reads the declared signal and any available pixels from the displayed canvas.
+
 ```text
 runRuntimeCheck ──▶ observePage (in the page) ──▶ PageCapture ──toSample──▶ RuntimeSample ──┬─ sampleObservations ─▶ RawObservation (#354)
                                                                                             └─ compareWithBudget ──▶ budgetObservation ──▶ RawObservation

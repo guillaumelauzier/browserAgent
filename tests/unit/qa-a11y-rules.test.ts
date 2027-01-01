@@ -18,8 +18,19 @@ const of = (s: PageScan, rule: string, outcome?: string): A11yResult[] => s.resu
 const where = (rs: A11yResult[]) => rs.flatMap((r) => r.elements ?? []).map((e) => e.selector);
 
 afterEach(() => {
+  document.title = '';
   document.body.innerHTML = '';
   document.body.removeAttribute('style');
+});
+
+it('checks the document title and the accessible name of exposed dialogs', () => {
+  const html = '<dialog open id="request"><p>Review the request</p></dialog><div role="dialog" id="hidden" hidden></div>';
+  expect(where(of(scan(html), 'a11y.title.page', 'fail'))).toEqual(['html']);
+  expect(where(of(scan(html), 'a11y.name.dialog', 'fail'))).toEqual(['#request']);
+  document.title = 'Request review';
+  const named = scan('<h2 id="heading">Request review</h2><dialog open aria-labelledby="heading"><p>Review the request</p></dialog>');
+  expect(of(named, 'a11y.title.page', 'pass')).toHaveLength(1);
+  expect(of(named, 'a11y.name.dialog', 'pass')).toHaveLength(1);
 });
 
 describe('contrast arithmetic', () => {

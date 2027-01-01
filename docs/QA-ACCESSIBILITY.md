@@ -4,6 +4,8 @@ Checks a page against parts of WCAG 2.2 A/AA and lists what a person still has t
 
 **A result without failures does not mean that a page conforms.** No function returns such a verdict. Every summary lists what was not covered.
 
+The read-only scan checks whether the top page has a title (WCAG 2.2 SC 2.4.2) and whether exposed dialogs have an accessible name (SC 4.1.2). Title relevance, actual focus appearance, keyboard containment and screen-reader output still require human review or a trusted-key fixture. A native field that became invalid after interaction is sent for manual inspection when no linked error text is found.
+
 ## Two ways to run
 
 | | In the extension (live) | In Playwright (fixtures) |

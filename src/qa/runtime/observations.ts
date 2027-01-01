@@ -97,7 +97,7 @@ function imageOutcome(images: RuntimeSample['images']): Outcome {
   const names = (state: string) => images.filter((i) => i.state === state).map((i) => assetName(i.asset));
   if (names('broken').length) return fail(`Finished loading without a picture: ${listed(names('broken'))}.`);
   if (!images.length) return unknown('No image was found.');
-  return names('loading').length === images.length ? unknown('No image had finished loading when the check ended.') : pass('Every image that finished loading has a picture.');
+  return names('loading').length ? unknown('At least one image was still loading when the check ended.') : pass('Every observed image has a picture.');
 }
 
 function videoOutcome(sample: RuntimeSample, v: RuntimeSample['videos'][number] | undefined, expected: boolean): Outcome | undefined {
@@ -128,15 +128,18 @@ function motionOutcome(sample: RuntimeSample, i: number, target: RuntimeTarget):
 function filesOutcome(sample: RuntimeSample): Outcome {
   const { failed, seen } = sample.assets;
   if (failed.length) return fail(`Did not load: ${listed(failed.map(assetName))}.`);
-  return sample.sources.some((s) => s.source === 'resource' && (!s.supported || s.dropped)) ? unknown('Not every file could be looked at.') : pass(`None of ${seen} files reported a failure.`);
+  const timing = sample.sources.find((s) => s.source === 'resource');
+  return !timing?.supported || timing.dropped || !seen ? unknown('Resource timing was missing or incomplete.') : pass(`None of ${seen} observed files reported a failure.`);
 }
 
 export const contextText = (s: RuntimeSample) => {
   const unsupported = s.sources.filter((x) => !x.supported).map((x) => x.source);
   const dropped = s.sources.filter((x) => x.dropped).map((x) => `${x.source} (${x.dropped})`);
+  const measured = s.values.map((v) => `${METRICS[v.metric].label}: ${v.lowerBound ? 'at least ' : ''}${v.value}${v.unit === 'ms' ? ' ms' : ''}`);
   return [
     `Lab observation, not field data. Window ${Math.round(s.window.fromMs)} to ${Math.round(s.window.toMs)} ms after navigation.`,
     `${s.profile.name} load: ${s.profile.how}.`,
+    measured.length ? `Page measurements: ${measured.join(', ')}.` : '',
     unsupported.length ? `Not supported or not asked for: ${unsupported.join(', ')}.` : '',
     dropped.length ? `Entries not kept: ${dropped.join(', ')}.` : '',
   ]
@@ -218,7 +221,8 @@ export function sampleObservations(sample: RuntimeSample, targets: readonly Runt
   emit(ctx.area, 'files-load', filesOutcome(sample));
   if (sample.sources.some((s) => s.source === 'page-errors' && s.supported)) {
     const errors = sample.errors.map((e) => `${e.type}${e.file ? ` in ${e.file}, line ${e.line}` : ''}: ${e.message}`);
-    emit(ctx.area, 'no-uncaught-errors', errors.length ? fail(`${errors.length} errors. First: ${errors[0]}`) : pass('No uncaught error was reported during the check.'));
+    const dropped = sample.sources.find((s) => s.source === 'page-errors')?.dropped;
+    emit(ctx.area, 'no-uncaught-errors', errors.length ? fail(`${errors.length} errors. First: ${errors[0]}`) : dropped ? unknown('Some error entries were unavailable.') : pass('No uncaught error was reported during the check.'));
   }
   return out;
 }

@@ -477,7 +477,19 @@ export async function measurePage(doc: Document, options: MeasureOptions): Promi
     }
   }
   const bySelector = (selector: string): Element[] | undefined => {
-    try { return [...doc.querySelectorAll(selector)]; } catch { return undefined; }
+    // The exported selector format explicitly crosses an open shadow root.
+    // Plain CSS selectors retain their document scope.
+    const parts = selector.split(' >>> ');
+    if (parts.length > 10 || parts.some((s) => !s.trim())) return undefined;
+    try {
+      let roots: (Document | ShadowRoot)[] = [doc];
+      for (const [i, part] of parts.entries()) {
+        const found = roots.flatMap((root) => [...root.querySelectorAll(part)]);
+        if (i === parts.length - 1) return found;
+        roots = found.flatMap((el) => el.shadowRoot ? [el.shadowRoot] : []);
+      }
+    } catch { return undefined; }
+    return [];
   };
   for (const s of options.ownerMasks ?? []) {
     const found = bySelector(s);

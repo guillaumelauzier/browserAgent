@@ -4,6 +4,8 @@ Status: implemented and tested on synthetic pages in Chromium. Not certified on 
 
 The visual checks look for layout defects by measuring the page. With the owner's permission they also compare a screenshot with an approved one. Everything stays on this computer. No model is asked.
 
+Redaction checks that covered pixels are opaque black. If a changing mask moves during a capture, both sampled positions are masked. Owner-supplied selectors may cross an open shadow root with `checkout-card >>> #receipt`. Ordinary selectors keep their document scope.
+
 Source: [src/qa/visual](../src/qa/visual). Tests: [unit](../tests/unit/qa-visual.test.ts), [Chromium](../tests/e2e/qa-visual.spec.ts).
 
 | File | Job |

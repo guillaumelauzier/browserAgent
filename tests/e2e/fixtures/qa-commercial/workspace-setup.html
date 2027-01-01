@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workspace setup for Ledger Studio</title>
+<style>
+  body { margin: 16px; color: #17212b; font: 16px system-ui; }
+  button, a, input { min-height: 32px; }
+  :focus-visible { outline: 3px solid #073dbf; outline-offset: 3px; }
+  nav[hidden] { display: none; }
+  .card { max-width: 100%; }
+  body[data-fault] .card { min-width: 630px; }
+  body[data-fault] #setup:focus-visible { outline: none; }
+</style>
+<body>
+  <button id="nav-toggle" type="button" aria-expanded="false" aria-controls="navigation">Workspace navigation</button>
+  <nav id="navigation" aria-label="Workspace" hidden><a href="#provisioning">Provisioning help</a></nav>
+  <main>
+    <h1>Set up your reporting workspace</h1>
+    <section class="card" id="provisioning">
+      <h2>Provisioning</h2>
+      <p>Compare the sandbox onboarding steps and save a local rehearsal.</p>
+      <canvas id="diagram" width="64" height="32" data-state="waiting" aria-label="Provisioning diagram">Provisioning summary</canvas>
+      <button id="setup" type="button">Open setup</button>
+    </section>
+    <dialog id="modal" aria-labelledby="modal-title">
+      <h2 id="modal-title">Workspace details</h2>
+      <form id="setup-form">
+        <p><label for="code">Workspace code</label> <input id="code" autocomplete="off" autofocus></p>
+        <p id="code-error" role="alert" hidden>Enter a four-letter workspace code.</p>
+        <button id="confirm" type="submit">Save rehearsal</button>
+        <button id="cancel" type="button">Cancel setup</button>
+      </form>
+    </dialog>
+    <p id="receipt" role="status"></p>
+  </main>
+<script>
+  const broken = new URLSearchParams(location.search).has('broken');
+  const find = (id) => document.getElementById(id);
+  const dialog = find('modal');
+  const code = find('code');
+  const canvas = find('diagram');
+  if (broken) {
+    document.title = '';
+    document.body.dataset.fault = '';
+    dialog.removeAttribute('aria-labelledby');
+    canvas.dataset.state = 'failed';
+  } else {
+    canvas.getContext('2d').fillRect(4, 4, 40, 16);
+    canvas.dataset.state = 'ready';
+  }
+  find('nav-toggle').onclick = () => {
+    const nav = find('navigation');
+    nav.hidden = !nav.hidden;
+    find('nav-toggle').setAttribute('aria-expanded', String(!nav.hidden));
+  };
+  find('setup').onclick = () => dialog.showModal();
+  find('cancel').onclick = () => dialog.close();
+  dialog.addEventListener('keydown', (event) => {
+    if (event.key === 'Tab' && event.shiftKey && document.activeElement === code) {
+      event.preventDefault();
+      find('cancel').focus();
+    }
+  });
+  find('setup-form').onsubmit = (event) => {
+    event.preventDefault();
+    if (!/^[a-z]{4}$/i.test(code.value)) {
+      code.setAttribute('aria-invalid', 'true');
+      if (!broken) {
+        code.setAttribute('aria-errormessage', 'code-error');
+        find('code-error').hidden = false;
+        code.focus();
+      }
+      return;
+    }
+    if (!broken) localStorage.setItem('synthetic-workspace-code', code.value);
+    find('receipt').textContent = 'Rehearsal saved.';
+    dialog.close();
+  };
+</script>
+</body>
+</html>
