@@ -147,7 +147,7 @@ export function labelText(el: Element): string {
   return collapse(parts.join(' '));
 }
 
-/** Text of a label excluding the text/value of controls nested inside it. */
+/** Text of a label, preserving rendered word boundaries and excluding nested controls. */
 function textWithoutControls(label: Element): string {
   let out = '';
   const walk = (n: Node) => {
@@ -156,10 +156,14 @@ function textWithoutControls(label: Element): string {
       const e = n as Element;
       const tag = e.tagName.toLowerCase();
       if (tag === 'input' || tag === 'select' || tag === 'textarea' || tag === 'script' || tag === 'style') return;
+      const display = e.ownerDocument.defaultView?.getComputedStyle(e).display;
+      const separatesWords = display !== 'none' && (tag === 'br' || (display ? display !== 'inline' : isBlock(tag)));
+      if (separatesWords) out += ' ';
       for (const c of Array.from(n.childNodes)) walk(c);
+      if (separatesWords) out += ' ';
     }
   };
-  walk(label);
+  for (const child of Array.from(label.childNodes)) walk(child);
   return collapse(out);
 }
 
