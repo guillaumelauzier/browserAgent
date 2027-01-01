@@ -1,3 +1,4 @@
+// @vitest-environment node
 /** Project worksheets for any approved destination set (#360). Synthetic data only. */
 import { describe, expect, it } from 'vitest';
 import { MAX_DESTINATIONS, planProjects, type Candidate, type DestinationSpec, type ProjectAccess } from '../../src/crm/distribution';
@@ -157,6 +158,19 @@ describe('project worksheets (#360)', () => {
     w.tabs[0]!.sheet.cell(1, 11).value = '';
     expect((await w.run(job)).status).toBe('blocked');
     expect(w.commits).toEqual([]);
+  });
+
+  it('does not verify a routed value that only matches after trimming', async () => {
+    const w = world(2, ['Atlas']);
+    const job = await w.preview();
+    w.hooks.after = () => {
+      const cell = w.tabs[0]!.sheet.cell(2, 11);
+      cell.value = ` ${cell.value}`;
+    };
+    expect((await w.run(job)).status).toBe('needs_reconciliation');
+    const checked = await w.engine.reconcile(job.id);
+    expect(checked.distribution?.report?.[0]).toMatchObject({ verified: 0, different: 1 });
+    expect(w.commits).toHaveLength(1);
   });
 
   it('uses the segment given for a worksheet instead of its title', async () => {

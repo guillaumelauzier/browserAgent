@@ -457,10 +457,14 @@ export async function reportProjects(access: ProjectAccess, source: number, job:
       const cells = row ? grid[row - 1] : undefined;
       const want: [number, string][] = [
         [columns.fit, r.append ? STRONG : r.fit],
-        ...(r.append ? [[columns.source, String(r.source)] as [number, string]] : []),
+        ...(r.append ? [[columns.source, String(r.source)], [columns.url, r.url]] as [number, string][] : []),
         ...fields.flatMap((key) => (r[key] ? [[columns[key], r[key]] as [number, string]] : [])),
       ];
-      const wrong = want.filter(([col, value]) => (cells?.[col - 1]?.value.trim() ?? '') !== value || cells?.[col - 1]?.formula);
+      const wrong = want.filter(([col, value]) => {
+        const cell = cells?.[col - 1];
+        const actual = col === columns.fit && !r.append ? cell?.value.trim() : cell?.value;
+        return actual !== value || cell?.formula;
+      });
       const expectedGrey = job.approveFormatting ? r.greys ?? fields.filter((key) => {
         const cell = cells?.[columns[key] - 1];
         return !r[key] && isEmptyCell(cell) && isPlain(cell);
