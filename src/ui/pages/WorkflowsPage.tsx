@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { WorkflowSummary } from '../../workflows/WorkflowDefinitionRepository';
 import type { WorkflowRun } from '../../workflows/types';
 import { request, subscribe } from '../api/client';
-import { Badge, Card, Empty } from '../components/primitives';
+import { Badge, Button, Card, Empty } from '../components/primitives';
 import { RunPanel } from '../components/run/RunPanel';
 import { WorkflowDetail } from '../components/workflows/WorkflowDetail';
 import { WorkflowImport } from '../components/workflows/WorkflowImport';
@@ -16,17 +16,23 @@ export function WorkflowsPage() {
   const [selectedWorkflow, setSelectedWorkflow] = useState<string | null>(null);
   const [selectedRun, setSelectedRun] = useState<string | null>(null);
   const [rev, setRev] = useState(0);
+  const [runError, setRunError] = useState(false);
 
   const refresh = useCallback(() => {
     request({ type: 'wfList' }).then(setLibrary).catch(() => undefined);
     request({ type: 'wfRuns' })
       .then((list) => {
-        setRuns(list);
+        setRunError(false);
+        setRuns((current) => list.map((run) => {
+          const newer = current.find((r) => r.id === run.id && r.updatedAt > run.updatedAt);
+          return newer ?? run;
+        }));
+        setRev((n) => n + 1);
         // On open, show a run that needs the person, or one in progress.
         const live = list.find((r) => r.pending) ?? list.find((r) => r.status === 'running' || r.status === 'paused');
         if (live) setSelectedRun((cur) => cur ?? live.id);
       })
-      .catch(() => undefined);
+      .catch(() => setRunError(true));
   }, []);
 
   useEffect(() => {
@@ -43,7 +49,8 @@ export function WorkflowsPage() {
     <div className="page">
       <RunPanel />
       {selectedRun && <WorkflowRunView key={selectedRun} runId={selectedRun} rev={rev} onDeleted={() => (setSelectedRun(null), refresh())} />}
-      <Card title="Runs">
+      <Card title="Runs" actions={<Button size="sm" onClick={refresh}>Refresh runs</Button>}>
+        {runError && <p className="small" role="alert">Saved runs could not be loaded. Refresh to try again.</p>}
         {runs.length === 0 ? (
           <div className="muted small">No runs yet.</div>
         ) : (

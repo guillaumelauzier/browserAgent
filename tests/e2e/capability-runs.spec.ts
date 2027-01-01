@@ -1,4 +1,4 @@
-import { expect, FIXTURE, test } from './fixtures';
+import { expect, FIXTURE, FIXTURE_LOCALHOST, test } from './fixtures';
 import type { CapabilityOverview, CapabilityRunView } from '../../src/capabilities/types';
 import type { ProjectProfile } from '../../src/projects/types';
 
@@ -146,4 +146,52 @@ test('several pages at once in background tabs: the open tab stays, a closed tab
   await expect.poll(() => open).toBe(0);
   expect(page.url()).toBe(`${FIXTURE}/index.html`);
   expect(await panel.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+});
+
+test('two projects preserve separate smoke and UX work after one worker restart', async ({ context, panel, send, openFixture }) => {
+  const { tabId } = await openFixture('/index.html');
+  const first = await send<{ projects: ProjectProfile[] }>({ type: 'projectList' });
+  if (!first.ok) throw new Error(first.error.message);
+  const a = first.data.projects[0]!;
+  const second = await send<ProjectProfile>({
+    type: 'projectSave', active: true,
+    config: { ...a.config, name: 'Other synthetic site', environments: [{
+      ...a.config.environments[0]!, sites: [{ origin: FIXTURE_LOCALHOST }],
+    }] },
+  });
+  if (!second.ok) throw new Error(second.error.message);
+  const b = second.data;
+  const start = async (projectId: string, capability: string, startUrls: string[]) => {
+    const review = await send<{ preview: { plan: { id: string; digest: string } } }>({
+      type: 'capabilityReview', projectId, environmentId: 'test', capability, startUrls,
+      settings: { background: true, watchSeconds: 4 },
+    });
+    if (!review.ok) throw new Error(review.error.message);
+    const { id, digest } = review.data.preview.plan;
+    const run = await send<CapabilityRunView>({ type: 'capabilityStart', planId: id, digest, tabId });
+    if (!run.ok) throw new Error(run.error.message);
+    return id;
+  };
+  const urlsA = ['/index.html', '/icons.html'].map((path) => FIXTURE + path);
+  const urlsB = ['/ux-audit.html', '/results.html'].map((path) => FIXTURE_LOCALHOST + path);
+  const [idA, idB] = await Promise.all([start(a.id, 'quick_smoke', urlsA), start(b.id, 'ux_audit', urlsB)]);
+  const runs = async () => {
+    const response = await send<CapabilityOverview>({ type: 'capabilityOverview' });
+    if (!response.ok) throw new Error(response.error.message);
+    return [idA, idB].map((id) => response.data.runs.find((run) => run.planId === id)!);
+  };
+
+  await expect.poll(async () => (await runs()).map((run) => run.status)).toEqual(['running', 'running']);
+  const cdp = await context.newCDPSession(panel);
+  await cdp.send('ServiceWorker.enable');
+  await cdp.send('ServiceWorker.stopAllWorkers');
+  await cdp.detach();
+
+  await expect.poll(async () => (await runs()).map((run) => run.status), { timeout: 45_000 }).toEqual(['finished', 'finished']);
+  const [smoke, audit] = await runs();
+  expect(smoke?.projectId).toBe(a.id);
+  expect(audit?.projectId).toBe(b.id);
+  expect(smoke?.items.map((item) => item.url).sort()).toEqual([...urlsA].sort());
+  expect(audit?.items.map((item) => item.url).sort()).toEqual([...urlsB].sort());
+  expect([smoke, audit].flatMap((run) => run!.items.map((item) => item.state))).toEqual(Array(4).fill('completed'));
 });

@@ -195,14 +195,18 @@ const sourceVerifier = new SourceVerifier({ projects: researchProjects, approval
 const frameAccess = new FrameAccessTracker();
 // Project runs (#344): the controller asks this service about every action, whoever started it.
 // Session storage is emptied when the browser restarts, which is when tab ids start over.
-const browserSession = async (): Promise<string> => {
+let currentBrowserSession: Promise<string> | undefined;
+const browserSession = (): Promise<string> => (currentBrowserSession ??= (async () => {
   const key = 'projects.browserSession';
   const known = (await chrome.storage.session.get(key))[key] as string | undefined;
   if (known) return known;
   const id = newId('bs_');
   await chrome.storage.session.set({ [key]: id });
   return id;
-};
+})().catch((error: unknown) => {
+  currentBrowserSession = undefined;
+  throw error;
+}));
 const projects = new ProjectService({
   repo: new IndexedDbProjectRepository(),
   tabs,
@@ -576,13 +580,14 @@ chrome.notifications?.onClicked.addListener((id) => {
   const taskId = VerificationService.taskIdOfNotification(id);
   if (taskId) void humanVerification?.focusTask(taskId).catch(() => undefined);
 });
-void orchestrator
+const workflowRecovery = orchestrator
   .recover()
   .catch((e: unknown) => log.error('task recovery failed', { error: String(e) }))
   // Tasks waiting for verification keep waiting across restarts; their checks start again.
   .then(() => humanVerification?.checkAll())
   .then(() => workflowRunner.recover())
-  .catch((e: unknown) => log.error('workflow recovery failed', { error: String(e) }));
+  .catch(() => { throw new AgentError('INVALID_STATE', 'Workflow recovery could not finish. Reload BrowserAgent before starting or resuming a workflow.', true); });
+void workflowRecovery.catch(() => log.error('workflow recovery failed'));
 
 /* ---------------- Google Sheets, local tables, table jobs (Milestone 3) ---------------- */
 
@@ -1011,13 +1016,13 @@ const jobs = new TableJobRunner({
   executeAction: (action) => controller.executeAction(action, { initiator: 'workflow' }),
   // PERF-12: a job that opted in repeats a compiled row through the workflow runner (policy and approvals per action).
   rows: {
-    startRow: (i) => workflowRunner.startRow(i),
-    get: (id) => workflowRunner.get(id),
-    resume: (id) => workflowRunner.resume(id),
-    remove: (id) => workflowRunner.remove(id),
+    startRow: async (i) => (await workflowRecovery, workflowRunner.startRow(i)),
+    get: async (id) => (await workflowRecovery, workflowRunner.get(id)),
+    resume: async (id) => (await workflowRecovery, workflowRunner.resume(id)),
+    remove: async (id) => (await workflowRecovery, workflowRunner.remove(id)),
     // As for an agent task: a step waiting for approval is not performed, instead of holding up Pause or Stop.
-    pause: (id) => (approvals.cancelAll(), workflowRunner.pause(id)),
-    stop: (id) => (approvals.cancelAll(), workflowRunner.stop(id)),
+    pause: async (id) => (await workflowRecovery, approvals.cancelAll(), workflowRunner.pause(id)),
+    stop: async (id) => (await workflowRecovery, approvals.cancelAll(), workflowRunner.stop(id)),
   },
   tabUrl: async (tabId) => (await tabs.get(tabId).catch(() => undefined))?.url,
   getSettings: () => settings.get(),
@@ -1026,7 +1031,7 @@ const jobs = new TableJobRunner({
 });
 orchestrator.onUpdate((task) => jobs.onTaskUpdate(task));
 workflowRunner.onEnd((run) => jobs.onRunEnd(run));
-void jobs.recover().catch((e: unknown) => log.error('job recovery failed', { error: String(e) }));
+void workflowRecovery.then(() => jobs.recover()).catch((e: unknown) => log.error('job recovery failed', { error: String(e) }));
 
 /* ---------------- Diagnostics (#144) ---------------- */
 
@@ -1131,7 +1136,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (!isExtensionPageSender(sender, chrome.runtime.id, chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: `${E2E_ORIGIN}/mock-google/oauth2/tokeninfo` }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, profiles: verificationProfiles, recoveryAccount: async () => { await google.getToken([SCOPES.driveFile], false); return google.currentAccountId([SCOPES.driveFile]); }, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, connections: crmConnections, sheets: crmSheets, readProfile: url => readSelectedProfile(tabs, url, async u => checkDomain(u, (await settings.get()).domainPolicy).allowed) }, memory: { store: memoryStore }, qa: { store: qaReportStore, loadPrivateAddresses: () => researchSessions.list() }, qaIssues: { publisher: qaIssuePublisher, targets: qaRepositories, tokens: githubTokens }, qaRetests, qaJourneys, qaPictures, projects, capabilities: capabilityRuns, diagnostics, verification: humanVerification, build: BUILD_INFO, candidate: { service: candidate }, applicationSheet: { service: statusSheet, audit: (e) => audit.append(e) } }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: `${E2E_ORIGIN}/mock-google/oauth2/tokeninfo` }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, profiles: verificationProfiles, recoveryAccount: async () => { await google.getToken([SCOPES.driveFile], false); return google.currentAccountId([SCOPES.driveFile]); }, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, recovered: workflowRecovery, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, connections: crmConnections, sheets: crmSheets, readProfile: url => readSelectedProfile(tabs, url, async u => checkDomain(u, (await settings.get()).domainPolicy).allowed) }, memory: { store: memoryStore }, qa: { store: qaReportStore, loadPrivateAddresses: () => researchSessions.list() }, qaIssues: { publisher: qaIssuePublisher, targets: qaRepositories, tokens: githubTokens }, qaRetests, qaJourneys, qaPictures, projects, capabilities: capabilityRuns, diagnostics, verification: humanVerification, build: BUILD_INFO, candidate: { service: candidate }, applicationSheet: { service: statusSheet, audit: (e) => audit.append(e) } }).then(sendResponse);
   return true;
 });
 

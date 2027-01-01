@@ -155,7 +155,7 @@ export const TARGET_TEXT_FIELDS = ['role', 'name', 'text', 'label', 'placeholder
 export type StepKind = WorkflowStep['type'];
 export const STEP_KINDS: readonly StepKind[] = ['action', 'agent', 'if', 'forEach', 'pauseForUser'];
 export const STEP_FIELDS: Record<StepKind, readonly string[]> = {
-  action: ['id', 'type', 'action', 'idempotent', 'retry', 'checkpoint'],
+  action: ['id', 'type', 'action', 'idempotent', 'retry', 'checkpoint', 'require', 'expect'],
   agent: ['id', 'type', 'instruction', 'retry', 'checkpoint'],
   if: ['id', 'type', 'condition', 'then', 'else'],
   forEach: ['id', 'type', 'items', 'as', 'body'],

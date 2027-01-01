@@ -105,6 +105,7 @@ const lastId = (path: readonly string[]): string => path[path.length - 1] ?? '';
 
 export class WorkflowRunner {
   private readonly handles = new Map<string, Handle>();
+  private admitting: Promise<unknown> | undefined;
   private readonly ledger: WorkflowRunLedger;
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -126,7 +127,7 @@ export class WorkflowRunner {
 
   /** A short description of the active run, or undefined (the agent refuses new tasks while one runs). */
   activeLabel(): string | undefined {
-    return this.handles.size ? 'A workflow run is in progress. Pause or stop it first.' : undefined;
+    return this.admitting || this.handles.size ? 'A workflow run is in progress. Pause or stop it first.' : undefined;
   }
 
   async start(input: { workflowId: string; version?: number; inputs: Record<string, unknown>; tabId: number }): Promise<WorkflowRun> {
@@ -167,29 +168,30 @@ export class WorkflowRunner {
   }
 
   private async begin(id: string, def: WorkflowDefinition, inputs: Record<string, unknown>, tabId: number, row?: Pick<WorkflowRun, 'jobId' | 'definition'>): Promise<WorkflowRun> {
-    this.assertFree();
-    const tab = await this.d.getTab(tabId);
-    if (!tab) throw new AgentError('TAB_NOT_FOUND', 'The tab for this run is gone.', false);
-    const t = this.now();
-    const run: WorkflowRun = {
-      id,
-      ...row,
-      workflowId: def.id,
-      workflowVersion: def.version,
-      inputs,
-      status: 'running',
-      cursor: { stepPath: [] },
-      startedAt: t,
-      updatedAt: t,
-      tabId,
-      stats: { steps: 0, actions: 0, agentTasks: 0 },
-      usage: { agentActions: 0, pages: 0, activeMs: 0 },
-      log: [{ at: t, stepId: '', level: 'info', message: `Started "${def.name}" version ${def.version}.` }],
-    };
-    await this.ledger.create(run);
-    this.d.emit(run);
-    this.launch(run.id);
-    return run;
+    return this.admit(async () => {
+      const tab = await this.d.getTab(tabId);
+      if (!tab) throw new AgentError('TAB_NOT_FOUND', 'The tab for this run is gone.', false);
+      const t = this.now();
+      const run: WorkflowRun = {
+        id,
+        ...row,
+        workflowId: def.id,
+        workflowVersion: def.version,
+        inputs,
+        status: 'running',
+        cursor: { stepPath: [] },
+        startedAt: t,
+        updatedAt: t,
+        tabId,
+        stats: { steps: 0, actions: 0, agentTasks: 0 },
+        usage: { agentActions: 0, pages: 0, activeMs: 0 },
+        log: [{ at: t, stepId: '', level: 'info', message: `Started "${def.name}" version ${def.version}.` }],
+      };
+      await this.ledger.create(run);
+      this.d.emit(run);
+      this.launch(run.id);
+      return run;
+    });
   }
 
   async pause(runId: string): Promise<WorkflowRun> {
@@ -203,8 +205,10 @@ export class WorkflowRunner {
   }
 
   async resume(runId: string): Promise<WorkflowRun> {
-    if (this.handles.has(runId)) throw new AgentError('INVALID_STATE', 'This run is already running.', false);
-    this.assertFree();
+    return this.admit(() => this.resumeAdmitted(runId));
+  }
+
+  private async resumeAdmitted(runId: string): Promise<WorkflowRun> {
     const run = await this.ledger.resume(runId);
     this.d.emit(run);
     this.launch(runId);
@@ -212,6 +216,7 @@ export class WorkflowRunner {
   }
 
   async stop(runId: string): Promise<WorkflowRun> {
+    if (this.admitting) await this.admitting.catch(() => undefined);
     const h = this.handles.get(runId);
     const run = await this.mustGet(runId);
     if (h) h.stop = true; // before stopping the agent task, so its end is read as the run's stop
@@ -233,13 +238,19 @@ export class WorkflowRunner {
 
   /** A person's decision about an uncertain step. "mark_done" and "repeat" continue the run. */
   async resolve(runId: string, decision: UncertainDecision): Promise<WorkflowRun> {
-    if (this.handles.has(runId)) throw new AgentError('INVALID_STATE', 'This run is running.', false);
-    if (decision === 'verify') await this.assertVerifiable(runId);
-    const run = await this.ledger.resolve(runId, decision);
-    this.d.emit(run);
-    if (decision !== 'stop') return this.resume(runId);
-    this.ended(run);
-    return run;
+    if (decision === 'stop') {
+      if (this.admitting) await this.admitting.catch(() => undefined);
+      if (this.handles.has(runId)) throw new AgentError('INVALID_STATE', 'This run is running.', false);
+      const run = await this.ledger.resolve(runId, decision);
+      this.d.emit(run);
+      this.ended(run);
+      return run;
+    }
+    return this.admit(async () => {
+      if (decision === 'verify') await this.assertVerifiable(runId);
+      this.d.emit(await this.ledger.resolve(runId, decision));
+      return this.resumeAdmitted(runId);
+    });
   }
 
   /** "Check the page" needs something to check: the uncertain step must be an action step with postconditions. */
@@ -256,14 +267,14 @@ export class WorkflowRunner {
 
   /** The person finished a pauseForUser step. */
   async continue(runId: string): Promise<WorkflowRun> {
-    if (this.handles.has(runId)) throw new AgentError('INVALID_STATE', 'This run is running.', false);
-    this.assertFree();
-    const run = await this.mustGet(runId);
-    const u = continueAfterUser(run, await this.d.runs.checkpoints(runId), this.now());
-    await this.d.runs.commit(u);
-    this.d.emit(u.run);
-    this.launch(runId);
-    return u.run;
+    return this.admit(async () => {
+      const run = await this.mustGet(runId);
+      const u = continueAfterUser(run, await this.d.runs.checkpoints(runId), this.now());
+      await this.d.runs.commit(u);
+      this.d.emit(u.run);
+      this.launch(runId);
+      return u.run;
+    });
   }
 
   async list(): Promise<WorkflowRun[]> {
@@ -319,11 +330,19 @@ export class WorkflowRunner {
   /* Execution                                                      */
   /* ------------------------------------------------------------ */
 
-  private assertFree(): void {
-    if (this.handles.size) throw new AgentError('INVALID_STATE', 'Another workflow run is in progress. Pause or stop it first.', false);
+  /** Hold the browser slot from the first admission check through the durable launch. */
+  private async admit<T>(prepare: () => Promise<T>): Promise<T> {
+    if (this.admitting || this.handles.size) throw new AgentError('INVALID_STATE', 'Another workflow run is in progress. Pause or stop it first.', false);
     if (this.d.tasks.busy()) throw new AgentError('INVALID_STATE', 'An agent task is running. Pause or stop it first.', false);
     const other = this.d.otherWork?.();
     if (other) throw new AgentError('INVALID_STATE', other, false);
+    const pending = Promise.resolve().then(prepare);
+    this.admitting = pending;
+    try {
+      return await pending;
+    } finally {
+      this.admitting = undefined;
+    }
   }
 
   private async mustGet(runId: string): Promise<WorkflowRun> {
@@ -546,7 +565,10 @@ export class WorkflowRunner {
       const before = await this.baseline(st, expect);
       await this.countStep(st);
       await this.commit(st, beginStep(st.run, st.cps, { ...ref, idempotent: step.idempotent, baseline: Object.fromEntries(before) }, this.now()));
-      const result = profiles ? await this.d.executeAction(action, profiles) : await this.d.executeAction(action);
+      const result = await this.d.executeAction(action, profiles).catch((): ActionResult => ({
+        action, success: false, timestamp: this.now(), durationMs: 0, verification: { status: 'not_applicable', evidence: [] },
+        error: { code: 'INTERNAL', message: 'The browser connection ended before reporting the outcome.', retryable: false },
+      }));
       const usage = usageOf(st.run);
       st.run = { ...st.run, stats: { ...st.run.stats!, actions: st.run.stats!.actions + 1 }, usage: { ...usage, pages: usage.pages + (pageLoad ? 1 : 0) } };
       const code = result.error?.code;
@@ -557,7 +579,9 @@ export class WorkflowRunner {
       // Postconditions (PERF-12): an independent read of the page. The controller's report alone is not enough.
       let unmet: string | undefined;
       if (clean && expect) {
-        const post = await this.awaitChecks(st, expect, before, false);
+        const post = await this.awaitChecks(st, expect, before, false).catch((): CheckOutcome => ({
+          ok: false, failed: 'the browser connection interrupted readback',
+        }));
         if (!post.ok) unmet = post.failed;
         else this.addLog(st.run, step.id, 'info', `Verified on the page: ${expect.map(describeCheck).join('; ')}.`);
       }
