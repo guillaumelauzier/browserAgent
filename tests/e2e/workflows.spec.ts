@@ -110,6 +110,28 @@ test.describe('Workflows (real extension, no model)', () => {
     await expect(page.locator('#count')).toHaveText('1');
   });
 
+  test('stopping an action awaiting approval leaves the page unchanged', async ({ send, openFixture }) => {
+    const { page, tabId } = await openFixture('/index.html');
+    await send({ type: 'updateSettings', patch: { executionMode: 'assisted' } });
+    const flow = {
+      ...counterFlow, id: 'e2e-stop-approval', parameters: [],
+      steps: [{ id: 'inc', type: 'action', action: { type: 'click', target: { role: 'button', name: 'Increment' } }, idempotent: false }],
+    };
+    expect((await send({ type: 'wfPublish', definition: flow })).ok).toBe(true);
+    const started = await send<WorkflowRun>({ type: 'wfRunStart', workflowId: flow.id, inputs: {}, tabId });
+    if (!started.ok) throw new Error(started.error.message);
+    let approvalId: string | undefined;
+    await expect.poll(async () => {
+      const current = await send<{ id: string }[]>({ type: 'getPendingApprovals' });
+      approvalId = current.ok ? current.data[0]?.id : undefined;
+      return approvalId;
+    }).toBeTruthy();
+    const stopped = await send<WorkflowRun>({ type: 'wfRunStop', runId: started.data.id });
+    expect(stopped).toMatchObject({ ok: true, data: { status: 'stopped' } });
+    expect(await send({ type: 'resolveApproval', id: approvalId!, approved: true })).toEqual({ ok: true, data: false });
+    await expect(page.locator('#count')).toHaveText('0');
+  });
+
   test('a read-only permission profile blocks changes and a budget stops the run before the step past it (M5 phase 5.4)', async ({ send, openFixture }) => {
     const { page, tabId } = await openFixture('/index.html');
     const inc = { id: 'inc', type: 'action', action: { type: 'click', target: { role: 'button', name: 'Increment' } }, idempotent: false };

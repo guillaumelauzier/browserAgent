@@ -14,6 +14,7 @@ import { HumanVerificationSettings } from '../components/HumanVerificationSettin
 import { DiagnosticsLink } from '../components/diagnostics/DiagnosticsLink';
 import { BuildInfoCard } from '../components/BuildInfoCard';
 import { DiagnosticsSettings } from '../components/DiagnosticsSettings';
+import { LocalTaskInbox } from '../components/LocalTaskInbox';
 
 const MODES: { id: ExecutionMode; title: string; desc: string }[] = [
   { id: 'assisted', title: 'Assisted', desc: 'The agent proposes every action and waits for your approval.' },
@@ -129,6 +130,7 @@ export function SettingsPage() {
       </Card>
 
       <ProjectSettings />
+      <LocalTaskInbox />
 
       <ProviderSettings />
       <PerformanceSettings />

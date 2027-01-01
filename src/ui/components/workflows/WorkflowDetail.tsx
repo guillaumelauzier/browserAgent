@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { WorkflowDefinition, WorkflowParameter, WorkflowRun } from '../../../workflows/types';
 import { request } from '../../api/client';
 import { Badge, Button, Card, Field, Input, Select, TextArea } from '../primitives';
@@ -32,16 +32,22 @@ export function WorkflowDetail({ workflowId, onStarted }: { workflowId: string; 
   const [values, setValues] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const starting = useRef(false);
 
   useEffect(() => {
     setDef(null);
     setValues({});
     setError(null);
-    request({ type: 'wfGet', workflowId }).then(setDef).catch((e: unknown) => setError(errText(e)));
+    let current = true;
+    request({ type: 'wfGet', workflowId }).then((definition) => {
+      if (current) setDef(definition);
+    }).catch((e: unknown) => { if (current) setError(errText(e)); });
+    return () => { current = false; };
   }, [workflowId]);
 
   const start = async () => {
-    if (!def) return;
+    if (!def || def.id !== workflowId || starting.current) return;
+    starting.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -51,11 +57,12 @@ export function WorkflowDetail({ workflowId, onStarted }: { workflowId: string; 
     } catch (e) {
       setError(errText(e));
     } finally {
+      starting.current = false;
       setBusy(false);
     }
   };
 
-  if (!def) return <Card title="Workflow">{error ? <div className="small result-error">{error}</div> : <div className="muted small">Loading…</div>}</Card>;
+  if (!def || def.id !== workflowId) return <Card title="Workflow">{error ? <div className="small result-error">{error}</div> : <div className="muted small">Loading…</div>}</Card>;
   const b = def.budget;
   return (
     <Card title={`${def.name} · v${def.version}`}>

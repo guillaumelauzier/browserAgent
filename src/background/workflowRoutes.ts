@@ -9,6 +9,8 @@ import type { TaskRecord } from '../agent/types';
 export interface WorkflowDeps {
   definitions: WorkflowDefinitionRepository;
   runner: WorkflowRunner;
+  /** Runtime startup reconciliation before any saved run is read or changed. */
+  recovered?: Promise<unknown>;
   /** The tab a run starts in when none is named: the active tab. */
   activeTabId: () => Promise<number | undefined>;
   /** Reads an agent task, for "Save as workflow" (phase 5.3). */
@@ -25,6 +27,7 @@ const DECISIONS = ['mark_done', 'repeat', 'stop', 'verify'] as const;
 
 /** Reusable workflows (Milestone 5). Pure dispatch: behaviour lives in the runner and the repository. */
 export async function routeWorkflow(req: WorkflowRequest, d: WorkflowDeps): Promise<UiResponseMap[WorkflowRequest['type']]> {
+  if (req.type.startsWith('wfRun')) await d.recovered;
   const r = d.runner;
   switch (req.type) {
     case 'wfList':

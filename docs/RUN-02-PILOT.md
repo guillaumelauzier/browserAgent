@@ -60,3 +60,14 @@ Only the owner runs this. Use a new spreadsheet and test contacts who agreed to 
 | Account change | | | | | |
 
 Mark marketing, applications and business research as **Blocked** until they can be started in the extension. Stop at the first wrong cell, duplicate row or unexpected write, and report it without the contact's details.
+
+## Supplemental run-panel restart check
+
+`tests/e2e/capability-runs.spec.ts` runs a smoke check and a full UX audit for
+two separate loopback projects, then stops the extension worker while both
+are running. It verifies both plans finish, the item results remain under
+their own project and the configured pages are attributed exactly. This
+exercises the installed-extension capability scheduler. The CRM, marketing,
+application and business panel launch still needs the corresponding
+registrations under #370. The RUN-02 integration fixture expectations and
+blocked acceptance item still apply.

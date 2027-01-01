@@ -81,6 +81,8 @@ export interface BrowserControllerDeps {
 
 export interface ExecuteOptions {
   initiator: Initiator;
+  /** Cancel a pending approval or prevent dispatch. Once dispatched, still verify the action. */
+  signal?: AbortSignal;
   /** Per-domain permission profiles of the calling work (a workflow run, M5 phase 5.4); they only tighten the policy. */
   domainProfiles?: readonly DomainProfile[];
   /** The calling agent task's navigation scope (#46 audit PI-1): new sites and exfiltration-shaped addresses need approval. */
@@ -158,6 +160,8 @@ export class BrowserController {
     this.timeline(executionId, 'started', summary, opts.initiator, risk);
 
     try {
+      const cancelled = () => new AgentError('APPROVAL_REJECTED', 'The caller stopped this action before it was performed.', false);
+      if (opts.signal?.aborted) return await fail(cancelled(), 'rejected');
       // 0. Manual-only sites (LinkedIn) are never opened, whoever asks: refused
       //    before any tab is looked up, opened or navigated.
       if (action.type === 'navigate' || action.type === 'openTab') {
@@ -238,9 +242,10 @@ export class BrowserController {
           const info = await this.deps.content.request(tab.id, { type: 'pageInfo' }, TIMEOUTS.action, frame).catch(() => undefined);
           if (info?.documentId) before.documentId = info.documentId;
         }
-        const approved = await this.awaitApproval(executionId, action, decision, tab, target, opts.initiator, settings.approvalTimeoutMs, frame?.url, opts.confidential ? summary : undefined);
+        const approved = await this.awaitApproval(executionId, action, decision, tab, target, opts.initiator, settings.approvalTimeoutMs, frame?.url, opts.confidential ? summary : undefined, opts.signal);
         approvalWaitMs = approved.waitMs;
         if (!approved.approved) {
+          if (approved.reason === 'cancelled' && opts.signal?.aborted) return await fail(cancelled(), 'rejected');
           return await fail(new AgentError('APPROVAL_REJECTED', approved.reason === 'timeout' ? 'Approval timed out; the action was not performed.' : 'The action was rejected.', false), 'rejected');
         }
         const stale = staleReason(action, before, await this.currentContext(before, frame));
@@ -251,7 +256,9 @@ export class BrowserController {
       }
 
       // 5. Execute + verify. The project run is checked again: an approval can take minutes.
+      if (opts.signal?.aborted) return await fail(cancelled(), 'rejected');
       await inScope('commit');
+      if (opts.signal?.aborted) return await fail(cancelled(), 'rejected');
       const timeoutMs = action.timeoutMs ?? settings.defaultActionTimeoutMs;
       // A wait can outlive its page (waitAcrossNavigation): the page that replaced it is judged before it is read (reads never need approval, so only a block matters).
       const recheck = (now: TabInfo) => {
@@ -317,6 +324,7 @@ export class BrowserController {
     frameUrl?: string,
     /** Kept in the timeline instead of the prompt's own text, which shows the owner the answer. */
     timelineSummary?: string,
+    signal?: AbortSignal,
   ) {
     const origin = originFor(action, tab, frameUrl);
     const where = origin ? ` on ${hostnameOf(origin)}${frameUrl && tab?.url ? ` (in a frame of ${hostnameOf(originOf(tab.url))})` : ''}` : '';
@@ -334,7 +342,7 @@ export class BrowserController {
       else req.reasons = [...req.reasons, 'No preview of the point could be taken; check the page itself before approving.'];
     }
     const requestedAt = this.now();
-    const { outcome } = this.deps.approvals.request(req, timeoutMs);
+    const { outcome } = this.deps.approvals.request(req, timeoutMs, signal);
     this.timeline(executionId, 'awaiting_approval', timelineSummary ?? req.summary, initiator, decision.level);
     const decisionResult = await outcome;
     return { ...decisionResult, waitMs: Math.max(0, this.now() - requestedAt) };

@@ -145,8 +145,14 @@ outputs are removed on normal completion.
 - No arbitrary command, URL, selector, file path, prompt or model config can
   be supplied. Only the existing synthetic suite may run. No external
   Chrome messaging, browser permissions or live-profile access.
-- Tool arguments must be empty; starting is disabled until the local
-  operator explicitly enables runs. The dashboard accepts a start only
+- Starting is disabled until the local operator explicitly enables runs.
+  Start and status accept an optional UUID v4 `requestId`. Start returns the
+  ID and reusing it returns the same run in this process. Use that ID with
+  `browser_agent_qa_cancel` and poll until `cancelled`. A new run waits until the
+  child job exits and cleanup finishes. Older runs retain summary counts.
+  The process retains up to 128 accepted identities and refuses new ones
+  after capacity. A restart clears the in-memory history and unknown IDs
+  have no cross-restart replay guarantee. The dashboard accepts a start only
   with exact local Host and Origin plus an ephemeral same-origin token;
   framing and cross-origin reads are denied. The optional HTTP MCP route
   accepts local JSON POST requests only, rejects browser origins/cookies,
@@ -163,12 +169,12 @@ outputs are removed on normal completion.
   20-minute limit and is terminated as a process group on timeout.
 - A bounded report parser rejects malformed/oversized reports and reconciles test-level counts.
   Credential environment variables are not forwarded to the test process;
-  the only inputs from the MCP client are fixed tool names.
+  the only fixture inputs from the MCP client are fixed tool names and request IDs.
 - A previous macOS dashboard run collected 150 tests (145 expected, one unexpected, four skipped); the updated detailed reporter and owner tunnel call still need end-to-end verification.
   This feature is not a guarantee that the extension works, nor an
   authorization for general browser automation.
 
-## Phase 2 — live tasks (not implemented)
+## Phase 2 — automated transport review
 
 A separate reviewed integration must support locally paired ChatGPT clients,
 project and tab identity binding, explicit owner approval before execution,
@@ -177,3 +183,37 @@ result access, revocation, idempotency, interruption recovery, and a
 separate release decision for any private result transfer. Do not turn the
 QA endpoint into a generic browser-control or shell endpoint. Preserve the
 [privacy policy](../PRIVACY.md) and [security policy](../SECURITY.md).
+
+## Local task inbox pilot (#321)
+
+Settings → Private task inbox uses owner-transferred packets. The tab must be
+an accessible page of one active test environment in a project without saved
+roles. Use a dedicated test page. The inbox accepts one capability,
+`check_page_title`, and returns either `title_present` or `title_missing` after
+the owner approves the check and separately releases the result. It never
+copies the title, origin, project ID or document ID into a response.
+
+1. Ask the intended conversation for a UUID v4 and enter it under
+   **Conversation UUID**. Open the test page and choose **Preview active
+   page**, review the exact address, and choose **Pair this page**. Copy the
+   pairing packet to the intended conversation only.
+2. Copy the conversation's version 1 packet into **Task packet**. A proposal
+   needs exactly `version`, `operation: "propose_task"`, `clientId`,
+   `grantId`, a new UUID v4 `requestId`, and
+   `capability: "check_page_title"`. Status, cancellation, and result
+   packets reuse those three IDs and use `get_task_status`, `cancel_task`,
+   or `get_released_result` without `capability`.
+3. Review the pending request and choose **Approve title check**. Share the
+   result only after **Release title result for copying**. The status packet
+   omits the observation, even after release. If a browser action or restart
+   interrupts the observation, use a fresh request after checking the page.
+
+A pairing is a 15-minute capability for one client, project and document. A
+reload, removal, or replaced tab revokes it. Browser restart clears the
+inbox. Existing requests are replay-safe within the pairing. Revoke a
+pairing to remove its local records. The conversation UUID labels the
+owner's pairing and the grant ID is an unguessable bearer value. Only the
+local owner transfers and approves packets, so this pilot does not use a
+conversation identity asserted over a network. Automatic ChatGPT transport,
+identity assurance through a tunnel, and owner live validation remain
+tracked in #321.

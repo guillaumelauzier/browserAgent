@@ -18,6 +18,9 @@ const report = (overrides = {}, errors = []) => ({
 });
 const statusName = 'browser_agent_qa_status';
 const startName = 'browser_agent_qa_start';
+const cancelName = 'browser_agent_qa_cancel';
+const firstId = 'c3cdf382-ade8-4ed0-98ba-03b28debbbee';
+const secondId = 'b7cc4245-369a-4616-bca0-20d8d1b3dcca';
 const tick = () => new Promise((res) => setImmediate(res));
 const value = (r) => r.structuredContent;
 test('report exposes only aggregate verified counts; never raw suites or error text', () => {
@@ -62,10 +65,10 @@ test('disabled connector refuses tests without running anything', () => {
   assert.equal(value(tools.call(startName)).reason, 'owner_enablement_required');
   assert.equal(runs, 0);
 });
-test('strict empty arguments reject arbitrary commands, paths, URLs and prompts', () => {
+test('strict arguments reject arbitrary commands, paths, URLs and prompts', () => {
   const tools = createQaTools({ enabled: true, run: () => assert.fail('must not start') });
   for (const args of [{ command: 'anything' }, { path: '/' }, { url: 'https://example.com' }, { prompt: 'a task' }, null, []]) {
-    assert.equal(value(tools.call(startName, args)).reason, 'no_arguments_allowed');
+    assert.equal(value(tools.call(startName, args)).reason, 'invalid_arguments');
   }
   assert.equal(value(tools.call('execute_browser_action')).reason, 'unknown_tool');
 });
@@ -82,14 +85,48 @@ test('one active synthetic run; status follows actual result', async () => {
 test('runner rejection produces fixed error, without exception data', async () => {
   const tools = createQaTools({ enabled: true, run: async () => { throw Error('SYNTHETIC_PRIVATE_CANARY'); } });
   tools.call(startName); await tick();
-  assert.deepEqual(value(tools.call(statusName)), { state: 'error', reason: 'fixture_runner_failed', fixtureRunsEnabled: true });
+  assert.deepEqual(value(tools.call(statusName)), { state: 'error', reason: 'fixture_runner_failed', requestId: value(tools.call(statusName)).requestId, fixtureRunsEnabled: true });
 });
+test('request identity scopes status and makes start and cancellation replay safe', async () => {
+  let complete;
+  let runs = 0;
+  let cancelled = 0;
+  const tools = createQaTools({ enabled: true, run: (_progress, signal) => {
+    runs++;
+    signal.addEventListener('abort', () => { cancelled++; });
+    return new Promise((resolve) => { complete = resolve; });
+  } });
+  assert.equal(value(tools.call(startName, { requestId: 'private text' })).reason, 'invalid_request_id');
+  const first = { requestId: firstId };
+  const second = { requestId: secondId };
+  const opened = value(tools.call(startName, first));
+  assert.deepEqual(value(tools.call(startName, first)), opened);
+  await tick();
+  assert.equal(runs, 1);
+  assert.equal(value(tools.call(cancelName, second)).reason, 'request_not_found');
+  assert.equal(value(tools.call(cancelName, first)).state, 'cancelling');
+  assert.equal(value(tools.call(cancelName, first)).state, 'cancelling');
+  assert.equal(cancelled, 1);
+  assert.equal(value(tools.call(startName, second)).reason, 'already_running');
+  complete(summarizeReport(report(), 0));
+  await tick();
+  assert.equal(value(tools.call(statusName, first)).state, 'cancelled');
+  assert.equal(value(tools.call(startName, first)).state, 'cancelled');
+  assert.equal(runs, 1);
+  assert.equal(value(tools.call(startName, second)).state, 'running');
+  await tick();
+  complete(summarizeReport(report(), 0));
+  await tick();
+  assert.equal(value(tools.call(cancelName, second)).state, 'passed');
+  assert.equal(value(tools.call(statusName, first)).state, 'cancelled');
+});
+
 test('RPC initializes, discovers only fixed tools, refuses unauthorized actions and ignores notifications', () => {
   const rpc = createRpc(createQaTools());
   const msg = (method, params = {}) => rpc({ jsonrpc: '2.0', id: 1, method, params });
   assert.equal(msg('tools/list').error.code, -32002);
   assert.equal(msg('initialize', { protocolVersion: '2025-11-25' }).result.protocolVersion, '2025-11-25');
-  assert.deepEqual(msg('tools/list').result.tools.map((t) => t.name), [statusName, startName]);
+  assert.deepEqual(msg('tools/list').result.tools.map((t) => t.name), [statusName, startName, cancelName]);
   assert.equal(msg('tools/call', { name: startName }).result.isError, true);
   assert.equal(msg('resources/read').error.code, -32601);
   assert.equal(rpc({ jsonrpc: '2.0', method: 'tools/call', params: { name: startName } }), undefined);
@@ -98,6 +135,13 @@ test('bounded child returns timeout and a clean exit without forwarding output',
   assert.deepEqual(await runBounded(process.execPath, ['-e', 'console.log("SYNTHETIC_PRIVATE_CANARY")'], {}, 5000), { kind: 'exit', code: 0 });
   assert.deepEqual(await runBounded(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {}, 100), { kind: 'timeout' });
 });
+test('abort terminates the fixture subprocess before another run may start', { skip: process.platform === 'win32' }, async () => {
+  const controller = new AbortController();
+  const result = runBounded(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {}, 5000, controller.signal);
+  controller.abort();
+  assert.deepEqual(await result, { kind: 'cancelled' });
+});
+
 test('dashboard blocks wrong Host, cross-origin and missing tokens; accepts local explicit action', async () => {
   const tools = createQaTools({ enabled: true, run: async () => summarizeReport(report(), 0) });
   const server = createDashboard(tools);
@@ -146,6 +190,20 @@ test('actual stdio entry point emits only parseable protocol messages', async ()
   assert.equal(rows.length, 3);
   assert.equal(rows[2].result.structuredContent.state, 'idle');
 });
+test('stdio discards oversized lines and resumes framing without echoing input', async () => {
+  const child = spawn(process.execPath, ['qa-mcp.mjs'], { cwd: new URL('.', import.meta.url), stdio: ['pipe', 'pipe', 'pipe'] });
+  let out = '';
+  child.stdout.setEncoding('utf8').on('data', (chunk) => { out += chunk; });
+  child.stdin.write('x'.repeat(65 * 1024));
+  child.stdin.end('CANARY\n' + JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }));
+  const [code] = await once(child, 'close');
+  assert.equal(code, 0);
+  assert(!out.includes('CANARY'));
+  const [error, ping] = out.trim().split('\n').map(JSON.parse);
+  assert.equal(error.error.code, -32600);
+  assert.deepEqual(ping.result, {});
+});
+
 test('optional loopback HTTP MCP supports independent conversations and rejects browser origins', async () => {
   const tools = createQaTools({ enabled: true, run: async () => summarizeReport(report(), 0) });
   const server = createDashboard(tools, { mcpHttp: true });
@@ -158,6 +216,7 @@ test('optional loopback HTTP MCP supports independent conversations and rejects 
   const msg = (id, method, params = {}) => ({ jsonrpc: '2.0', id, method, params });
   try {
     assert.equal((await fetch(url)).status, 405);
+    assert.equal((await post(msg(1, 'tools/list'), { 'Sec-Fetch-Site': 'same-origin' })).status, 403);
     assert.equal((await post(msg(1, 'tools/list'), { Origin: 'https://example.com' })).status, 403);
     assert.equal((await post(msg(1, 'tools/list'), { 'Content-Type': 'text/plain' })).status, 415);
     assert.equal((await post(msg(1, 'tools/list'), { 'MCP-Protocol-Version': 'unsupported' })).status, 400);
@@ -168,7 +227,7 @@ test('optional loopback HTTP MCP supports independent conversations and rejects 
     assert(second.result.supportedVersions.includes('2026-07-28'));
     const list = await (await post(msg(3, 'tools/list'), { 'MCP-Protocol-Version': '2026-07-28' })).json();
     assert.equal(list.result.cacheScope, 'private');
-    assert.equal(list.result.tools.length, 2);
+    assert.equal(list.result.tools.length, 3);
     const start = await (await post(msg(4, 'tools/call', { name: startName, arguments: {} }))).json();
     assert.equal(start.result.structuredContent.state, 'running');
     await tick();

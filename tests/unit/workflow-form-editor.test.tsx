@@ -153,6 +153,23 @@ describe('workflow form editor', () => {
     expect((state.draft as { parameters: unknown[] }).parameters[1]).toEqual({ name: 'param1', type: 'number', required: true, default: 3 });
   });
 
+  it('authors prerequisites and expected evidence without JSON and resets repeatability when changing to a click', () => {
+    render(WORKFLOW_EXAMPLES[0]!.definition);
+    const step = [...host.querySelectorAll('fieldset')].find((fieldset) => fieldset.querySelector('legend')?.textContent?.startsWith('Step 1'))!;
+    const container = step ?? host;
+    const button = (text: string) => [...container.querySelectorAll('button')].find((element) => element.textContent === text)!;
+    click(button('Add prerequisite'));
+    type(field('Title contains', container) as HTMLInputElement, 'Before');
+    click(button('Add expected result'));
+    type(field('Title contains', container, 1) as HTMLInputElement, 'Confirmed');
+    choose(field('Action', container) as HTMLSelectElement, 'click');
+    expect((state.draft as { steps: unknown[] }).steps[0]).toMatchObject({
+      action: { type: 'click' }, idempotent: false, require: [{ kind: 'title', contains: 'Before' }], expect: [{ kind: 'title', contains: 'Confirmed' }],
+    });
+    click(button('Remove check 1'));
+    expect((state.draft as { steps: Record<string, unknown>[] }).steps[0]?.require).toBeUndefined();
+  });
+
   it('shows unknown fields read-only and keeps them through form edits', () => {
     const def = { ...WORKFLOW_EXAMPLES[0]!.definition, xFuture: { synthetic: true } };
     render(def);
