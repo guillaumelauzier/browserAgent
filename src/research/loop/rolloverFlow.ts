@@ -41,6 +41,7 @@ export const COORDINATOR_IN_FLIGHT: readonly ChatTurn['state'][] = ['submitting'
 export function neverTyped(t: ChatTurn): boolean {
   if (t.submittedAt !== undefined || t.ack || !['pending', 'blocked', 'failed'].includes(t.state)) return false;
   const attempts = t.attemptLog ?? [];
+  if (t.state === 'failed' && !attempts.length) return false;
   return (!t.attempts || !!attempts.length) && attempts.every(a => ['not_sent', 'cancelled', 'refused_intent'].includes(a.outcome));
 }
 
