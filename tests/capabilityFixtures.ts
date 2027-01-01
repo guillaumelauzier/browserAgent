@@ -233,6 +233,6 @@ export async function world(options: Partial<CapabilityRunsDeps> = {}) {
     }
     throw new Error(`The run did not get there: ${JSON.stringify(await get(planId, on))}`);
   };
-  return Object.assign(w, { ...base, pictures: pictureReview, shots: () => shots, bg, background, session, pages, visits, reloads, views, alarms, area, recovery: repo, runs, create, smoke, shows, scanned, domains, account, rememberEditor, reviewAs, reports, site, review, get, until });
+  return Object.assign(w, { ...base, pictures: pictureReview, shots: () => shots, bg, background, session, pages, visits, reloads, views, alarms, area, recovery: repo, runs, create, smoke, audit, shows, scanned, domains, account, rememberEditor, reviewAs, reports, site, review, get, until });
 }
 export const over = (v: CapabilityRunView): boolean => v.status === 'finished' || v.status === 'stopped';

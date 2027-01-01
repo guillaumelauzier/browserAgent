@@ -3,8 +3,7 @@
  * checks: runtime (#352), layout at the current window size (#350) and
  * accessibility (#351). It presses nothing and scrolls nothing. When the owner
  * turned it on, it takes a picture of each page, compares it with the approved
- * one and never approves one itself. User journeys (#349) and content (#353) need the owner's input and
- * are listed as not covered.
+ * one and never approves one itself. Content review uses an optional owner-selected local audience.
  */
 import { runA11yScan, type A11yPagePort } from '../qa/a11y/run';
 import type { QaScope } from '../qa/types';
@@ -16,6 +15,13 @@ import type { ProjectRunRef } from '../projects/types';
 import { AgentError } from '../shared/types/results';
 import { checkObservations } from './checkResults';
 import { LOCALE_RE } from '../qa/findings/redact';
+import type { RawObservation } from '../qa/findings/contract';
+import { audienceProblems, isIcpAudienceChoice, type IcpAudienceChoice } from '../qa/content/audience';
+import { buildContentMap } from '../qa/content/contentMap';
+import type { AudienceProfile } from '../qa/content/contract';
+import { evaluate } from '../qa/content/evaluate';
+import { toObservations } from '../qa/content/observations';
+import type { RawPage } from '../qa/content/pageReader';
 import { keep, NOT_COVERED, openAndWatch, openingSteps, pictureTimeSteps, REPORT_DRAFT, parseSmokeSettings, type SmokeDeps, type SmokeSettings } from './quickSmoke';
 import type { Capability } from './types';
 
@@ -26,6 +32,10 @@ export interface AuditDeps extends SmokeDeps {
   domainAllowed(url: string): Promise<boolean>;
   visual(tabId: number, run: ProjectRunRef): VisualBrowserPort;
   a11y: A11yPagePort;
+  content?: {
+    read(tabId: number, url: string): Promise<RawPage | undefined>;
+    icp(projectId: string, choice: IcpAudienceChoice): Promise<AudienceProfile | undefined>;
+  };
   /** Where pictures are worked on and kept. Without it, a run with pictures is refused. */
   pictures?: { pixels: VisualPixels; baselines: BaselineRepository };
   now?: () => number;
@@ -38,15 +48,27 @@ const MAX_AREAS = 20;
 export interface AuditSettings extends SmokeSettings {
   /** Take a picture of each page. `against`: the version whose approved pictures count; default the same. */
   pictures?: { version: string; against?: string; hide: string[] };
+  contentProfile?: AudienceProfile;
+  contentIcp?: IcpAudienceChoice;
 }
 
 const isName = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0 && v.trim().length <= 60;
 
 function parseAuditSettings(input: unknown): { ok: true; settings: AuditSettings } | { ok: false; errors: string[] } {
-  if (typeof input !== 'object' || input === null || !('pictures' in input)) return parseSmokeSettings(input);
-  const { pictures, ...rest } = input as Record<string, unknown>;
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return parseSmokeSettings(input);
+  const { pictures, contentProfile, contentIcp, ...rest } = input as Record<string, unknown>;
   const base = parseSmokeSettings(rest);
   const errors = base.ok ? [] : [...base.errors];
+  if (contentProfile !== undefined && contentIcp !== undefined) errors.push('Choose either a content profile or a project ICP.');
+  if (contentProfile !== undefined) errors.push(...audienceProblems(contentProfile));
+  if (contentIcp !== undefined && !isIcpAudienceChoice(contentIcp)) errors.push('The content ICP needs an ID, version, locale and journey stage.');
+  if (errors.length || !base.ok) return { ok: false, errors };
+  const settings: AuditSettings = {
+    ...base.settings,
+    ...(contentProfile !== undefined && { contentProfile: structuredClone(contentProfile as AudienceProfile) }),
+    ...(isIcpAudienceChoice(contentIcp) && { contentIcp }),
+  };
+  if (pictures === undefined) return { ok: true, settings };
   const { version, against, hide = [], ...unknown } = (typeof pictures === 'object' && pictures !== null ? pictures : {}) as Record<string, unknown>;
   if (!isName(version)) errors.push('Name the version of the site in 1–60 characters.');
   if (against !== undefined && !isName(against)) errors.push('The version to compare with has 1–60 characters.');
@@ -56,7 +78,7 @@ function parseAuditSettings(input: unknown): { ok: true; settings: AuditSettings
   // Chrome only takes a picture of the tab in front.
   if (base.ok && base.settings.background) errors.push('Pictures need the page in front. Turn off background tabs or pictures.');
   if (errors.length || !base.ok) return { ok: false, errors };
-  return { ok: true, settings: { ...base.settings, pictures: { version: (version as string).trim(), ...(against !== undefined && { against: (against as string).trim() }), hide: (hide as string[]).map((h) => h.trim()) } } };
+  return { ok: true, settings: { ...settings, pictures: { version: (version as string).trim(), ...(against !== undefined && { against: (against as string).trim() }), hide: (hide as string[]).map((h) => h.trim()) } } };
 }
 
 const pictureSteps = (p: NonNullable<AuditSettings['pictures']>): string[] => [
@@ -85,7 +107,8 @@ export function uxAudit(d: AuditDeps): Capability<AuditSettings> {
         'Checks accessibility: names, labels, contrast, target sizes, keyboard reach. This covers a part of WCAG 2.2 only.',
         ...(s.pictures ? pictureSteps(s.pictures) : []),
         `Follows no links, scrolls nothing, presses nothing${s.pictures ? ' and fills in nothing' : ', fills in nothing and takes no picture'}.`,
-        'Not covered: other window sizes, real key presses, user journeys, wording.',
+        ...(s.contentProfile || s.contentIcp ? ['Reviews English page content against the selected local audience, using visible evidence. Relevance and proposed changes go to human review.'] : []),
+        `Not covered: other window sizes, real key presses, user journeys${s.contentProfile || s.contentIcp ? '' : ', wording'}.`,
       ],
       localDrafts: ['Findings, with private data removed', REPORT_DRAFT, ...(s.pictures ? ['Pictures: the last 20 new ones for 7 days, approved ones for 180 days'] : [])],
       externalWrites: [],
@@ -128,7 +151,29 @@ export function uxAudit(d: AuditDeps): Capability<AuditSettings> {
       const locale = access.environment.locale;
       const facts = { build: sample.build, viewport: sample.viewport };
       const known = locale && LOCALE_RE.test(locale) ? { ...ctx, locale } : ctx;
-      return keep([...raw, ...checkObservations([...layout.results, ...access.results], facts, known)]);
+      const wordings: RawObservation[] = [];
+      if (settings.contentProfile || settings.contentIcp) {
+        const url = await d.tabUrl(tabId);
+        const profile = settings.contentProfile ?? (settings.contentIcp && await d.content?.icp(context.owner.projectId, settings.contentIcp));
+        if (signal.aborted) throw new AgentError('INVALID_STATE', 'The audit stopped before reading the content.');
+        if (!(await scope.check({ url, action: 'observe' })).ok || !(await d.domainAllowed(url))) throw refused ?? new AgentError('POLICY_BLOCKED', 'The page is outside the approved review scope.');
+        const page = profile ? await d.content?.read(tabId, url).catch(() => undefined) : undefined;
+        if (url !== await d.tabUrl(tabId)) throw new AgentError('INVALID_STATE', 'The page changed while its content was read.');
+        const map = page && await buildContentMap(page);
+        const reviewed = map && profile && await evaluate(map, profile);
+        if (map && reviewed?.ok) wordings.push(...toObservations(map, reviewed.evaluation, [], { ...known, url, build: sample.build, observedAt: now() })
+          .map((o) => ({ ...o, id: `${item.id}-${o.id}` })));
+        else wordings.push({
+          id: `${item.id}-content-coverage`, runId: ctx.runId, projectKey: ctx.projectKey, component: ctx.area,
+          rule: 'content-coverage', failureCondition: 'Content review unavailable', title: 'Content review unavailable',
+          basis: 'observed', url, ...facts, userState: ctx.userState, audience: ctx.audience,
+          expected: 'A readable page and configured audience', actual: reviewed && !reviewed.ok ? reviewed.message : profile ? 'The page content could not be read.' : 'The approved project ICP is unavailable or has no usable goals.',
+          steps: ['Open the approved page', 'Read visible content for the selected audience'], attempts: 0, failures: 0,
+          severity: { level: 'low', rationale: 'Content relevance still needs review.' }, impact: { blocksCriticalPath: false, accessibilityBarrier: false },
+          confidence: 'low', acceptanceTest: 'Run the review with a saved audience on a supported page.', observedAt: now(), evidence: [],
+        });
+      }
+      return keep([...raw, ...checkObservations([...layout.results, ...access.results], facts, known), ...wordings]);
     },
   };
 }
