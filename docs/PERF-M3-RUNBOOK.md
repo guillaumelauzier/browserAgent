@@ -180,6 +180,44 @@ Create the two helper scripts of the [appendix](#11-appendix-helper-scripts) in 
 
 The local synthetic counterpart runs `tests/perf/deterministic-entry.perf.test.ts` and `tests/perf/local-inference-entry.perf.test.ts` with `npx vitest run -c vitest.perf.config.ts --maxWorkers=1 --silent=false`. Copy the same test files and `tests/agent/formFixture.ts` to the baseline worktree and set `BROWSERAGENT_PERF_BASELINE=1` there so earlier work counts are recorded. Run the candidate with the variable unset. Repeat in reverse order when sharing a runner. Keep prompts, URLs, credentials, project names and source data out of shared measurement files.
 
+### Benchmark the installed build with the owner’s Ollama
+
+Run these commands from the candidate checkout. Use a dedicated test Chrome profile for each build and use the same local model already downloaded in Ollama. The fixture server uses port 4173. The Ollama model provider uses port 11434.
+
+```zsh
+export EV="$HOME/bia-perf-evidence"
+mkdir -p "$EV" && chmod 700 "$EV"
+CANDIDATE=$(git rev-parse HEAD)
+BASE=7d8cf28ccfbb48bc2a448ddff632150d1f1a2b66
+git worktree add --detach "$EV/baseline-build" "$BASE"
+git worktree add --detach "$EV/candidate-build" "$CANDIDATE"
+(cd "$EV/baseline-build" && npm ci && npm run build)
+(cd "$EV/candidate-build" && npm ci && npm run build)
+ollama --version
+ollama list
+curl -fsS http://127.0.0.1:11434/api/version
+node tests/e2e/server.mjs
+```
+
+1. In each Chrome profile, open `chrome://extensions`, enable Developer mode, and **Load unpacked** from that build’s `dist`. Compare the displayed build SHA with the worktree SHA. Follow [P6](#p6-extension-settings-for-every-run) and use only the loopback fixtures from [P7](#p7-synthetic-pages). Grant the requested access to those local hosts only.
+2. Disable panel warm-up in both profiles for the cold/warm comparison. Then, in a second terminal, run `ollama stop qwen3:8b` and `ollama ps` before each cold sample. Substitute your installed model tag in both Chrome and the command. Open the fixture and run the [simple interaction](#d1-simple-interaction) and [complex workflow](#d2-complex-workflow), then take warm samples while the model remains loaded. Capture the redacted **Copy performance report** after each run and check the visible result. Keep cold, warm, and user approval time separate. Repeat with warm-up enabled as its own comparison if you use it.
+3. For the multi-tab and prolonged runs, keep eight fixture tabs open in the test profile. Alternate read-only count queries and supervised form tasks for 30 minutes. Approve only the intended actions, check the result after each task, and stop one in-flight model request using the extension’s Stop control. Confirm the page and the task ledger before allowing later tasks. Sample Chrome and Ollama RSS every minute with Activity Monitor or `ps -o rss= -p <test-process-pid>`. Review at least 20 successful samples for p50 and p95 and report refused or failed tasks separately.
+4. Save the baseline and candidate evidence outside GitHub. Include the exact build, model digest, quantization and context, verified outcomes, timings, peak memory, and throttling or swap observations. The standby server recovery cases for Ollama and llama.cpp have their own [local recovery checklist](LOCAL-RECOVERY-VALIDATION.md).
+
+### Reproduce the Chromium fixture comparison
+
+This diagnostic bundles the production DOM inspector and provider preflight code from each checkout. It opens synthetic documents in disposable Chromium, simulates local metadata responses and exports only timing/count summaries and evidence digests. The full installed-extension fixture suite is `npm run bench:workloads`. It includes cold worker restart, mixed-project load, and slow-provider/Stop scenarios.
+
+```zsh
+npx playwright install chromium
+node scripts/bench-dom-preflight.mjs "$EV/baseline-build" "$EV/dom-preflight-before.json"
+node scripts/bench-dom-preflight.mjs "$EV/candidate-build" "$EV/dom-preflight-after.json"
+npm run bench:workloads -- --out "$EV/installed-fixtures.json"
+```
+
+Compare the evidence digests before comparing timings. Cold DOM figures are a first scan per document. The warm series includes 36 scans per form, 100 replacements with ref retention measured within the fixture run, and 26 timed batches across eight tabs. The multi-tab memory value is Chromium’s per-tab JavaScript heap after collection. It does not measure total Chrome RSS or Metal allocations.
+
+
 ## 4. Section A: Ollama server checks per model
 
 These checks call Ollama's native API directly, so they work before PERF-02 lands. They answer the research note's open questions (§2.4): cached prompt count, backend, `think` honoured, default context.

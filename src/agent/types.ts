@@ -481,6 +481,8 @@ export interface CallFold {
   inFlight: number;
   /** Requests that retried the previous request (correction round, or reasoning-budget retry): each has its own record. */
   retried: number;
+  /** Time in retry requests. Absent when a legacy fold omitted timing for earlier retries. */
+  retryRequestMs?: number;
   /** Resends inside the provider (timeout, network, HTTP 429/5xx): no record of their own; their time is in their request's. */
   resends: number;
   /** Sum of request durations (in-flight requests up to now). */

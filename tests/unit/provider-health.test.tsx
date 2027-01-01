@@ -98,6 +98,12 @@ describe('Ollama probe: running, origin, model, capabilities', () => {
     expect(slow.problems[0]).toMatch(/did not answer within/);
   });
 
+  it('preserves a preflight timeout as a timeout for the recovery supervisor', async () => {
+    const s = server({ 'GET /api/tags': 'hang' });
+    const h = new ProviderHealth({ getConfig: async () => ({ baseUrl: OLLAMA, model: 'qwen3:8b' }) as ModelProviderConfig, fetchFn: s.fetchFn, timeoutMs: 20 });
+    await expect(h.preflight()).rejects.toMatchObject({ details: { preflight: true, reason: 'timeout' } });
+  });
+
   it('missing model: the pull command and what is installed; no model chosen: pick one', async () => {
     const p = await probeProvider({ baseUrl: OLLAMA, model: 'qwen3:14b' }, server(healthy).fetchFn);
     expect(p.status).toBe('model_missing');

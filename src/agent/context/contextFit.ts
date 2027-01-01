@@ -70,10 +70,11 @@ export interface ContextFit {
   keptChars: number;
 }
 
-/** Where one untrusted block lives: message index, text part index (-1 for string content), block index in that text. */
+/** Where one untrusted block lives: message index, text part index (-1 for string content), and the starting offset of the body. */
 interface Slot {
   msg: number;
   part: number;
+  start: number;
   block: number;
   body: string;
 }
@@ -85,19 +86,30 @@ function slotsOf(messages: readonly ChatMessage[]): Slot[] {
     const texts: [number, string][] = typeof m.content === 'string' ? [[-1, m.content]] : (m.content ?? []).flatMap((p, i): [number, string][] => (p.type === 'text' ? [[i, p.text]] : []));
     for (const [part, text] of texts) {
       let block = 0;
-      for (const match of text.matchAll(BLOCK)) out.push({ msg, part, block: block++, body: match[1]! });
+      for (const match of text.matchAll(BLOCK)) {
+        const start = match.index! + UNTRUSTED_OPEN.length + 1;
+        out.push({ msg, part, start, block: block++, body: match[1]! });
+      }
     }
   });
   return out;
 }
 
-/** Replaces the bodies of the given blocks in one text (by block index). */
-function rewrite(text: string, bodies: ReadonlyMap<number, string>): string {
-  let i = 0;
-  return text.replace(BLOCK, (whole: string) => {
-    const next = bodies.get(i++);
-    return next === undefined ? whole : `${UNTRUSTED_OPEN}\n${next}\n${UNTRUSTED_CLOSE}`;
-  });
+interface Edit {
+  start: number;
+  end: number;
+  body: string;
+}
+
+/** Replace just the bodies, using the offsets from this pass instead of scanning the text again. */
+function rewrite(text: string, edits: Edit[]): string {
+  let end = 0;
+  let out = '';
+  for (const edit of edits.sort((a, b) => a.start - b.start)) {
+    out += text.slice(end, edit.start) + edit.body;
+    end = edit.end;
+  }
+  return out + text.slice(end);
 }
 
 /**
@@ -120,7 +132,7 @@ export function fitToContext(messages: readonly ChatMessage[], tools: readonly T
     let overflow = fittedTokens - budgetTokens;
     if (overflow <= 0) break;
     const slots = slotsOf(current).sort((a, b) => b.body.length - a.body.length);
-    const edits = new Map<string, Map<number, string>>(); // "msg:part" -> block -> new body
+    const edits = new Map<string, Edit[]>(); // "msg:part" -> body replacements
     for (const s of slots) {
       if (overflow <= 0) break;
       const body = s.body;
@@ -137,7 +149,10 @@ export function fitToContext(messages: readonly ChatMessage[], tools: readonly T
       } else keptChars -= body.length; // compressed again: replace its earlier kept size
       keptChars += r.text.length;
       overflow -= tokens - estimateTokens(r.text);
-      (edits.get(key) ?? edits.set(key, new Map()).get(key)!).set(s.block, r.text);
+      const edit = { start: s.start, end: s.start + body.length, body: r.text };
+      const part = edits.get(key);
+      if (part) part.push(edit);
+      else edits.set(key, [edit]);
     }
     if (!edits.size) break;
     current = current.map((m, i) => {

@@ -2012,10 +2012,21 @@ export class ExecutionOrchestrator {
     throw new AgentError('INVALID_STATE', 'The page was not read.');
   }
 
+  /** Background DOM evidence takes browser time without consuming an action or a model decision. */
+  private async observeBrowser(task: TaskRecord, ...args: Parameters<OrchestratorDeps['executeAction']>): Promise<ActionResult> {
+    const start = this.now();
+    const result = await this.d.executeAction(...args);
+    const m = metricsOf(task);
+    const approvalMs = result.approvalWaitMs ?? 0;
+    (m.stages ??= { planningMs: 0, inferenceMs: 0, browserMs: 0 }).browserMs += Math.max(0, this.now() - start - approvalMs);
+    if (approvalMs > 0) m.actionApprovalMs = (m.actionApprovalMs ?? 0) + approvalMs;
+    return result;
+  }
+
   /** A snapshot of the task's tab to resolve a named target: an observation, like the one before every decision. */
   private async nativeSnapshot(task: TaskRecord, ordered = false): Promise<PageSnapshot | undefined> {
     // `ordered`: document order (as domSnapshot), for a click whose duplicates the owner may settle by position.
-    const snap = await this.d.executeAction(this.bindTab(task, { type: 'snapshot', maxElements: ordered ? 2000 : NATIVE_SNAPSHOT_MAX, ...(ordered && { includeHidden: true }) }), ...this.shared(task));
+    const snap = await this.observeBrowser(task, this.bindTab(task, { type: 'snapshot', maxElements: ordered ? 2000 : NATIVE_SNAPSHOT_MAX, ...(ordered && { includeHidden: true }) }), ...this.shared(task));
     if (!snap.success || !snap.result) return undefined;
     const page = snap.result as PageSnapshot;
     task.currentUrl = page.url;
@@ -2749,7 +2760,7 @@ export class ExecutionOrchestrator {
 
   /** The number the page shows for a counter label now: visible text first, then a control with that name. */
   private async readCounterNow(task: TaskRecord, label: string, snap: PageSnapshot | undefined): Promise<CounterRead> {
-    const read = await this.d.executeAction(this.bindTab(task, { ...FIND_TEXT_READ })).catch(() => undefined);
+    const read = await this.observeBrowser(task, this.bindTab(task, { ...FIND_TEXT_READ })).catch(() => undefined);
     const page = read?.success ? (read.result as PageInspection) : undefined;
     return readCounter(label, page?.text, snap?.elements ?? []);
   }
@@ -3089,7 +3100,7 @@ export class ExecutionOrchestrator {
   private async domSnapshot(task: TaskRecord, ordered = false, o: { fresh?: boolean; waitMs?: number } = {}): Promise<PageSnapshot | undefined> {
     const control = controlStep(task);
     const query = control !== undefined || ordered;
-    const snap = await this.d.executeAction(this.bindTab(task, { type: 'snapshot', maxElements: query ? 2000 : 500, ...(query && { includeHidden: true }) }), ...(o.fresh ? [] : this.shared(task, o.waitMs)));
+    const snap = await this.observeBrowser(task, this.bindTab(task, { type: 'snapshot', maxElements: query ? 2000 : 500, ...(query && { includeHidden: true }) }), ...(o.fresh ? [] : this.shared(task, o.waitMs)));
     if (!snap.success) return undefined;
     const p = snap.result as PageSnapshot;
     if (control) {
@@ -3208,7 +3219,7 @@ export class ExecutionOrchestrator {
       }
       if (action.type === 'inspectPage' && !action.include?.length && tabInfoOnly(scope)) {
         // Title and address come from the browser's own tab record: no page access, no content script, no model.
-        const t0 = this.now();
+        const t0 = readStartedAt;
         this.addLog(task, 'action', `Read the tab's ${scope.parts!.includes('title') && scope.parts!.includes('url') ? 'title and address' : scope.parts!.includes('title') ? 'title' : 'address'} (from the browser; read-only)`, key);
         const page: PageInspection = { url: tab.url, title: tab.title };
         task.stats.actions++;
@@ -3494,7 +3505,7 @@ export class ExecutionOrchestrator {
     const pre = pointToAction(d, look);
     if ('refused' in pre) return pre;
     const shot = look!;
-    const snap = await this.d.executeAction({ type: 'snapshot', viewportOnly: true, maxElements: 300, ...(task.tabId !== undefined && { tabId: task.tabId }) });
+    const snap = await this.observeBrowser(task, { type: 'snapshot', viewportOnly: true, maxElements: 300, ...(task.tabId !== undefined && { tabId: task.tabId }) });
     if (!snap.success) return { refused: `The page could not be read to check the point: ${snap.error?.message ?? 'failed'}` };
     const consent = await this.screenshotConsent();
     const tabId = task.tabId ?? -1;
@@ -3534,7 +3545,7 @@ export class ExecutionOrchestrator {
       return { refused: `Local OCR could not read the page: ${e instanceof Error ? e.message : String(e)}` };
     }
     this.addLog(task, 'info', `Local OCR (${loc.engine.name} ${loc.engine.version}, on this device; the screenshot was not sent anywhere): ${loc.tokens} text item(s) read, ${loc.candidates.length} match(es) for the requested text${loc.redacted ? `; ${loc.redacted} sensitive area(s) blacked out first` : ''}.`, key);
-    const snap = await this.d.executeAction({ type: 'snapshot', viewportOnly: true, maxElements: 300, ...(task.tabId !== undefined && { tabId: task.tabId }) });
+    const snap = await this.observeBrowser(task, { type: 'snapshot', viewportOnly: true, maxElements: 300, ...(task.tabId !== undefined && { tabId: task.tabId }) });
     if (!snap.success) return { refused: `The page could not be read to check the text position: ${snap.error?.message ?? 'failed'}` };
     const r: VisualResolution = resolveVisualTarget({
       query: d.text,
@@ -3596,7 +3607,9 @@ export class ExecutionOrchestrator {
       if (handle.stop || handle.pause) delete task.inFlight;
       this.checkSignals(task, handle);
     }
+    const dispatchAt = this.now();
     let result = Object.keys(opts).length ? await this.d.executeAction(action, opts) : await this.d.executeAction(action);
+    const dispatchMs = Math.max(0, this.now() - dispatchAt);
     if (action.type === 'listTabs' && result.success) {
       result.result = visibleTabs(task, result.result as TabInfo[], action.tabId);
     }
@@ -3612,7 +3625,7 @@ export class ExecutionOrchestrator {
     const approvalMs = result.approvalWaitMs;
     if (approvalMs !== undefined) m.actionApprovalMs = (m.actionApprovalMs ?? 0) + approvalMs;
     // The controller's duration ends before the wait for the new page (#279), which is browser time too.
-    const browserMs = approvalMs === undefined ? ms : Math.max(0, result.durationMs - approvalMs) + settleMs;
+    const browserMs = (approvalMs === undefined ? dispatchMs : Math.max(0, result.durationMs - approvalMs)) + settleMs;
     (m.stages ??= { planningMs: 0, inferenceMs: 0, browserMs: 0 }).browserMs += browserMs;
     m.tools.maxMs = Math.max(m.tools.maxMs, ms);
     if (!result.success) m.tools.failures++;
@@ -3754,7 +3767,7 @@ export class ExecutionOrchestrator {
     if (task.spec?.outputs?.length) ctx.outputs = task.spec.outputs.map((key) => ({ key, done: task.variables[key] !== undefined && task.variables[key] !== null && task.variables[key] !== '' }));
     // Observing is not an "action" for budgets or stats.
     // At least 200 are read (as before), more when the profile lists more, so a larger limit has elements to rank.
-    const snap = await this.d.executeAction(this.bindTab(task, { type: 'snapshot', maxElements: Math.max(200, maxElements ?? 0) }));
+    const snap = await this.observeBrowser(task, this.bindTab(task, { type: 'snapshot', maxElements: Math.max(200, maxElements ?? 0) }));
     if (snap.success) {
       const p = snap.result as PageSnapshot;
       ctx.page = { url: p.url, title: p.title, elements: p.elements, headings: p.headings, truncated: p.truncated, frames: p.frames };
