@@ -26,7 +26,7 @@ The modules never open a page, contact an employer or submit anything on their o
 
 Of the form itself nothing is saved except the application record described below. The activity timeline, the audit log and the log keep that a field was filled in and on which site, never the answer or the page's content (`confidential` in [`BrowserController.ts`](../src/browser/BrowserController.ts)). If the policy asks for approval of a sensitive field, that prompt does show the answer.
 
-Jobs stay in the open page. They are not saved, and closing the page forgets them. Preferences (place, pay, excluded employers) have no fields yet, so they do not affect the order.
+Jobs stay in the open page. They are not saved, and closing the page forgets them. Local ranking preferences let you compare location, work arrangement and minimum annual pay in a selected currency, and leave an employer out. Published pay remains in its original units. The job card names the source and parsing locale and shows the listing’s published application address. A saved CV or cover letter can be rebuilt in the editable draft form from the current verified facts and file versions.
 
 | Fact | Used for matching | Used as a form answer |
 |---|---|---|
@@ -45,7 +45,7 @@ A short fact ("Python, 5 years", "German B2") counts as evidence for a requireme
 
 - A salary without an amount ("competitive", "nach Vereinbarung") has no numbers. It is never zero. Hourly, daily and weekly pay is kept as published and not converted to a year.
 - A bare "$" gives no currency, except on a Canadian listing. It then reads as CAD, marked as assumed, and never decides a salary preference.
-- "03/04/2027" stays unread in North American locales. An impossible date stays unread everywhere.
+- "03/04/2027" stays unread in Canadian English and French and in US locales. An impossible date stays unread everywhere.
 - Work eligibility is never decided. Requirements about permits and visas always go to the owner. A listing that says nothing about sponsorship is shown as exactly that.
 
 **Languages.** Dates, salary periods, requirement headings, remote wording and deadlines are read in English, German, French, Italian and Arabic.
@@ -145,7 +145,7 @@ The supported sources, their markets and sites come from the [registry](../src/i
 | Canada | 5 | 1 | 3 |
 | UAE | 5 | 1 | 5 |
 
-"Tested" means the general formats, **not a provider's real pages or export files**. Domains come from general knowledge and were not opened. The two renames come from public reports, not from the sites.
+"Tested" means the general formats, **not a provider's real pages or export files**. The Applications panel derives parsing conventions from the selected market and an optional copied address. A recognized regional origin from another market is flagged for correction. The owner can choose the listing language and region explicitly for copied material. The policy evidence in the registry records located official links. Authentication, quotas and automation permissions remain pending owner review. The two renames come from public reports, not from the sites.
 
 - **Pages.** `assessPage` refuses unknown and look-alike domains, a redirect away from the source, throttling, a human check, a closed listing and server errors. It never retries. A former name is recorded under the board that serves the page.
 - **Employer check.** After a redirect to an application system, `verifyEmployerPage` needs an origin approved for this job, the employer's name, and the role or requisition.

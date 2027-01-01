@@ -24,6 +24,7 @@ const LANGUAGE_NAMES: Record<string, string[]> = {
   ar: ['Arabic', 'Arabisch', 'arabe', 'arabo', 'العربية'],
 };
 const NATIVE = /\b(?:native|mother tongue|muttersprach\w*|langue maternelle|lengua materna|nativ[oa])\b/;
+const QUALIFIER = /^(?:no|not|without|learning|beginner|kein\w*|ohne|sans|pas de|nessun\w*|sin|لا|بدون)\s/u;
 const YEARS = /(\d{1,2})\s*\+?\s*(?:years?|yrs?|jahren?|ans?|annees?|anos?)(?![\p{L}])/gu;
 const DETAIL = /\b[ABC][12]\b|\b\d{1,2}\s*\+?\s*(?:years?|yrs?|Jahren?|ans?|années?|años?)(?:\s+(?:of\s+)?(?:experience|Erfahrung|d'expérience|de experiencia))?(?![\p{L}])/giu;
 /** Longer pieces are statements, not names of a skill. */
@@ -35,7 +36,7 @@ export function matchFacts(view: Pick<CandidateView, 'facts'>): MatchFact[] {
   return view.facts.flatMap((f): MatchFact[] => {
     const kind = EVIDENCE[f.kind];
     if (!kind) return [];
-    const texts = Object.values(f.texts);
+    const texts = Object.values(f.texts).filter((text) => !QUALIFIER.test(fold(text)));
     const flat = fold(texts.join('\n'));
     const base = { id: f.id, kind, verified: !f.problem };
     if (kind === 'language') {
@@ -53,7 +54,10 @@ export function matchFacts(view: Pick<CandidateView, 'facts'>): MatchFact[] {
     const names = kind === 'experience' ? [] : texts.flatMap((t) => t.split(/[,;|•·():]|\s[–-]\s/)).map((p) => p.replace(DETAIL, ' ').replace(/\s+/g, ' ').trim()).filter((p) => /\p{L}/u.test(p) && p.split(' ').length <= NAME_WORDS);
     const years = kind === 'experience' ? undefined : only([...flat.matchAll(YEARS)].map((m) => Number(m[1])));
     const [value = '', ...aliases] = [...new Set(names)];
-    return [{ ...base, value, aliases, keywords: [...words(texts.join('\n'))].filter((w) => /\p{L}/u.test(w)), ...(years && { years }) }];
+    // A duration in a multi-skill fact cannot be attributed to all the named skills.
+    const distinctWithinWording = texts.some((text) => text.split(/[,;|•·]/)
+      .map((part) => part.replace(DETAIL, '').trim()).filter((part) => /\p{L}/u.test(part)).length > 1);
+    return [{ ...base, value, aliases, keywords: [...words(texts.join('\n'))].filter((w) => /\p{L}/u.test(w)), ...(years && !distinctWithinWording && { years }) }];
   });
 }
 

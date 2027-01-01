@@ -52,6 +52,24 @@ describe('priority sources', () => {
     expect(l).toMatchObject(expected);
     expect(l.provenance).toMatchObject({ sourceId: id, market, retrievedAt: at });
   });
+  it.each([
+    ['europe', 'https://fr.indeed.com/viewjob?jk=synthetic', 'fr-FR', '2027-04-03'],
+    ['switzerland', 'https://ch.indeed.com/viewjob?jk=synthetic', 'de-CH', '2027-04-03'],
+    ['canada', 'https://emplois.ca.indeed.com/viewjob?jk=synthetic', 'fr-CA', undefined],
+    ['uae', 'https://ae.indeed.com/viewjob?jk=synthetic', 'en-AE', '2027-04-03'],
+  ] as const)('uses the %s region when the same provider is selected', (market, url, locale, date) => {
+    const content = 'Title: Synthetic Analyst\nEmployer: Example Analytics\nDeadline: 03/04/2027';
+    const result = importListings({ source: source('indeed'), content, market, retrievedAt: at, url });
+    expect(result.rejected).toEqual([]);
+    expect(result.listings[0]?.provenance.locale).toBe(locale);
+    expect(result.listings[0]?.deadline.dates).toEqual(date ? [date] : []);
+    if (market !== 'canada') {
+      const wrong = importListings({ source: source('indeed'), content, market: 'canada', retrievedAt: at, url });
+      expect(wrong.listings).toEqual([]);
+      expect(wrong.rejected[0]?.reason).toMatch(/another market/);
+    }
+  });
+
   it('cover exactly the pairings of the registry', () => {
     const registered = REGISTRY.map((p) => `${p.provider}/${p.market}`).sort();
     expect(PAIRS.map(([id, m]) => `${id}/${m}`).sort()).toEqual(registered);

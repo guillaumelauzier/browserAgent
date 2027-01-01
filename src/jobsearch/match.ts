@@ -4,7 +4,7 @@
  * mention it, never that the owner lacks it. Work eligibility is not decided.
  */
 import { fold, yearly, type Salary } from './locale';
-import { employerKey, type JobListing } from './listing';
+import { employerKey, languagesOf, type JobListing } from './listing';
 import type { JobGroup } from './duplicates';
 
 /** What matching reads of a candidate fact. The profile (#342) is turned into this by the Applications page. */
@@ -58,6 +58,7 @@ export interface JobMatch {
   open: string[];
 }
 
+const LANGUAGES: Record<string, string> = { en: 'English', fr: 'French', de: 'German', it: 'Italian', ar: 'Arabic' };
 const LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
 const levelOf = (l: string | undefined) => (l && /native|mutter|matern|madre/i.test(fold(l)) ? 6 : l ? LEVELS.indexOf(l.toUpperCase()) + 1 : 0);
 
@@ -77,7 +78,7 @@ export function prepareProfile(facts: readonly MatchFact[]): Term[] {
   ]);
 }
 
-const YEARS = /(\d{1,2})\s*\+?\s*(?:years?|yrs?|jahren?|ans?|annees?|anni)(?![\p{L}])|(\d{1,2})\s*(?:سنوات|سنة)/u;
+const YEARS = /(\d{1,2})\s*\+?\s*(?:years?|yrs?|jahren?|ans?|annees?|anni)(?![\p{L}])|(\d{1,2})\s*(?:سنوات|سنة)/gu;
 const ALTERNATIVE = /\b(?:or|oder|ou|o|bzw)\b|\//;
 const NEGATIVE = /\b(?:no|not|without|kein\w*|nicht|ohne|pas|sans|non|senza)\b/;
 
@@ -96,14 +97,23 @@ function checkRequirement(text: string, kind: RequirementResult['kind'], all: re
   }
   if (!verified.length) return result('uncertain', 'Only facts you have not confirmed mention this.');
   if (NEGATIVE.test(flat)) return result('uncertain', 'The requirement is phrased with a negation.');
-  const years = Number(YEARS.exec(flat)?.slice(1).find(Boolean) ?? 0);
+  const durations = [...flat.matchAll(YEARS)].map((hit) => Number(hit.slice(1).find(Boolean)));
+  const levels = [...flat.matchAll(/\b([abc][12])\b/g)].map((hit) => hit[1]!);
+  if (new Set(durations).size > 1 || new Set(levels).size > 1) {
+    return result('uncertain', 'Several durations or levels appear. Check which requirement each one qualifies.');
+  }
+  if ((durations.length || levels.length) && ALTERNATIVE.test(flat)) {
+    return result('uncertain', 'Check which duration or level applies to each alternative.');
+  }
+  const years = durations[0];
   if (years) {
     const own = Math.max(0, ...verified.map((f) => f.years ?? 0));
     if (!own) return result('uncertain', `Asks for ${years} years; your profile states no duration.`);
     if (own < years) return result('no_evidence', `Asks for ${years} years; your profile shows ${own}.`);
   }
   const language = verified.find((f) => f.kind === 'language');
-  const wanted = /\b([abc][12])\b/.exec(flat)?.[1];
+  const wanted = levels[0];
+  if (wanted && !language) return result('uncertain', 'No verified language fact establishes the requested level.');
   if (language && wanted) {
     if (!levelOf(language.level)) return result('uncertain', `Asks for ${wanted.toUpperCase()}; your profile states no level.`);
     if (levelOf(language.level) < levelOf(wanted)) return result('no_evidence', `Asks for ${wanted.toUpperCase()}; your profile shows ${language.level}.`);
@@ -156,6 +166,11 @@ export function matchJob(group: JobGroup, terms: readonly Term[], preferences: J
   const l = group.primary;
   // Entries in two languages repeat the requirements; those of the richest entry are used.
   const requirements = l.requirements.map((r) => checkRequirement(r.text, r.kind, terms));
+  for (const language of l.languages) {
+    if (l.requirements.some((r) => languagesOf(r.text).some((item) => item.code === language.code))) continue;
+    const label = LANGUAGES[language.code];
+    if (label) requirements.push(checkRequirement([label, language.level].filter(Boolean).join(' '), 'unclear', terms));
+  }
   const covered = fold(l.requirements.map((r) => r.text).join('\n'));
   for (const skill of l.skills) if (!boundary(skill).test(covered)) requirements.push({ ...checkRequirement(skill, 'unclear', terms) });
   const prefs = preferencesOf(l, preferences);
