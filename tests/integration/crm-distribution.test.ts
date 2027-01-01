@@ -1,6 +1,7 @@
 /** Project worksheets for any approved destination set (#360). Synthetic data only. */
 import { describe, expect, it } from 'vitest';
 import { MAX_DESTINATIONS, planProjects, type Candidate, type DestinationSpec, type ProjectAccess } from '../../src/crm/distribution';
+import { rowHash } from '../../src/crm/plan';
 import { CrmSyncEngine } from '../../src/crm/sync';
 import { CrmStore, memoryArea } from '../../src/crm/store';
 import { AgentError } from '../../src/shared/types/results';
@@ -73,6 +74,23 @@ const lost = () => { throw new AgentError('TIMEOUT', 'Google Sheets did not resp
 const SCALE_MS = 30_000;
 
 describe('project worksheets (#360)', () => {
+  it('does not equate any non-white format with the approved missing-field grey', async () => {
+    const w = world(2);
+    const contact = w.candidates[1]!;
+    delete contact.phone;
+    w.hooks.after = () => {
+      const header = w.tabs[0]!.sheet.values(1);
+      const phone = w.tabs[0]!.sheet.cell(2, header.indexOf('Phone') + 1);
+      phone.backgroundStyle = { red: 0.4, green: 0.3, blue: 0.2 };
+      throw new AgentError('TIMEOUT', 'Synthetic disconnect after applying values.', true);
+    };
+    const job = await w.preview();
+    expect((await w.run(job)).status).toBe('needs_reconciliation');
+    const done = await w.engine.reconcile(job.id);
+    expect(done.distribution?.report?.[0]).toMatchObject({ verified: 0, different: 1 });
+    expect(w.commits).toHaveLength(1);
+  });
+
   it.each([17, 1000])('routes %i contacts to five projects with their own layouts, and a second run changes nothing', async (n) => {
     const w = world(n);
     const job = await w.preview();
@@ -109,6 +127,27 @@ describe('project worksheets (#360)', () => {
     expect(w.commits).toHaveLength(writes);
     expect(w.snapshot()).toEqual(before);
   }, SCALE_MS);
+
+  it.each(['before preview', 'before approval'])('withholds a route when its source classification changes %s', async (when) => {
+    const w = world(2, ['Atlas']);
+    w.source.cell(1, 4).value = 'Role';
+    w.source.cell(3, 4).value = 'Engineer';
+    const candidate = w.candidates[1]!;
+    candidate.sourceEvidence = { fields: ['role'], hash: rowHash(['Engineer']) };
+    const plan = await planProjects(w.access, SOURCE, ['Atlas'], [candidate]);
+    if (when === 'before preview') w.source.cell(3, 4).value = 'Accountant';
+    const job = await w.engine.preview({ ...schema, columns: { ...schema.columns, role: 'Role' } }, [
+      { contactId: candidate.contactId, keys: [candidate.contactId], values: { email: candidate.email, phone: candidate.phone } },
+    ], plan);
+    if (when === 'before preview') {
+      expect(job.distribution?.projects[0]).toMatchObject({ routes: [], withheld: [{ source: 3, kind: 'conflict' }] });
+    } else {
+      w.source.cell(3, 4).value = 'Accountant';
+      const result = await w.run(job);
+      expect(result.distribution?.state).not.toBe('verified');
+    }
+    expect(w.commits).toEqual([]);
+  });
 
   it('uses the segment given for a worksheet instead of its title', async () => {
     const w = world(4, [{ title: 'Ember', segment: 'Atlas' }]);

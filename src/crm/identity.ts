@@ -25,6 +25,15 @@ export function identityKeys(crmId: string | undefined, profileUrl: string | und
   return keys;
 }
 
+/** Common keys do not authorize a match when another key of the same kind conflicts. */
+export function identityKeysDisagree(a: readonly string[], b: readonly string[]): boolean {
+  return ['crm:', 'li:'].some((prefix) => {
+    const left = a.filter((k) => k.startsWith(prefix));
+    const right = b.filter((k) => k.startsWith(prefix));
+    return !!left.length && !!right.length && (!left.every((k) => right.includes(k)) || !right.every((k) => left.includes(k)));
+  });
+}
+
 /** The primary stable ID: CRM ID first, profile second. Undefined when the row has neither. */
 export function contactIdFor(crmId: string | undefined, profileUrl: string | undefined): string | undefined {
   return identityKeys(crmId, profileUrl)[0];

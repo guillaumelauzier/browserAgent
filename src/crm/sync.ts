@@ -24,12 +24,12 @@
  *   (spreadsheet ID + sheet ID): a job previewed on one worksheet is never
  *   approved, run, resumed or reconciled against another.
  */
-import { nextProjectBatch, reportProjects, type Distribution, type ProjectAccess } from './distribution';
+import { identityKeys, identityKeysDisagree } from './identity';
+import { matchesSourceEvidence, nextProjectBatch, reportProjects, type Distribution, type ProjectAccess } from './distribution';
 import { AgentError } from '../shared/types/results';
 import { MAX_TABLE_COLS } from '../integrations/table/types';
 import type { ColumnDrift } from '../jobs/columns';
 import { formatApplied, guardClears, planFilledClears, planFormatting, toSheetsRequests, updateOwnership, type FormatOp, type OwnedFormat } from './formatting';
-import { identityKeys } from './identity';
 import { approvedChanges, diffRow, findRow, indexRows, rowFingerprint, rowIdentityKeys, sheetBindingKey, type FieldApproval, type FieldChange, type RowPlan } from './plan';
 import { describeSchemaProblem, detectHeaderDrift, lastColumn, resolveSchema, type ColumnIndexes, type CrmSchema } from './schema';
 import { classifyFailure, padCells, type CellValueWrite, type CrmSheetsTransport, type FailureKind, type RowSpan } from './transport';
@@ -114,7 +114,7 @@ export interface SyncJob {
   indexes: ColumnIndexes;
   lastCol: number;
   plans: JobPlan[];
-  issues: { contactId: string; problem: 'duplicate' | 'missing_row' }[];
+  issues: { contactId: string; problem: 'duplicate' | 'missing_row' | 'identity_conflict' }[];
   duplicates: number[][];
   approvals: FieldApproval[];
   approveFormatting: boolean;
@@ -317,19 +317,44 @@ export class CrmSyncEngine {
     const plans: JobPlan[] = [];
     const issues: SyncJob['issues'] = [];
     const appends: AppendPlan[] = [];
+    const heldRoutes = new Map<string, string>();
+    const sourceRoutes = new Map<string, Distribution['projects'][number]['routes']>();
+    for (const project of distribution?.projects ?? []) {
+      for (const route of project.routes) {
+        const existing = sourceRoutes.get(route.contactId);
+        if (existing) existing.push(route);
+        else sourceRoutes.set(route.contactId, [route]);
+      }
+    }
     for (const p of proposals) {
       const hit = findRow(index, p.keys);
       if (p.selected && (!hit || hit === 'duplicate' || hit.row !== p.selected.row || rowFingerprint(hit.cells) !== p.selected.hash))
         throw new AgentError('INVALID_STATE', 'Selected rows changed during review. Import and select again.', false);
       if (hit === 'duplicate') {
+        heldRoutes.set(p.contactId, 'The source contact could not be matched by its approved identifiers.');
         issues.push({ contactId: p.contactId, problem: 'duplicate' });
         continue;
       }
       if (!hit) {
+        heldRoutes.set(p.contactId, 'The source contact could not be matched by its approved identifiers.');
         issues.push({ contactId: p.contactId, problem: 'missing_row' });
         const plan = appendPlan(p, indexes);
         if (plan) appends.push(plan);
         continue;
+      }
+      if (identityKeysDisagree(p.keys, hit.keys)) {
+        heldRoutes.set(p.contactId, 'The source contact could not be matched by its approved identifiers.');
+        issues.push({ contactId: p.contactId, problem: 'identity_conflict' });
+        continue;
+      }
+      const routes = sourceRoutes.get(p.contactId) ?? [];
+      if (routes.some((route) => route.source !== hit.row || !matchesSourceEvidence(route, hit.cells, indexes))) {
+        heldRoutes.set(p.contactId, 'The source profile or classification evidence changed. Import again before routing this contact.');
+        continue;
+      }
+      for (const route of routes) {
+        route.sourceKeys = hit.keys;
+        route.greys = route.greys?.filter((key) => isEmptyCell(hit.cells[(indexes[key] ?? 0) - 1]));
       }
       const cells = padCells(hit.cells, lastCol);
       const changes = diffRow(cells, indexes, p.values);
@@ -349,7 +374,14 @@ export class CrmSyncEngine {
       createdAt: now,
       updatedAt: now,
       status: 'awaiting_approval',
-      ...(distribution && { distribution }),
+      ...(distribution && { distribution: {
+        ...distribution,
+        projects: distribution.projects.map((project) => ({
+          ...project, routes: project.routes.filter((route) => !heldRoutes.has(route.contactId)),
+          withheld: [...(project.withheld ?? []), ...project.routes.filter((route) => heldRoutes.has(route.contactId)).map((route) =>
+            ({ contactId: route.contactId, source: route.source, kind: 'conflict' as const, detail: heldRoutes.get(route.contactId)! }))],
+        })),
+      } }),
       sheetKey: this.sheetKey,
       headerRow: schema.headerRow,
       headerSnapshot: header.slice(0, lastCol),
@@ -382,10 +414,13 @@ export class CrmSyncEngine {
     await this.assertBound(job, 'write');
     if (job.distribution) {
       const routed = new Set(job.distribution.projects.flatMap(p => p.routes.map(r => r.contactId)));
-      for (const p of job.plans) if (routed.has(p.contactId) && p.changes.some(c =>
-        (c.key === 'email' || c.key === 'phone') && c.kind === 'fill' &&
-        !approvals.some(a => a.contactId === p.contactId && a.key === c.key && a.approved === true)))
-        throw new AgentError('INVALID_STATE', 'Approve the matched contact fills or preview without project distribution.', false);
+      for (const p of job.plans) {
+        if (!routed.has(p.contactId)) continue;
+        const chosen = approvedChanges(p, approvals);
+        if (p.changes.some((c) => (c.key === 'email' || c.key === 'phone') && c.kind !== 'unchanged' && !chosen.includes(c))) {
+          throw new AgentError('INVALID_STATE', 'Approve the matched contact changes or preview without project distribution.', false);
+        }
+      }
     }
     job.approvals = approvals.map((a) => ({ contactId: a.contactId, key: a.key, approved: a.approved === true, ...(a.allowOverwrite === true && { allowOverwrite: true }) }));
     job.approveFormatting = opts.formatting === true;
@@ -398,6 +433,9 @@ export class CrmSyncEngine {
   async cancel(jobId: string): Promise<SyncJob> {
     const job = await this.mustGet(jobId);
     if (job.distribution?.state === 'pending') throw new AgentError('INVALID_STATE', 'Check the project write before discarding.', false);
+    if (job.intents.some((intent) => intent.status === 'pending' || intent.status === 'uncertain')) {
+      throw new AgentError('INVALID_STATE', 'Check the sheet (reconcile) before discarding this sync.', false);
+    }
     if (job.status === 'running') throw new AgentError('INVALID_STATE', 'Pause the sync first.', false);
     job.status = 'cancelled';
     return this.save(job);
@@ -423,7 +461,7 @@ export class CrmSyncEngine {
 
   async resume(jobId: string): Promise<SyncJob> {
     const job = await this.mustGet(jobId);
-    if (job.status === 'needs_reconciliation') throw new AgentError('INVALID_STATE', 'Reconcile the uncertain write first.', false);
+    if (job.status === 'needs_reconciliation' || job.intents.some((intent) => intent.status === 'pending' || intent.status === 'uncertain')) throw new AgentError('INVALID_STATE', 'Reconcile the uncertain write first.', false);
     if (job.status !== 'paused' && job.status !== 'blocked' && job.status !== 'ready') throw new AgentError('INVALID_STATE', `Cannot resume a ${job.status} sync.`, false);
     await this.assertBound(job, 'write');
     delete job.pauseRequested;
@@ -481,7 +519,10 @@ export class CrmSyncEngine {
     const access = this.d.projects!;
     try {
       if (!reconcile) {
-        if (plan.state !== 'preview' || job.results.some(r => r.result !== 'verified')) throw new Error();
+        const routed = new Set(plan.projects.flatMap((p) => p.routes.map((r) => r.contactId)));
+        if (plan.state !== 'preview' || job.results.some((r) => routed.has(r.contactId) && r.result !== 'verified' && r.result !== 'skipped')) {
+          throw new AgentError('INVALID_STATE', 'A routed contact has an unverified source result.', false);
+        }
         const sent = new Set<string>();
         for (;;) {
           const requests = await nextProjectBatch(access, this.d.transport, job, sent);
@@ -637,7 +678,9 @@ export class CrmSyncEngine {
     let ok = 0;
     for (const r of rows) {
       const hit = findRow(index, r.keys ?? []);
-      if (hit === 'duplicate') this.result(job, r.contactId, 'conflict', 'More than one row now carries this contact; check the sheet.');
+      if (hit === 'duplicate' || (hit && identityKeysDisagree(r.keys ?? [], hit.keys))) {
+        this.result(job, r.contactId, 'conflict', 'Contact identifiers disagree in the sheet after appending; check the row.');
+      }
       else if (hit) {
         const cells = padCells(hit.cells, job.lastCol);
         if (r.cells.every((c) => sameText(cells[c.col - 1]?.value ?? '', c.after))) {
@@ -790,7 +833,7 @@ export class CrmSyncEngine {
           await this.putOwnedHere(others, nextOwned);
           return true;
         }
-        const applied = ops.filter((op) => formatApplied(op, after(op.row)[op.column - 1]));
+        const applied = ops.filter((op) => this.verifiedFormat(job, op, after(op.row)));
         nextOwned = updateOwnership(nextOwned, applied);
         intent.status = applied.length === ops.length ? 'verified' : 'partial';
         for (const p of formatPlans) {
@@ -822,18 +865,32 @@ export class CrmSyncEngine {
     for (const r of rows) {
       const cells = cellsOf(r.row);
       const now = (col: number) => cells[col - 1]?.value ?? '';
-      const targetPlan = job.plans.find(p => p.contactId === r.contactId);
-      if (targetPlan?.selected && targetPlan.keys && !sameKeys(targetPlan.keys, rowIdentityKeys(cells, job.indexes))) {
-        this.result(job, r.contactId, 'conflict', 'The profile changed during the write. Check the row.');
-        continue;
+      const before = job.plans.find((p) => p.contactId === r.contactId)?.keys;
+      const current = rowIdentityKeys(cells, job.indexes);
+      const identities = r.cells.filter((c) => IDENTITY_KEYS.includes(c.key));
+      let after = before;
+      if (before && identities.length) {
+        after = [...before];
+        for (const c of identities) {
+          const key = c.key === 'crmId' ? 'crm:' : 'li:';
+          const next = c.key === 'crmId' ? identityKeys(c.after, undefined) : identityKeys(undefined, c.after);
+          after = [...after.filter((v) => !v.startsWith(key)), ...next];
+        }
       }
-      if (r.cells.every((c) => sameText(now(c.col), c.after))) {
+      if ((!after || sameKeys(after, current)) && r.cells.every((c) => !cells[c.col - 1]?.formula && sameText(now(c.col), c.after))) {
         ok++;
         this.result(job, r.contactId, 'verified');
-      } else if (r.cells.every((c) => sameText(now(c.col), c.before))) this.result(job, r.contactId, 'not_applied', 'The sheet still shows the old values; approve again in a new preview to retry.');
+      } else if ((!before || sameKeys(before, current)) && r.cells.every((c) => !cells[c.col - 1]?.formula && sameText(now(c.col), c.before))) {
+        this.result(job, r.contactId, 'not_applied', 'The sheet still shows the old values; approve again in a new preview to retry.');
+      }
       else this.result(job, r.contactId, 'conflict', 'The sheet shows values neither we nor the preview expected.');
     }
     return ok;
+  }
+
+  private verifiedFormat(job: SyncJob, op: FormatOp, cells: SheetCell[]): boolean {
+    const plan = job.plans.find((p) => p.row === op.row);
+    return !!plan?.keys && sameKeys(plan.keys, rowIdentityKeys(cells, job.indexes)) && formatApplied(op, cells[op.column - 1]);
   }
 
   /**
@@ -846,6 +903,9 @@ export class CrmSyncEngine {
     await this.assertBound(job, 'reconcile');
     if (job.distribution?.state === 'pending') return this.distribute(job, true);
     const open = job.intents.filter((i) => i.status === 'pending' || i.status === 'uncertain');
+    if (open.length && detectHeaderDrift(job.indexes, job.headerSnapshot, await this.readHeader(job.headerRow, job.lastCol))) {
+      throw new AgentError('INVALID_STATE', 'The columns changed after this write. Restore the approved header order before checking the sheet.', false);
+    }
     const { mine, others } = await this.ownedHere();
     let owned = mine;
     const first = job.headerRow + 1;
@@ -865,7 +925,7 @@ export class CrmSyncEngine {
       const { at } = await this.readRowsAt(rows, job.lastCol);
       if (intent.kind === 'values') this.verifyValues(job, intent.rows, at);
       else {
-        const applied = (intent.formats ?? []).filter((op) => formatApplied(op, at(op.row)[op.column - 1]));
+        const applied = (intent.formats ?? []).filter((op) => this.verifiedFormat(job, op, at(op.row)));
         // The colour before our write was saved with the intent (op.previous).
         owned = updateOwnership(owned, applied);
         for (const op of intent.formats ?? []) {

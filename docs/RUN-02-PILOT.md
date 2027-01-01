@@ -36,7 +36,7 @@ The expected results in `tests/fixtures/run02/` were written from the ticket tex
 
 ## Known gaps
 
-The background accepts a request to discard a sync while a value or colour write is still unconfirmed; only project writes are protected. The panel does not offer Discard in that state, and the sheet can still be reconciled afterwards.
+Unconfirmed values, appends, colours and project writes require **Check the sheet (reconcile)** before the background accepts another preview or discard. The recovery path is verified with synthetic interruptions. The pilot on a dedicated Google workbook still requires owner execution.
 
 Before applications can be started from the extension, something has to set a job's mode from the source rules (#341). Today the caller chooses `assisted` or `manual`, and the submission code trusts it.
 

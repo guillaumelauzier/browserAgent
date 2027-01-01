@@ -168,7 +168,7 @@ describe('worksheet selection validates the mapping (#76, requirement 3)', () =>
 });
 
 describe('a background run that throws (#76, audit P1/P2)', () => {
-  it('settles the job as paused (no write in flight); Pause, Resume and Cancel work again', async () => {
+  it('retains the durable pending intent when local storage fails after writing to Sheets', async () => {
     const t = setup({ failSetAfterWrite: 'storage write failed' });
     const job = await ready(t);
     await t.call({ type: 'crmApprove', jobId: job.id, approvals: approveAll(job), formatting: false });
@@ -176,17 +176,19 @@ describe('a background run that throws (#76, audit P1/P2)', () => {
     const r = await settle(t, job.id);
     t.stopFailing();
     expect(r.error).toBe('storage write failed');
-    // The batch's write was verified before storage failed: nothing is in flight.
-    expect(r.job.status).toBe('paused');
+    expect(r.job.status).toBe('needs_reconciliation');
     expect(r.job.pauseRequested).toBeUndefined();
+    await expect(t.call({ type: 'crmCancel', jobId: job.id })).rejects.toThrow(/reconcile/);
+    const reconciled = await t.call({ type: 'crmReconcile', jobId: job.id }) as SyncJob;
+    expect(reconciled.results).toEqual([{ contactId: 'crm:c-001', result: 'verified' }]);
     const cancelled = (await t.call({ type: 'crmCancel', jobId: job.id })) as SyncJob;
     expect(cancelled.status).toBe('cancelled');
   });
 
-  it('settles the job as needing reconciliation when a write intent is still open', async () => {
+  it('pauses without a write when the intent could not be saved', async () => {
     const t = setup();
     const job = await ready(t);
-    // Storage fails when the write intent is persisted: a write may be in flight from here on.
+    // The intent fails to save, so there is no authorized request to reconcile.
     const set = t.area.set;
     t.area.set = async (items) => {
       if (JSON.stringify(items).includes('"kind":"values","status":"pending"')) throw new Error('storage write failed');
@@ -197,8 +199,9 @@ describe('a background run that throws (#76, audit P1/P2)', () => {
     t.release();
     const r = await settle(t, job.id);
     expect(r.error).toBe('storage write failed');
-    expect(r.job.status).toBe('needs_reconciliation');
-    await expect(t.call({ type: 'crmResume', jobId: job.id })).rejects.toThrow(/Reconcile the uncertain write first/);
+    expect(r.job.status).toBe('paused');
+    expect(r.job.intents).toEqual([]);
+    expect(t.sheet.log.filter((line) => line.startsWith('write'))).toEqual([]);
   });
 
   it('Pause frees a job left "running" with no active run (resume and cancel then work)', async () => {

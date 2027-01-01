@@ -8,6 +8,10 @@
  */
 import { AgentError } from '../shared/types/results';
 import { COLORS, sameColor, toSheetsRequests, type FormatOp } from './formatting';
+import { identityKeysDisagree } from './identity';
+import { rowHash, rowIdentityKeys } from './plan';
+import type { ProjectAttribute } from './projectIcp';
+import type { ColumnIndexes } from './schema';
 import { profileUrlFromCell } from './profileUrl';
 import { isEmptyCell, type SheetCell } from './types';
 import type { CrmSheetsTransport, CrmWorkbook } from './transport';
@@ -22,7 +26,10 @@ export interface DestinationSpec {
 }
 
 /** Upper bound of destinations in one review. */
-export const MAX_DESTINATIONS = 20;
+export const MAX_DESTINATIONS = 100;
+const MAX_PLACEMENTS = 5_000;
+const READ_CONCURRENCY = 4;
+const MAX_SOURCE_SPANS = 50;
 /** Bounds of one spreadsheets:batchUpdate. Google applies each batch whole or not at all. */
 export const MAX_BATCH_REQUESTS = 2_000;
 export const MAX_BATCH_CHARS = 1_500_000;
@@ -35,6 +42,12 @@ export interface Candidate {
   matches: string[];
   /** Segment label → the rules that matched. */
   evidence?: Record<string, string>;
+  /** An explicit local assessment can hold a route even when the sheet lists a strong fit. */
+  holds?: string[];
+  /** Fingerprint of the mapped professional evidence used in a manual assessment. */
+  sourceEvidence?: { fields: ProjectAttribute[]; hash: string };
+  /** A blank from an owner-provided record stays uncoloured unless confirmed absent. */
+  missing?: readonly ContactKey[];
   email?: string;
   phone?: string;
 }
@@ -42,8 +55,9 @@ export interface Candidate {
 const fields = ['email', 'phone'] as const;
 type ContactKey = (typeof fields)[number];
 
-interface Route extends Omit<Candidate, 'evidence'> {
+interface Route extends Omit<Candidate, 'evidence' | 'holds' | 'missing'> {
   row: number;
+  sourceKeys?: string[];
   /** The recorded assessment read at preview ('' when there is none). */
   fit: string;
   append: boolean;
@@ -209,10 +223,20 @@ async function readProject(t: CrmSheetsTransport, title: string, rowCount?: numb
   return { grid, columns, index, last };
 }
 
+/** Bound Sheets reads even when an owner configures a large workbook. */
+async function readInGroups<T, R>(items: readonly T[], read: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+  for (let i = 0; i < items.length; i += READ_CONCURRENCY) {
+    results.push(...await Promise.all(items.slice(i, i + READ_CONCURRENCY).map(read)));
+  }
+  return results;
+}
+
 export async function planProjects(access: ProjectAccess, source: number, destinations: readonly (string | DestinationSpec)[], candidates: readonly Candidate[]): Promise<Distribution> {
   const specs = parseDestinations(destinations);
   const sheets = await access.list();
-  const projects = await Promise.all(specs.map(async ({ title, segment = title }): Promise<Destination> => {
+  let placements = 0;
+  const projects = await readInGroups(specs, async ({ title, segment = title }): Promise<Destination> => {
     const hits = sheets.filter((s) => s.title === title && s.sheetId !== source);
     if (hits.length !== 1) stop(`No single project worksheet is named "${title}".`);
     const { sheetId, rowCount } = hits[0]!;
@@ -221,14 +245,14 @@ export async function planProjects(access: ProjectAccess, source: number, destin
     let last = data.last;
     const routes: Route[] = [];
     const withheld: Withheld[] = [];
-    for (const { evidence, ...c } of candidates) {
+    for (const { evidence, holds, missing, ...c } of candidates) {
       const existing = index.get(c.url);
       const cells = existing ? grid[existing - 1] : undefined;
       const fit = cells?.[columns.fit - 1]?.value.trim() ?? '';
       const matched = c.matches.includes(segment);
       // A recorded assessment wins over taxonomy keywords, including a manual hold.
-      if (fit ? fit !== STRONG : !matched) {
-        if (matched) withheld.push({ contactId: c.contactId, source: c.source, kind: 'held', detail: 'Your recorded assessment holds this contact back.' });
+      if (holds?.includes(segment) || (fit ? fit !== STRONG : !matched)) {
+        if (matched || (fit === STRONG && holds?.includes(segment))) withheld.push({ contactId: c.contactId, source: c.source, kind: 'held', detail: 'Your recorded assessment holds this contact back.' });
         continue;
       }
       if (cells?.[columns.fit - 1]?.formula) stop(`"${title}" row ${existing} has a formula in "${HEADERS.fit}".`);
@@ -243,17 +267,18 @@ export async function planProjects(access: ProjectAccess, source: number, destin
       const row = existing ?? ++last;
       if (row > limit) stop(`"${title}" has no room below row ${limit}.`);
       const empty = (key: ContactKey) => isEmptyCell(cells?.[columns[key] - 1]);
+      if (++placements > MAX_PLACEMENTS) stop(`Review at most ${MAX_PLACEMENTS} contact placements at a time.`);
       routes.push({
         ...c, row, fit, append: !existing,
         evidence: fit ? 'Your recorded assessment: Strong candidate' : evidence?.[segment] ?? `ICP segment "${segment}"`,
         fills: fields.filter((key) => c[key] && empty(key)),
-        greys: fields.filter((key) => !c[key] && empty(key) && isPlain(cells?.[columns[key] - 1])),
+        greys: fields.filter((key) => (!missing || missing.includes(key)) && !c[key] && empty(key) && isPlain(cells?.[columns[key] - 1])),
       });
     }
     const project: Destination = { title, sheetId, columns, routes, ...(segment !== title && { segment }), ...(withheld.length && { withheld }) };
     projectWrites(project, data, true, false);
     return project;
-  }));
+  });
   const routed = new Set(projects.flatMap((p) => p.routes.map((r) => r.contactId)));
   const unassigned = candidates.filter((c) => !routed.has(c.contactId)).map(({ contactId, source: from }) => ({ contactId, source: from }));
   return { projects, state: 'preview', ...(unassigned.length && { unassigned }) };
@@ -314,7 +339,9 @@ function projectWrites(p: Destination, data: ProjectData, formatting: boolean, r
       const column = columns[key];
       const cell = cells?.[column - 1];
       if (r[key]) put(r.row, column, r[key]);
-      else if (formatting && isEmptyCell(cell) && !sameColor(cell?.background, COLORS.grey) && isPlain(cell)) {
+      else if (formatting && (r.greys?.includes(key) ?? (isEmptyCell(cell) && isPlain(cell)))) {
+        if (isEmptyCell(cell) && sameColor(cell?.background, COLORS.grey)) continue;
+        if (!isEmptyCell(cell) || !isPlain(cell)) drift();
         colors.push({ contactId: r.contactId, row: r.row, column, key, action: 'apply', color: 'grey' });
       }
     }
@@ -330,20 +357,44 @@ function currentSheet(sheets: Awaited<ReturnType<ProjectAccess['list']>>, p: Des
   return sheet;
 }
 
+/** Checks the profile link and the approved professional inputs against a fresh source row. */
+export function matchesSourceEvidence(route: Route, row: readonly SheetCell[], indexes: ColumnIndexes): boolean {
+  const url = profileUrlFromCell(row[(indexes.profileUrl ?? 0) - 1]);
+  if (!url.ok || url.url !== route.url) return false;
+  const keys = rowIdentityKeys(row, indexes);
+  if (route.sourceKeys && (identityKeysDisagree(route.sourceKeys, keys) || !route.sourceKeys.every((key) => keys.includes(key)))) return false;
+  const evidence = route.sourceEvidence;
+  return !evidence || evidence.hash === rowHash(evidence.fields.map((field) => {
+    const column = indexes[field];
+    return column ? (row[column - 1]?.value ?? '').trim().slice(0, 200) : '';
+  }));
+}
+
 /** Re-reads the approved source rows: each must still hold the same profile and the approved values. */
 async function checkSource(source: CrmSheetsTransport, job: SyncJob, routes: readonly Route[]): Promise<void> {
-  const spans = [...new Set(routes.map((r) => r.source))].map((from) => ({ from, to: from }));
-  if (!spans.length) return;
-  const sets = source.readRowSets ? await source.readRowSets(spans, job.lastCol)
-    : await Promise.all(spans.map((s) => source.readRows(s.from, s.to, job.lastCol)));
-  const rows = new Map(spans.map((s, i) => [s.from, sets[i]?.[0] ?? []]));
+  const spans: { from: number; to: number }[] = [];
+  for (const row of [...new Set(routes.map((r) => r.source))].sort((a, b) => a - b)) {
+    const last = spans.at(-1);
+    if (last && row === last.to + 1 && row - last.from < 100) last.to = row;
+    else spans.push({ from: row, to: row });
+  }
+  const rows = new Map<number, SheetCell[]>();
+  for (let i = 0; i < spans.length; i += MAX_SOURCE_SPANS) {
+    const chunk = spans.slice(i, i + MAX_SOURCE_SPANS);
+    const sets = source.readRowSets ? await source.readRowSets(chunk, job.lastCol)
+      : await readInGroups(chunk, (s) => source.readRows(s.from, s.to, job.lastCol));
+    chunk.forEach(({ from, to }, j) => {
+      for (let row = from; row <= to; row++) rows.set(row, sets[j]?.[row - from] ?? []);
+    });
+  }
   for (const r of routes) {
     const row = rows.get(r.source)!;
-    const url = profileUrlFromCell(row[job.indexes.profileUrl! - 1]);
-    if (!url.ok || url.url !== r.url) stop(`Source row ${r.source} holds another contact now.`);
+    if (!matchesSourceEvidence(r, row, job.indexes)) stop(`Source row ${r.source} has changed profile or classification evidence.`);
     for (const key of fields) {
       const cell = row[job.indexes[key]! - 1];
-      if (r[key] && (cell?.formula || cell?.value !== r[key])) stop(`Source row ${r.source} changed since the preview.`);
+      if ((r[key] && (cell?.formula || cell?.value !== r[key])) || (job.approveFormatting && r.greys?.includes(key) && !isEmptyCell(cell))) {
+        stop(`Source row ${r.source} changed since the preview.`);
+      }
     }
   }
 }
@@ -357,10 +408,10 @@ async function checkSource(source: CrmSheetsTransport, job: SyncJob, routes: rea
 export async function nextProjectBatch(access: ProjectAccess, source: CrmSheetsTransport, job: SyncJob, sent: Set<string>): Promise<object[]> {
   const { projects } = job.distribution!;
   const [sheets] = await Promise.all([access.list(), checkSource(source, job, projects.flatMap((p) => p.routes))]);
-  const groups = (await Promise.all(projects.map(async (p) => {
+  const groups = (await readInGroups(projects, async (p) => {
     const sheet = currentSheet(sheets, p, source.sheetId);
     return projectWrites(p, await readProject(access.open(sheet.title, p.sheetId), sheet.title, sheet.rowCount), job.approveFormatting, sent.size > 0);
-  }))).flat();
+  })).flat();
   const batch: object[] = [];
   const added: string[] = [];
   let chars = 0;
@@ -383,11 +434,18 @@ export async function nextProjectBatch(access: ProjectAccess, source: CrmSheetsT
  */
 export async function reportProjects(access: ProjectAccess, source: number, job: SyncJob): Promise<DestinationReport[]> {
   const sheets = await access.list();
-  return Promise.all(job.distribution!.projects.map(async (p) => {
+  return readInGroups(job.distribution!.projects, async (p) => {
     const sheet = currentSheet(sheets, p, source);
     const { grid, columns, index } = await readProject(access.open(sheet.title, p.sheetId), sheet.title, sheet.rowCount);
     const report: DestinationReport = { title: sheet.title, sheetId: p.sheetId, expected: p.routes.length, verified: 0, notApplied: 0, different: 0 };
-    const header = p.routes.length && fields.some((key) => grid[0]?.[columns[key] - 1]?.value !== HEADERS[key]);
+    const planned = columnsOf(p);
+    if ((Object.keys(columns) as (keyof Columns)[]).some((key) => columns[key] !== planned[key])) {
+      return { ...report, different: report.expected };
+    }
+    const header = p.routes.length && fields.some((key) => {
+      const cell = grid[0]?.[columns[key] - 1];
+      return cell?.value !== HEADERS[key] || cell?.formula;
+    });
     for (const r of p.routes) {
       const row = index.get(r.url);
       const cells = row ? grid[row - 1] : undefined;
@@ -397,15 +455,17 @@ export async function reportProjects(access: ProjectAccess, source: number, job:
         ...fields.flatMap((key) => (r[key] ? [[columns[key], r[key]] as [number, string]] : [])),
       ];
       const wrong = want.filter(([col, value]) => (cells?.[col - 1]?.value.trim() ?? '') !== value || cells?.[col - 1]?.formula);
-      const unformatted = job.approveFormatting && fields.some((key) => {
+      const expectedGrey = job.approveFormatting ? r.greys ?? fields.filter((key) => {
         const cell = cells?.[columns[key] - 1];
         return !r[key] && isEmptyCell(cell) && isPlain(cell);
-      });
+      }) : [];
+      const unformatted = expectedGrey.map((key) => cells?.[columns[key] - 1]).filter((cell) =>
+        !isEmptyCell(cell) || !sameColor(cell?.background, COLORS.grey));
       if (!cells) report.notApplied++;
-      else if (wrong.some(([col]) => !isEmptyCell(cells[col - 1]))) report.different++;
-      else if (wrong.length || unformatted || header) report.notApplied++;
+      else if (wrong.some(([col]) => !isEmptyCell(cells[col - 1])) || unformatted.some((cell) => !isEmptyCell(cell) || !isPlain(cell))) report.different++;
+      else if (wrong.length || unformatted.length || header) report.notApplied++;
       else report.verified++;
     }
     return report;
-  }));
+  });
 }

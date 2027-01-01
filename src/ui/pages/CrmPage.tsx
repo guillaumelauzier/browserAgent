@@ -215,6 +215,7 @@ export function CrmPage() {
 
       {!!view.queue.length && <SelectedReview key={view.selectionKey} view={view} busy={busy || syncing} run={run} onJob={onJob} onView={setView} />}
       <ConnectionsImportCard key={`import-${view.selectionKey}`} hasSheet={!!view.config.sheet} syncing={syncing} />
+      {view.config.sheet && <CrmProjectDestinations key={view.selectionKey} saved={view.config.destinations} disabled={busy || syncing} run={run} onView={setView} />}
       <SyncPanel key={job?.id} job={job} busy={busy} run={run} onJob={onJob} hasSheet={!!view.config.sheet} syncing={syncing} />
 
       <Card title="Your data">
@@ -536,6 +537,28 @@ export function readDestinations(text: string): DestinationSpec[] {
 export const writeDestinations = (list: readonly DestinationSpec[] | undefined): string =>
   (list ?? []).map((d) => (d.segment ? `${d.title} = ${d.segment}` : d.title)).join(', ');
 
+function CrmProjectDestinations({ saved, disabled, run, onView }: {
+  saved?: readonly DestinationSpec[];
+  disabled: boolean;
+  run: Run;
+  onView: (view: CrmView) => void;
+}) {
+  const configured = writeDestinations(saved);
+  const [draft, setDraft] = useState<string>();
+  const destinations = readDestinations(draft ?? configured);
+  return <Card title="Project destinations">
+    <Field label="Assessment worksheets">
+      <Input value={draft ?? configured} disabled={disabled} onChange={(e) => setDraft(e.target.value)}
+        placeholder="Tab, Other tab = Segment" />
+    </Field>
+    <p className="muted small">Preview changes uses these worksheets for reviewed contacts. Enter up to {MAX_DESTINATIONS} comma-separated tab names from this workbook.</p>
+    <Button size="sm" disabled={disabled || writeDestinations(destinations) === configured} onClick={() => void run(async () => {
+      onView(await request({ type: 'crmConfigure', destinations }));
+      setDraft(undefined);
+    })}>Save project destinations</Button>
+  </Card>;
+}
+
 function SelectedReview({ view, busy, run, onJob, onView }: { view: CrmView; busy: boolean; run: Run; onJob: (j: SyncJob) => void; onView: (v: CrmView) => void }) {
   const [range, setRange] = useState('');
   const [basis, setBasis] = useState<LawfulBasis | ''>('');
@@ -618,8 +641,8 @@ export function SyncPanel({ job, busy, run, onJob, hasSheet, syncing = false }: 
             <b data-testid="crm-distribution-state">Project distribution · {job.distribution.state}</b>
             <p>Fill empty Email Address and Phone cells, adding those headers where needed. New rows include source row, URL and fit.</p>
             {job.distribution.projects.map(p => <details key={p.sheetId} open>
-              <summary>{p.title} · {p.routes.length} matches{p.withheld?.length ? ` · ${p.withheld.length} not written` : ''}</summary>
-              {p.routes.map(r => <p key={r.source}>Source {r.source} → {r.append ? 'new ' : ''}row {r.row} · {r.email || 'No email'} · {r.phone || 'No phone'}
+              <summary>{p.title} · worksheet ID {p.sheetId} · {p.routes.length} matches{p.withheld?.length ? ` · ${p.withheld.length} not written` : ''}</summary>
+              {p.routes.map(r => <p key={r.source}>Source {r.source} → {r.append ? 'new ' : ''}row {r.row} · {r.email || 'Email blank in proposal'} · {r.phone || 'Phone blank in proposal'}
                 {r.evidence && <span className="muted"><br />{r.evidence} · fills {r.fills?.join(', ') || 'nothing'} · grey {r.greys?.join(', ') || 'nothing'}</span>}</p>)}
               {p.withheld?.map(w => <p key={`${w.kind}-${w.source}`} className={w.kind === 'conflict' ? 'warning-text' : 'muted'}>Source {w.source} not written. {w.detail}</p>)}
             </details>)}
