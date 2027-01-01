@@ -2,6 +2,12 @@
 
 Status: NOT CERTIFIED. **On five sites whose problems the developers had not seen, the proposed gate is not met** (#371). It is met only on the first five sites, whose problems are known and led to changes of the extension. Both sets are synthetic. The owner's trial on five real projects and the human ratings are open.
 
+## Third holdout protocol
+
+The third holdout freezes the application, five new synthetic sites, the answer key, the journey definitions and the audit settings before collection. The site author receives a technical contract. The journey author uses only the control applications and the public guides. The developing session keeps the seeded pages and the key unopened through the first complete collection. An independent evaluator then matches the observed findings to the key. A complete run counts even if it misses the gates. Any retry prompted by a harness failure must be recorded with its reason.
+
+The **Blinded QA holdout** workflow first collects the 390 px and 1440 px observations on the `qa/371-blind-holdout` branch. It validates that the planned cases were recorded, scans the observations for private data and saves a receipt for the frozen inputs. The collection makes the observations available to the evaluator before scoring. The workflow scores the immutable collection after adjudication, using the original thresholds. The run separates missed, incomplete and confirmed cases. A blind synthetic result does not cover the owner pilot or the human usefulness ratings.
+
 The full synthetic runner records both QA sets in `qa-certification/full-report.json` and lists their aggregate results in the GitHub Actions job summary. The JSON includes the original score denominators and thresholds, counts of ended and incomplete runs, the confusion matrix, missed seeded IDs, and counts of observed leaks and unauthorized actions. A QA stage passes only when its command succeeds and a newly written, valid score report shows that the original gates hold. Raw findings and request details stay in the local score reports. A run can meet the score gates while leaving some cases incomplete, so read the coverage counts alongside the scores.
 
 ## Known-defect regression supplement (PR #480)
