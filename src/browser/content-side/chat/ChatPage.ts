@@ -307,7 +307,8 @@ export class ChatPage {
       const speaker = authorAt(wrapper);
       if (speakers.some(el => wrapper.contains(el)) && speaker !== role) return;
       let children = Array.from(wrapper.children).filter(el => meaningful(el) && !speakers.includes(el));
-      if (speaker === role && children.length === 1 && ![...anchors, ...responseActions].some(el => children[0]!.contains(el))) {
+      if (speaker === role && wrapper.matches(CHAT_TURN) && children.length === 1 &&
+          ![...anchors, ...responseActions].some(el => children[0]!.contains(el))) {
         const body = children[0]!;
         if (mounted(body) && !body.matches(MESSAGE_EDITOR) && !body.querySelector(MESSAGE_EDITOR) && collapse(body.textContent)) {
           return { role, body, wrapper };
@@ -460,7 +461,6 @@ export class ChatPage {
       this.semantic.turns = [];
     }
     const unknownTail = wrappers.some(wrapper => !knownWrapper(wrapper) && assistants.every(message => !precedes(wrapper, message)));
-    if (unknownTail && !this.semantic.turns.length) this.semantic.state = 'ambiguous';
     return this.semantic.turns.length
       ? { users: this.semantic.turns.filter((t) => t.role === 'user').map((t) => t.body), assistants: this.semantic.turns.filter((t) => t.role === 'assistant').map((t) => t.body) }
       : { users, assistants: unknownTail ? [] : assistants };
