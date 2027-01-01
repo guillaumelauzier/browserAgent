@@ -1,0 +1,82 @@
+name: Audit the certification case totals
+on:
+  push:
+    branches: [verify/371-final-case-evidence]
+    paths: ['.github/workflows/qa-case-evidence.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  evidence:
+    if: github.repository == 'guillaumelauzier/browserAgent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - run: 53182581828
+            commit: 001a47a3f4af989e83b17ab6b65d668dc4a83d76
+    env:
+      SOURCE_RUN: ${{ matrix.run }}
+      SOURCE_SHA: ${{ matrix.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.commit }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - name: Read the original report and logs with read-only credentials
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --name full-synthetic-certification --dir "$RUNNER_TEMP/report"
+          gh run view "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --log > "$RUNNER_TEMP/full.log"
+          node scripts/privacy-scan.mjs --dist "$RUNNER_TEMP/report"
+      - name: Reconcile incomplete case counts and publish aggregate evidence
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          const { RUNNER_TEMP, SOURCE_RUN, SOURCE_SHA } = process.env;
+          const report = JSON.parse(readFileSync(join(RUNNER_TEMP, 'report', 'full-report.json'), 'utf8'));
+          if (report.schema !== 1 || report.commit !== SOURCE_SHA || report.dirty !== false) throw new Error('Invalid source provenance');
+          const log = readFileSync(join(RUNNER_TEMP, 'full.log'), 'utf8');
+          const stageIds = ['qa-site-certification', 'qa-site-certification-2'];
+          const coverage = Object.fromEntries(stageIds.map(id => [id, new Map()]));
+          const classify = (note = '') => {
+            if (note.includes('inside "Menu"')) return 'responsive menu closed';
+            if (note.includes('owner has to allow changes')) return 'potential write requires approval';
+            if (/read-back checks already/.test(note)) return 'readback assertion held before action';
+            return 'unclassified reason';
+          };
+          let active;
+          for (const line of log.split('\n')) {
+            const change = /certify: (qa-site-certification(?:-2)?) (running|passed|failed|blocked)\s*$/.exec(line);
+            if (change) active = change[2] === 'running' ? change[1] : undefined;
+            const mark = '  NOT ENDED ';
+            const start = line.indexOf(mark);
+            if (!active || start < 0) continue;
+            const { project, status, note } = JSON.parse(line.slice(start + mark.length));
+            const key = JSON.stringify({
+              project: typeof project === 'string' && /^[a-z-]+$/.test(project) ? project : 'unknown',
+              status: ['untested','uncertain','error','rejected','waiting','blocked','skipped','cancelled'].includes(status) ? status : 'other',
+              reason: classify(typeof note === 'string' ? note : undefined),
+            });
+            const counts = coverage[active];
+            counts.set(key, (counts.get(key) ?? 0) + 1);
+          }
+          console.log(`::notice title=Verified source stages::${JSON.stringify({ run: SOURCE_RUN, commit: report.commit, total: report.stages.length, passed: report.stages.filter(s => s.status === 'passed').length })}`);
+          for (const id of stageIds) {
+            const score = report.stages.find(s => s.id === id)?.qaScore;
+            if (!score) throw new Error(`Missing scores for ${id}`);
+            const groups = [...coverage[id].entries()].map(([key, count]) => ({ ...JSON.parse(key), count }));
+            const observed = groups.reduce((sum, group) => sum + group.count, 0);
+            const expected = score.runs.notEnded;
+            if (observed !== expected) throw new Error(`Incomplete case totals disagree for ${id}`);
+            const message = { run: SOURCE_RUN, commit: report.commit, id, runs: score.runs, gates: score.gates, missedDefects: score.missedDefects, groups };
+            console.log(`::notice title=Verified incomplete case reasons::${JSON.stringify(message)}`);
+          }
+          JS
