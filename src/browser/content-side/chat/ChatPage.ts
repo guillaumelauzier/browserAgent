@@ -1022,7 +1022,10 @@ export class ChatPage {
           }
         }
         if (method === 'insertText' && !matchesComposerText(current, text)) {
-          this.typer.type(current, text, { clear: true, perCharacter: false });
+          // A verified empty researcher input needs no preparatory delete.
+          // Rich editors can still have a placeholder paragraph to replace.
+          const clear = !researcher || (current.hasAttribute('contenteditable') && !!current.firstChild);
+          this.typer.type(current, text, { clear, perCharacter: false });
           current = researcher ? await reread() : read();
           if (!researcher && !matchesComposerText(current, text) && this.paste(current, text)) {
             method = 'paste';
