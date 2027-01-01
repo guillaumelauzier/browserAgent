@@ -7,6 +7,40 @@ permissions:
   actions: read
   contents: read
 jobs:
+  read-score:
+    if: github.repository == 'guillaumelauzier/browserAgent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - name: Read the original holdout score artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download 53124651284 --repo "$GITHUB_REPOSITORY" --name blind-holdout-score --dir "$RUNNER_TEMP/score"
+      - name: Scan and annotate the score and coverage
+        run: |
+          node scripts/privacy-scan.mjs --dist "$RUNNER_TEMP/score"
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          const report = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'score', 'report.json'), 'utf8'));
+          if (report.schemaVersion !== 1 || report.runs.total !== 156) throw new Error('Invalid original score');
+          const missed = report.defects.filter((d) => !d.foundAt.length).map(({ id, severity, why }) => ({ id, severity, why }));
+          const groups = {
+            scoring: { gates: report.gates, confusion: report.confusion, byVariant: report.byVariant },
+            coverage: { total: report.runs.total, ended: report.runs.ended, missed, untested: report.untested, duplicates: report.duplicates, falseAlarms: report.falseAlarms.length },
+            timing: report.timing,
+          };
+          for (const [name, value] of Object.entries(groups)) {
+            const json = JSON.stringify(value).replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+            console.log(`::notice title=Holdout score::${name} ${json}`);
+          }
+          JS
   read-collection:
     if: github.repository == 'guillaumelauzier/browserAgent'
     runs-on: ubuntu-latest
