@@ -49,7 +49,7 @@ export interface Conversation {
   /** Answer v1 replies as written, even to a v2 "Next" (an unbriefed coordinator). */
   noV2?: boolean;
   /** Latest-response signals the page reports (Milestone 03: confirmation, interrupted, suggestions…). */
-  signals?: Partial<Pick<ChatInspection, 'confirmation' | 'interrupted' | 'suggestions' | 'links' | 'sources' | 'conversationTitle' | 'modelLabel' | 'modeLabel'>>;
+  signals?: Partial<Pick<ChatInspection, 'confirmation' | 'interrupted' | 'research' | 'suggestions' | 'links' | 'sources' | 'conversationTitle' | 'modelLabel' | 'modeLabel'>>;
   /** #33: what pressing a confirmation answer does (default: the request goes away). `again`: the same request comes back. */
   confirmOutcome?: 'answered' | 'unclear' | 'refused' | 'again';
 }
