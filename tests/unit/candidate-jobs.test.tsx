@@ -51,6 +51,12 @@ describe('facts as evidence for a job', () => {
     expect(await requirements('Python')).toMatchObject([{ status: 'met', evidence: [id] }]);
     expect(await statuses('3 years of Python', '8 years of Python')).toEqual(['met', 'no_evidence']);
   });
+  it('withholds mixed durations, negated facts and alternative language levels from a definite match', async () => {
+    await add('skill', 'Python, Kubernetes 8 years');
+    await add('skill', 'No Rust');
+    await add('language', 'German B2');
+    expect(await statuses('5 years Python', 'Rust', 'English C1 or German B2')).toEqual(['uncertain', 'no_evidence', 'uncertain']);
+  });
   it('a correction takes the evidence away until it is verified again', async () => {
     const id = await add('skill', 'Python');
     await service.saveFact(profileId, input('skill', 'Python and SQL'), { id, revision: 1 });

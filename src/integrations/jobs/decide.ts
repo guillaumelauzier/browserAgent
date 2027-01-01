@@ -39,7 +39,7 @@ export const MANUAL_PATH: Record<JobAction, string> = {
   submit_application: 'Check and submit the application yourself on the site.',
 };
 
-function onSite(url: string | undefined, site: JobSite): boolean {
+export function onJobSite(url: string | undefined, site: JobSite): boolean {
   try {
     const u = new URL(url ?? '');
     // The exact origin: no lookalike, subdomain, other port, http or embedded credentials.
@@ -54,7 +54,7 @@ const employerKey = (s: string | undefined) => (s ?? '').normalize('NFKC').repla
 /** Whole YYYY-MM-DD date in the past and still valid. A malformed or future date does not count. */
 function reviewIsCurrent(day: string, now: number): boolean {
   const at = /^\d{4}-\d{2}-\d{2}$/.test(day) ? Date.parse(day) : NaN;
-  return at <= now && now - at <= REVIEW_VALID_DAYS * DAY_MS;
+  return Number.isFinite(at) && new Date(at).toISOString().slice(0, 10) === day && at <= now && now - at <= REVIEW_VALID_DAYS * DAY_MS;
 }
 
 export function decideJobAction(req: JobActionRequest, now: number, grants: readonly JobSourceGrant[] = JOB_SOURCE_GRANTS): JobDecision {
@@ -69,7 +69,7 @@ export function decideJobAction(req: JobActionRequest, now: number, grants: read
   // Before any grant is read, so that no grant or CRM exception can reach LinkedIn.
   if (blocked || isManualOnlyDomain(req.url) || isManualOnlyDomain(req.landedUrl)) return refuse('blocked', `${blocked ? name : 'LinkedIn'} is manual-only: the extension does not automate any job action there.`);
 
-  const site = source.sites.find((s) => s.locale === req.locale && onSite(req.url, s));
+  const site = source.sites.find((s) => s.locale === req.locale && onJobSite(req.url, s));
   if (!site) return refuse('unsupported_domain', `This address is not a registered ${name} site for this market and locale.`);
 
   const applies = req.action === 'draft_form' || req.action === 'submit_application';
@@ -79,12 +79,20 @@ export function decideJobAction(req: JobActionRequest, now: number, grants: read
     return refuse('different_employer', 'The page reached is not confirmed to belong to the employer named in the vacancy. Check the employer before going further.');
   }
   // An employer's own application system is another site, with its own terms.
-  if (req.landedUrl !== undefined && !onSite(req.landedUrl, site)) return refuse('left_source', `The page left ${name}. Permission for ${name} does not cover the site it led to.`);
+  if (req.landedUrl !== undefined && !onJobSite(req.landedUrl, site)) return refuse('left_source', `The page left ${name}. Permission for ${name} does not cover the site it led to.`);
 
   const matching = grants.filter((g) => g.market === req.market && g.provider === req.provider && g.locale === req.locale && g.origin === site.origin && g.action === req.action);
   // One withdrawal outweighs any other entry.
   if (matching.some((g) => g.revokedOn !== undefined)) return refuse('revoked', `The authorization for this action on ${name} was withdrawn.`);
-  const reviewed = matching.filter((g) => (g.reviewer === 'owner' || g.reviewer === 'legal') && g.evidenceUrl.startsWith('https://'));
+  const reviewed = matching.filter((g) => {
+    if (g.reviewer !== 'owner' && g.reviewer !== 'legal') return false;
+    try {
+      const evidence = new URL(g.evidenceUrl);
+      return evidence.protocol === 'https:' && !evidence.username && !evidence.password;
+    } catch {
+      return false;
+    }
+  });
   if (!reviewed.length) return refuse('not_reviewed', `The owner has not reviewed ${name}'s terms for this action.`);
   if (!reviewed.some((g) => reviewIsCurrent(g.reviewedOn, now))) return refuse('review_expired', `The review of ${name}'s terms is out of date.`);
   return { allowed: true, reason: `Reviewed for this action on ${name}. Approvals still apply.` };

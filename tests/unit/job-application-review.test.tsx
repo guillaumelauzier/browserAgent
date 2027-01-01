@@ -68,7 +68,7 @@ it('records what the owner knows only with how they know it, and offers no way t
   const onRemove = vi.fn();
   act(() => root.render(<ApplicationTracker busy={false} onCheck={() => undefined} onDecide={onDecide} onRemove={onRemove} records={[record]} />));
   const button = (name: string) => [...host.querySelectorAll('button')].find((b) => b.textContent === name)!;
-  const select = host.querySelector('select')!;
+  const select = host.querySelector<HTMLSelectElement>('[aria-label="What happened"]')!;
   act(() => { select.value = 'not_sent'; select.dispatchEvent(new Event('change', { bubbles: true })); });
   expect(button('Save').disabled).toBe(true);
   act(() => {
@@ -81,7 +81,7 @@ it('records what the owner knows only with how they know it, and offers no way t
   act(() => button('Remove').click());
   expect(onRemove).toHaveBeenCalledExactlyOnceWith(record);
   act(() => root.render(<ApplicationTracker busy={false} onCheck={() => undefined} onDecide={onDecide} onRemove={onRemove} records={[{ ...record, status: 'confirmed' }, { ...record, id: 'app-2', status: 'submitting' }]} />));
-  expect([...host.querySelectorAll('option')].map((o) => o.textContent)).toEqual(['What happened?', 'They declined', 'I withdrew it']);
+  expect([...host.querySelectorAll('[aria-label="What happened"] option')].map((o) => o.textContent)).toEqual(['What happened?', 'They declined', 'I withdrew it']);
   expect([...host.querySelectorAll('button')].filter((b) => b.textContent === 'Remove')).toHaveLength(1);
 });
 

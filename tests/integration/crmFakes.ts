@@ -61,9 +61,9 @@ export class FakeSheet implements CrmSheetsTransport {
   /** What SheetsClient reports for a stored cell: the style colour first, the deprecated field as fallback. */
   static asRead(c: FakeCell | undefined): SheetCell {
     if (!c) return { value: '' };
-    const { backgroundStyle, background, ...rest } = structuredClone(c);
+    const { backgroundStyle, background, ...rest } = c;
     const bg = backgroundStyle ?? background;
-    return { ...rest, ...(bg && { background: bg }) };
+    return { ...rest, ...(bg && { background: { ...bg } }) };
   }
 
   private fault(f: Fault | undefined, apply: () => void): void {

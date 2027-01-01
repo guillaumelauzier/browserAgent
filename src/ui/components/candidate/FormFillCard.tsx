@@ -3,7 +3,7 @@ import { localDay } from '../../../candidate/facts';
 import type { CandidateView } from '../../../candidate/service';
 import { DRAFT_LANGUAGES, type DraftLanguage } from '../../../candidate/types';
 import { checkPage, fillStep, planStep, withoutFields, type ApplicationTarget, type FormPort, type PlanEntry, type StepPlan, type StepResult } from '../../../jobsearch/application/draft';
-import { formSite, type FormSite } from '../../../jobsearch/application/site';
+import { formSite, type FormSite, type FormSourceScope } from '../../../jobsearch/application/site';
 import { reviewPayload, submitApproved, type ApplicationRecord, type JobContext, type PayloadReview, type SubmitResult } from '../../../jobsearch/application/submission';
 import { AgentError } from '../../../shared/types/results';
 import { request } from '../../api/client';
@@ -19,6 +19,10 @@ export interface JobToApply {
   requisitionId?: string;
   /** What identifies the job on any board: no second application is sent. */
   jobKeys: string[];
+  /** The listing's claimed application page is informational until the owner verifies it. */
+  advertisedUrl?: string;
+  sourceScope?: FormSourceScope;
+  manualReason?: string;
   /** Last day the listing accepts applications. */
   deadline?: string;
 }
@@ -59,8 +63,8 @@ function Sent({ result }: { result: SubmitResult }) {
  * are not saved and stay out of the timeline and the logs (`confidential`).
  */
 export function FormFillCard({ view, job, onChanged, onClose }: { view: CandidateView; job: JobToApply; /** An application was recorded. */ onChanged: () => Promise<void>; onClose: () => void }) {
-  const [language, setLanguage] = useState<DraftLanguage>('en');
-  const [tab, setTab] = useState<{ id: number; site: FormSite } | null>(null);
+  const [language, setLanguage] = useState<DraftLanguage>(() => DRAFT_LANGUAGES.find((item) => item === job.sourceScope?.locale.split('-')[0]) ?? 'en');
+  const [tab, setTab] = useState<{ id: number; url?: string; site: FormSite } | null>(null);
   const [origins, setOrigins] = useState<readonly string[]>([]);
   const [plan, setPlan] = useState<StepPlan | null>(null);
   const [skip, setSkip] = useState<ReadonlySet<string>>(new Set());
@@ -81,7 +85,7 @@ export function FormFillCard({ view, job, onChanged, onClose }: { view: Candidat
 
   const answers = useMemo(() => formAnswers(view, language, today()), [view, language]);
   const emails = [...new Set(answers.facts.filter((f) => f.key === 'email').map((f) => f.value))];
-  const target: ApplicationTarget = { employer: job.employer, title: job.title, ...(job.requisitionId && { requisitionId: job.requisitionId }), origins, applicantEmail: emails.length === 1 ? emails[0]! : '', mode: 'assisted' };
+  const target: ApplicationTarget = { employer: job.employer, title: job.title, ...(job.requisitionId && { requisitionId: job.requisitionId }), origins, applicantEmail: emails.length === 1 ? emails[0]! : '', mode: job.manualReason ? 'manual' : 'assisted' };
   // A corrected fact or another language makes the reviewed answers void.
   useEffect(() => {
     setReview(null);
@@ -115,8 +119,12 @@ export function FormFillCard({ view, job, onChanged, onClose }: { view: Candidat
     run('reading', async () => {
       show(null);
       setResult(null);
+      if (job.manualReason) {
+        setTab({ id: -1, site: { mode: 'manual', reason: job.manualReason } });
+        return;
+      }
       const t = await request({ type: 'getActiveTab' });
-      setTab(t ? { id: t.id, site: formSite(t.url, job.employer, Date.now()) } : { id: -1, site: formSite(undefined, job.employer, Date.now()) });
+      setTab(t ? { id: t.id, url: t.url, site: formSite(t.url, job.employer, Date.now(), 'draft_form', job.sourceScope) } : { id: -1, site: formSite(undefined, job.employer, Date.now()) });
     });
   const read = () =>
     run('reading', async () => {
@@ -142,9 +150,12 @@ export function FormFillCard({ view, job, onChanged, onClose }: { view: Candidat
       show(null);
       setResult(null);
       const { id: tabId } = tab!;
-      const allowed = formSite((tab!.site as { origin?: string }).origin, job.employer, Date.now(), 'submit_application');
+      const allowed = formSite(tab!.url, job.employer, Date.now(), 'submit_application', job.sourceScope);
       if (allowed.mode === 'manual') throw new AgentError('POLICY_BLOCKED', allowed.reason, false);
-      const page = await pageInTab(tabId).read();
+      const port = pageInTab(tabId);
+      const page = await (port.readForSubmit?.() ?? port.read());
+      const liveSite = formSite(page.url, job.employer, Date.now(), 'submit_application', job.sourceScope);
+      if (liveSite.mode === 'manual') throw new AgentError('POLICY_BLOCKED', liveSite.reason, false);
       const problem = checkPage(page, target);
       if (problem) throw new AgentError('INVALID_STATE', problem.detail, false);
       const ctx: JobContext = { target, jobKeys: job.jobKeys, documents: answers.documents, ...(job.deadline && { deadline: job.deadline }) };
@@ -187,6 +198,8 @@ export function FormFillCard({ view, job, onChanged, onClose }: { view: Candidat
     <Card title="Fill in an application form">
       <div className="small"><strong>{job.title}</strong> at <strong>{job.employer}</strong></div>
       <div className="muted small">Open the employer’s form in a tab. You see every answer before it is typed. You press Next yourself. Submit is pressed once, and only after you approved the whole application.</div>
+      {job.advertisedUrl && <p className="small muted">Address published in the listing {job.advertisedUrl}</p>}
+      {job.manualReason && <p className="warning-text small">{job.manualReason}</p>}
       {emails.length !== 1 && <div className="muted small">{emails.length ? 'You approved several e-mail addresses' : 'No e-mail address is approved for forms'}, so a site that shows an account cannot be checked and is refused.</div>}
       <Field label="Language of the form">
         <Select value={language} disabled={busy !== null} onChange={(e) => setLanguage(e.target.value as DraftLanguage)}>

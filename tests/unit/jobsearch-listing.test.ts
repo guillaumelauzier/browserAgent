@@ -107,6 +107,11 @@ describe('normalisation', () => {
 });
 
 describe('duplicates', () => {
+  it('does not merge different employers through a shared ATS landing page', () => {
+    const first = listing({ employer: 'Example Research', title: 'Engineer', applyUrl: 'https://ats.example.test/careers' }, { sourceId: 'example-a' });
+    const second = listing({ employer: 'Sample Studio', title: 'Engineer', applyUrl: 'https://ats.example.test/careers' }, { sourceId: 'example-b' });
+    expect(groupListings([first, second]).groups).toHaveLength(2);
+  });
   const b = { sourceId: 'board-b' };
   it('groups a repost by requisition, page or repeated entry, and keeps every source', () => {
     const first = raw({ jobId: 'same' });

@@ -4,7 +4,7 @@
  * routes; the side panel only renders what this returns.
  */
 import { hashKeys, lift, newSuppression, suppress } from './connections/suppression';
-import { mapDistributionContacts, parseDestinations, planProjects, type DestinationSpec, type ProjectAccess } from './distribution';
+import { mapDistributionContacts, parseDestinations, planProjects, type Candidate, type DestinationSpec, type ProjectAccess } from './distribution';
 import { collectSelected, ReadProgress, type ProfileReader, type Selection } from './selectedReview';
 import { accountBindingStatus, type AccountBindingStatus } from '../integrations/google-sheets/googleAccount';
 import { toCsv } from '../integrations/table/csv';
@@ -12,10 +12,10 @@ import type { AuditEntry } from '../shared/types/messages';
 import { AgentError } from '../shared/types/results';
 import { clampRetention, purgeExpired, validateCapture, type CaptureInput, type ContactCapture, type FieldError } from './capture';
 import type { IcpTaxonomy } from './icp';
-import { assessContact, currentRuleVersion, evidenceOf, isFitStatus, subjectOf, validateIcpSettings, type ContactFit, type ContactInputs } from './projectIcp';
+import { assessContact, currentRuleVersion, evidenceOf, isFitStatus, subjectOf, validateIcpSettings, describeFit, type ContactFit, type ContactInputs } from './projectIcp';
 import type { FitStatus } from './fitRules';
 import { identityKeys } from './identity';
-import { sheetBindingKey, type FieldApproval } from './plan';
+import { rowHash, sheetBindingKey, type FieldApproval } from './plan';
 import { assertCrmApiUrl } from './guard';
 import { contactRef } from './redact';
 import { currentOutcome, importReviewQueue, queueCounts, recordOutcome, reopenItem, skipItem, statusText, type QueueImportIssue, type ReviewItem } from './reviewQueue';
@@ -261,9 +261,11 @@ export class CrmService {
    * Loads state and applies retention. Skipped while a sync runs: its engine
    * saves the job between batches and would put purged values back.
    */
-  private async state(): Promise<CrmState> {
-    const s = await this.d.store.load();
-    if (!activeRuns.size && applyRetention(s, this.now()) >= 0) await this.d.store.save(s);
+  private async state(exclusiveId?: string): Promise<CrmState> {
+    const canExpire = () => !activeRuns.size || (activeRuns.size === 1 && !!exclusiveId && activeRuns.has(exclusiveId));
+    const s = canExpire() ? await this.d.store.update((draft) => {
+      if (!canExpire() || applyRetention(draft, this.now()) < 0) return false;
+    }) : await this.d.store.load();
     // The page still opens when the import's own database cannot; expiry is tried again on the next load.
     if (!activeRuns.size) await this.d.imports?.expire(this.now(), s.config.retention.days).catch(() => undefined);
     return s;
@@ -356,7 +358,7 @@ export class CrmService {
       queue: s.queue.map((i) => ({ ...i, statusText: statusText(i), hasCapture: has.has(i.id) })),
       counts: queueCounts(s.queue),
       captures: s.captures,
-      jobs: s.jobs,
+      jobs: s.jobs.map((job) => activeRuns.has(job.id) ? job : CrmSyncEngine.recover(job)),
       ...(account && { account: { status: account } }),
     };
   }
@@ -399,9 +401,9 @@ export class CrmService {
   }
 
   /** `gate: false` only for local job changes (pause, discard) that send nothing to Google. */
-  private async transport(gate = true): Promise<{ s: CrmState; t: CrmSheetsTransport }> {
+  private async transport(gate = true, exclusiveId?: string): Promise<{ s: CrmState; t: CrmSheetsTransport }> {
     this.guardNetwork();
-    const s = await this.state();
+    const s = await this.state(exclusiveId);
     if (!s.config.sheet) throw new AgentError('INVALID_STATE', 'Choose the CRM spreadsheet and worksheet first.', false);
     if (gate) await this.assertAccountAllowed();
     return { s, t: this.guarded(this.d.transport(s.config.sheet)) };
@@ -419,6 +421,10 @@ export class CrmService {
     const first = schema.headerRow + 1;
     const rows = await t.readRows(first, schema.headerRow + MAX_DATA_ROWS, lastColumn(ix));
     const res = importReviewQueue(rows, { profileUrl: ix.profileUrl ?? 0, ...(ix.crmId && { crmId: ix.crmId }), ...(ix.name && { name: ix.name }) }, s.queue, { firstRow: first, now: this.now() });
+    const conflicted = res.issues.filter((issue) => issue.problem === 'identity_conflict');
+    if (conflicted.length) {
+      throw new AgentError('INVALID_STATE', `Contact identifiers disagree in worksheet row(s) ${conflicted.slice(0, 10).map((issue) => issue.row).join(', ')}. Correct the IDs or profile links and import again. The existing queue was kept.`, false);
+    }
     // A running engine saves its own copy of the job and the colour records, and would undo a re-key.
     if (res.remap.size) this.assertNoActiveRun('import again');
     const inputs: Record<string, ContactInputs> = {};
@@ -501,29 +507,32 @@ export class CrmService {
 
   /** Owner-requested deletion of everything kept locally about one contact. */
   async deleteContact(contactId: string): Promise<CrmView> {
-    // A running engine saves its own copy of the job and would restore the values.
-    this.assertNoActiveRun('delete the contact');
-    // What survives is a keyed hash, so a later import does not bring the contact back (#358).
-    const keys = await this.contactKeys(contactId);
-    await this.d.imports?.forget(keys, await this.setExcluded(keys, true));
-    this.progress.clear();
-    await this.d.store.update((s) => {
-      s.queue = s.queue.filter((q) => q.id !== contactId);
-      s.captures = s.captures.filter((c) => c.contactId !== contactId);
-      delete s.inputs[contactId];
-      s.assessments = s.assessments.filter((a) => a.contactId !== contactId);
-      s.owned = s.owned.filter((o) => o.contactId !== contactId);
-      s.jobs = scrubJobs(s.jobs, new Set([contactId]));
+    return this.exclusive('delete-crm-contact', 'delete the contact', async () => {
+      // What survives is a keyed hash, so a later import does not bring the contact back (#358).
+      const keys = await this.contactKeys(contactId);
+      await this.d.imports?.forget(keys, await this.setExcluded(keys, true));
+      this.progress.clear();
+      await this.d.store.update((s) => {
+        s.queue = s.queue.filter((q) => q.id !== contactId);
+        s.captures = s.captures.filter((c) => c.contactId !== contactId);
+        delete s.inputs[contactId];
+        s.assessments = s.assessments.filter((a) => a.contactId !== contactId);
+        s.owned = s.owned.filter((o) => o.contactId !== contactId);
+        s.jobs = scrubJobs(s.jobs, new Set([contactId]));
+      });
+      return this.view();
     });
-    return this.view();
   }
 
   async purgeExpired(): Promise<{ purged: number; view: CrmView }> {
     this.assertNoActiveRun('purge');
     this.progress.clear();
-    const s = await this.d.store.load();
-    const purged = applyRetention(s, this.now());
-    await this.d.store.save(s);
+    let purged = -1;
+    await this.d.store.update((s) => {
+      this.assertNoActiveRun('purge');
+      purged = applyRetention(s, this.now());
+      if (purged < 0) return false;
+    });
     return { purged: Math.max(0, purged), view: await this.view() };
   }
 
@@ -591,7 +600,8 @@ export class CrmService {
     const id = this.d.newId();
     activeRuns.add(id);
     try {
-      const { s, t } = await this.transport();
+      const { s, t } = await this.transport(true, id);
+      if (await this.openWrite(s)) throw new AgentError('INVALID_STATE', 'Check the sheet (reconcile) before previewing more changes.', false);
       // A malformed destination set is refused before any profile opens.
       const wanted = selection.destinations ?? selection.projectTitles;
       const destinations = wanted === undefined ? undefined : parseDestinations(wanted);
@@ -607,17 +617,55 @@ export class CrmService {
   }
 
   async preview(): Promise<SyncJob> {
-    // One sync at a time per worksheet: a second preview could be approved and run over the same rows.
-    this.assertNoActiveRun('preview again');
-    const { s, t } = await this.transport();
-    return this.engine(s, t).preview(s.config.schema, this.proposals(s));
+    const id = 'manual-crm-preview';
+    return this.exclusive(id, 'preview again', async () => {
+      const { s, t } = await this.transport(true, id);
+      if (await this.openWrite(s)) throw new AgentError('INVALID_STATE', 'Check the sheet (reconcile) before previewing more changes.', false);
+      const proposals = this.proposals(s);
+      // The manual and imported-contact path uses the same approval and destination ledger.
+      // Only local captures can supply contact details. A blank manual field is not evidence of absence.
+      const destinations = s.config.destinations;
+      if (!destinations?.length) return this.engine(s, t).preview(s.config.schema, proposals);
+      if (!s.config.schema.columns.profileUrl) {
+        throw new AgentError('INVALID_STATE', 'Map a profile URL column before distributing contacts to project worksheets.', false);
+      }
+      const queued = new Map(s.queue.map((item) => [item.id, item]));
+      const captured = new Map(s.captures.map((entry) => [entry.contactId, entry]));
+      const candidates: Candidate[] = proposals.flatMap((proposal) => {
+        const item = queued.get(proposal.contactId);
+        if (!item?.profileUrl || item.status === 'skipped' || item.status === 'unavailable') return [];
+        const cap = captured.get(item.id);
+        const { fits, tags } = this.assess(s, item.id, cap);
+        const fields = (['role', 'company', 'location', ...ICP_INPUT_FIELDS] as const).filter((field) =>
+          s.config.schema.columns[field] && !((field === 'role' || field === 'company' || field === 'location') && cap?.fields[field]));
+        const sourceEvidence = { fields, hash: rowHash(fields.map((field) => s.inputs[item.id]?.[field] ?? '')) };
+        return [{
+          contactId: item.id, source: item.rowHint, url: item.profileUrl, matches: tags, sourceEvidence,
+          holds: fits.filter((f) => f.decidedBy === 'owner' && f.status !== 'match').map((f) => f.label),
+          evidence: Object.fromEntries(fits.filter((f) => f.status === 'match').map((f) => [f.label, describeFit(f)])),
+          ...(cap?.fields.email && { email: cap.fields.email }),
+          ...(cap?.fields.phone && { phone: cap.fields.phone }),
+          missing: currentOutcome(item) === 'no_contact_info' ? ['email', 'phone'] : [],
+        }];
+      });
+      const distribution = await planProjects(this.projectAccess(s), t.sheetId, destinations, candidates);
+      const unroutable = proposals.flatMap(({ contactId }) => {
+        const item = queued.get(contactId);
+        return item && !item.profileUrl && item.status !== 'skipped' && item.status !== 'unavailable'
+          ? [{ contactId, source: item.rowHint }] : [];
+      });
+      if (unroutable.length) distribution.unassigned = [...(distribution.unassigned ?? []), ...unroutable];
+      return this.engine(s, t).preview(s.config.schema, proposals, distribution);
+    });
   }
 
   /** `append`: contacts whose new row the owner approved (rows not yet in the sheet). */
   async approve(jobId: string, approvals: FieldApproval[], formatting: boolean, append: string[] = []): Promise<SyncJob> {
-    this.assertNoActiveRun('approve another sync');
-    const { s, t } = await this.transport();
-    return this.engine(s, t).approve(jobId, approvals, { formatting, append });
+    return this.exclusive(jobId, 'approve another sync', async () => {
+      const { s, t } = await this.transport(true, jobId);
+      await this.assertNoOtherIntent(s, jobId);
+      return this.engine(s, t).approve(jobId, approvals, { formatting, append });
+    });
   }
 
   /**
@@ -699,8 +747,11 @@ export class CrmService {
   }
 
   async run(jobId: string): Promise<SyncJob> {
-    const { s, t } = await this.transport();
-    return this.tracked(jobId, () => this.engine(s, t).run(jobId));
+    return this.tracked(jobId, async () => {
+      const { s, t } = await this.transport(true, jobId);
+      await this.assertNoOtherIntent(s, jobId);
+      return this.engine(s, t).run(jobId);
+    });
   }
 
   /**
@@ -710,14 +761,19 @@ export class CrmService {
    * write may be in flight. Then the error is passed on.
    */
   private async tracked(jobId: string, fn: () => Promise<SyncJob>): Promise<SyncJob> {
-    activeRuns.add(jobId);
-    try {
-      return await fn();
-    } catch (e) {
-      await this.settleRunning(jobId).catch(() => undefined);
-      throw e;
-    } finally {
-      activeRuns.delete(jobId);
+    return this.exclusive(jobId, 'start another sync', async () => {
+      try {
+        return await fn();
+      } catch (e) {
+        await this.settleRunning(jobId).catch(() => undefined);
+        throw e;
+      }
+    });
+  }
+
+  private async assertNoOtherIntent(s: CrmState, jobId: string): Promise<void> {
+    if (s.jobs.some((j) => j.id !== jobId && hasOpenIntent(j)) || await this.d.imports?.hasOpenWrite()) {
+      throw new AgentError('INVALID_STATE', 'Reconcile the previous write before starting another sync.', false);
     }
   }
 
@@ -744,19 +800,26 @@ export class CrmService {
   }
 
   async resume(jobId: string): Promise<SyncJob> {
-    const { s, t } = await this.transport();
-    return this.tracked(jobId, () => this.engine(s, t).resume(jobId));
+    return this.tracked(jobId, async () => {
+      const { s, t } = await this.transport(true, jobId);
+      await this.assertNoOtherIntent(s, jobId);
+      return this.engine(s, t).resume(jobId);
+    });
   }
 
   async reconcile(jobId: string): Promise<SyncJob> {
-    const { s, t } = await this.transport();
-    return this.engine(s, t).reconcile(jobId);
+    return this.exclusive(jobId, 'check the sheet', async () => {
+      const { s, t } = await this.transport();
+      return this.engine(s, t).reconcile(jobId);
+    });
   }
 
   async cancel(jobId: string): Promise<SyncJob> {
     // Discarding a job is local only: allowed whatever account is connected.
-    const { s, t } = await this.transport(false);
-    return this.engine(s, t).cancel(jobId);
+    return this.exclusive(jobId, 'discard the sync', async () => {
+      const { s, t } = await this.transport(false);
+      return this.engine(s, t).cancel(jobId);
+    });
   }
 
   /** CSV of local captures, formula-guarded (cells starting with = + - @ get a leading '). */

@@ -46,9 +46,18 @@ const place = (l: JobListing) => fold(l.location.raw ?? '').split(/[,(/-]/)[0]!.
 
 /** Facts that say two entries are different jobs, whatever else they share. */
 function contradict(a: JobListing, b: JobListing): boolean {
+  if (employerKey(a.employer) !== employerKey(b.employer)) return true;
   const [x, y] = [requisitionKey(a.requisitionId), requisitionKey(b.requisitionId)];
-  if (x && y) return x !== y || employerKey(a.employer) !== employerKey(b.employer);
+  if (x && y) return x !== y;
   return sameSource(a, b) && !!a.sourceJobId && !!b.sourceJobId && a.sourceJobId !== b.sourceJobId;
+}
+
+function specificJobUrl(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const url = new URL(value);
+  // A shared careers or apply endpoint does not identify a specific vacancy.
+  const path = url.pathname.replace(/\/+$/, '');
+  return (!path || /(?:^|\/)(?:jobs|careers|vacancies|apply|search|openings)$/i.test(path)) && !url.search && !url.hash ? undefined : value;
 }
 
 const richness = (l: JobListing) => [l.requisitionId, l.salary?.currency, l.deadline.dates[0], l.applyUrl, l.location.raw, l.skills.length, l.requirements.length].filter(Boolean).length;
@@ -98,7 +107,7 @@ export function groupListings(input: readonly JobListing[], decisions: readonly 
   joinBy((l) => l.sourceJobId && `${l.provenance.sourceId}|${l.provenance.market}|${l.sourceJobId}`, 'same_source_id');
   joinBy((l) => (requisitionKey(l.requisitionId) && employerKey(l.employer) ? `${employerKey(l.employer)}|${requisitionKey(l.requisitionId)}` : undefined), 'same_requisition');
   // A page several jobs of one board point to is a general careers page, not evidence.
-  joinBy((l) => (l.canonicalUrl && new URL(l.canonicalUrl).pathname !== '/' ? l.canonicalUrl : undefined), 'same_url', (list) => !list.some((x, n) => list.slice(n + 1).some((y) => contradict(input[x]!, input[y]!))));
+  joinBy((l) => specificJobUrl(l.canonicalUrl), 'same_url', (list) => !list.some((x, n) => list.slice(n + 1).some((y) => contradict(input[x]!, input[y]!))));
   const byId = new Map(items.map(({ listing, i }) => [listing.id, i]));
   for (const d of decisions) {
     const [a, b] = [byId.get(d.a), byId.get(d.b)];
@@ -135,7 +144,7 @@ export function groupListings(input: readonly JobListing[], decisions: readonly 
 export function jobKeys(group: Pick<JobGroup, 'listings'>): string[] {
   return [...new Set(group.listings.flatMap((l) => [
     ...(l.requisitionId && employerKey(l.employer) ? [`req:${employerKey(l.employer)}|${requisitionKey(l.requisitionId)}`] : []),
-    ...(l.canonicalUrl && new URL(l.canonicalUrl).pathname !== '/' ? [`url:${l.canonicalUrl}`] : []),
+    ...(specificJobUrl(l.canonicalUrl) ? [`url:${l.canonicalUrl}`] : []),
     `job:${l.id}`,
   ]))].sort();
 }

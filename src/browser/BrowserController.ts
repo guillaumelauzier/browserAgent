@@ -153,6 +153,10 @@ export class BrowserController {
 
     try {
       validate(action);
+      const applicationAction = (action.type === 'snapshot' && action.applicationForms) || (action.type === 'click' && action.expectedApplication);
+      if (applicationAction && (opts.initiator !== 'user' || !opts.confidential)) {
+        throw new AgentError('POLICY_BLOCKED', 'Application review is available only in the owner’s private Applications panel.', false);
+      }
     } catch (err) {
       return fail(err);
     }
@@ -412,7 +416,8 @@ export class BrowserController {
       {
         const options = { ...(action.viewportOnly !== undefined && { viewportOnly: action.viewportOnly }), ...(action.maxElements !== undefined && { maxElements: action.maxElements }), ...(action.includeHidden === true && { includeHidden: true }), ...(observation && { reuse: { scope: observation.scope } }) };
         // The page waits for its change; its frames are then read without waiting.
-        const top = observation?.waitMs ? { ...options, reuse: observation } : options;
+        const top = action.applicationForms ? { ...options, applicationForms: true } :
+          observation?.waitMs ? { ...options, reuse: observation } : options;
         const snap = await this.frames.snapshot(tab!.id, () => content.request(tab!.id, { type: 'snapshot', options: top }, timeoutMs), options, framePolicy(settings.domainPolicy));
         this.deps.onFrames?.(tab!.id, snap.frames);
         return { verification: NOT_APPLICABLE, result: snap };

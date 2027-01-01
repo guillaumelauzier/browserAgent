@@ -93,6 +93,16 @@ describe('importReviewQueue (#71)', () => {
     expect(again.remap.size).toBe(0);
   });
 
+  it('holds a new profile link under a known CRM ID and refuses aliases that join two prior contacts', () => {
+    const first = importReviewQueue(rows, cols, [], { firstRow: 2, now: NOW });
+    for (const link of ['https://linkedin.com/in/another-synthetic-contact', 'https://linkedin.com/in/bo-sample']) {
+      const revisited = importReviewQueue([[c('C-1'), c('Other synthetic contact'), c(link)]], cols, first.items, { firstRow: 2, now: NOW });
+      expect(revisited.issues).toEqual([{ row: 2, problem: 'identity_conflict' }]);
+      expect(revisited.items).toEqual([]);
+      expect(revisited.remap.size).toBe(0);
+    }
+  });
+
   it('reports a contact whose ID changed (a row that gained a CRM ID) as old ID → new ID, keeping its history (#76, P4)', () => {
     const first = importReviewQueue(rows, cols, [], { firstRow: 2, now: NOW });
     const reviewed = first.items.map((i) => (i.id === 'li:bo-sample' ? recordOutcome(i, 'no_contact_info', NOW) : i));

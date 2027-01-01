@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CandidateView } from '../../candidate/service';
-import type { CandidateProfile } from '../../candidate/types';
+import type { CandidateProfile, DraftInput } from '../../candidate/types';
 import { request } from '../api/client';
 import { DraftCard, SavedDrafts } from '../components/candidate/DraftsCard';
 import { FactsCard } from '../components/candidate/FactsCard';
 import { FilesCard, ImportCard } from '../components/candidate/FilesCard';
 import { FormFillCard, type JobToApply } from '../components/candidate/FormFillCard';
-import { AnswersCard, JobsCard, type JobForDraft } from '../components/candidate/JobsCard';
+import { AnswersCard, JobsCard } from '../components/candidate/JobsCard';
 import { errText, saveFile, type Run } from '../components/candidate/labels';
 import { ApplicationsCard } from '../components/jobs/ApplicationsCard';
 import { useApplications } from '../components/jobs/applications';
@@ -21,7 +21,7 @@ export function ApplicationsPage() {
   const [name, setName] = useState('');
   const [error, setError] = useState('');
   /** The job a new draft starts from. A new number starts a new draft form. */
-  const [job, setJob] = useState<{ n: number; profileId: string; data: JobForDraft } | null>(null);
+  const [job, setJob] = useState<{ n: number; profileId: string; data: Partial<DraftInput> } | null>(null);
   /** The job whose form is being filled in, for one profile. */
   const [apply, setApply] = useState<{ n: number; profileId: string; job: JobToApply } | null>(null);
   const applications = useApplications();
@@ -108,7 +108,7 @@ export function ApplicationsPage() {
           {apply?.profileId === view.profile.id && <FormFillCard key={apply.n} view={view} job={apply.job} onChanged={applications.reload} onClose={() => setApply(null)} />}
           <DraftCard key={draftJob?.n ?? 0} view={view} run={run} job={draftJob?.data} />
           <AnswersCard view={view} />
-          <SavedDrafts view={view} run={run} />
+          <SavedDrafts view={view} run={run} onEdit={(data) => setJob({ n: (job?.n ?? 0) + 1, profileId: view.profile.id, data })} />
         </div>
       )}
       <ApplicationsCard applications={applications} />

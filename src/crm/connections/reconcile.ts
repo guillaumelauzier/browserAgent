@@ -8,7 +8,7 @@
  */
 import { AgentError } from '../../shared/types/results';
 import { normalizeField } from '../capture';
-import { identityKeys, normalizeCrmId } from '../identity';
+import { identityKeys, identityKeysDisagree, normalizeCrmId } from '../identity';
 import { diffRow, findRow, type IndexedRow, type RowIndex } from '../plan';
 import { normalizeProfileUrl } from '../profileUrl';
 import type { ColumnIndexes } from '../schema';
@@ -96,16 +96,8 @@ export interface Remembered {
 
 const nameKey = (s: string | undefined) => (s ?? '').normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
 const same = (a: string, b: string) => nameKey(a) === nameKey(b);
-const kindOf = (key: string) => key.slice(0, key.indexOf(':'));
 
-/** Both sides carry a key of the same kind and none of them agrees: not the same contact. */
-function keysDisagree(a: readonly string[], b: readonly string[]): boolean {
-  return ['crm', 'li'].some((kind) => {
-    const x = a.filter((k) => kindOf(k) === kind);
-    const y = b.filter((k) => kindOf(k) === kind);
-    return x.length > 0 && y.length > 0 && !x.some((k) => y.includes(k));
-  });
-}
+const kindOf = (key: string) => key.slice(0, key.indexOf(':'));
 
 interface Normalized {
   keys: string[];
@@ -208,11 +200,11 @@ export class Reconciler {
     const ask = (reason: ImportReason, extra: Partial<StagedRow> = {}) => ({ disposition: 'ambiguous' as const, reason, staged: { ...base, disposition: 'ambiguous' as const, reason, values: {}, ...extra } });
 
     const earlier = [...new Set(n.keys.flatMap((k) => this.seen.get(k) ?? []))];
-    if (earlier.length > 1 || (earlier[0] && keysDisagree(n.keys, [...earlier[0].keys]))) return ask('keys_conflict_in_file');
+    if (earlier.length > 1 || (earlier[0] && identityKeysDisagree(n.keys, [...earlier[0].keys]))) return ask('keys_conflict_in_file');
     const { index } = this.d;
     const rows = new Set(n.keys.flatMap((k) => index.byKey.get(k)?.row ?? []));
     const hit = findRow(index, n.keys);
-    const mixed = hit === 'duplicate' ? rows.size > 1 && !n.keys.some((k) => index.duplicateKeys.has(k)) : !!hit && keysDisagree(n.keys, hit.keys);
+    const mixed = hit === 'duplicate' ? rows.size > 1 && !n.keys.some((k) => index.duplicateKeys.has(k)) : !!hit && identityKeysDisagree(n.keys, hit.keys);
     if (!remembered.excluded) {
       // The row mixes two contacts. It claims neither, so a correct row for either one still counts.
       if (mixed) return ask('keys_conflict_in_worksheet', hit && hit !== 'duplicate' ? { rowHint: hit.row } : {});

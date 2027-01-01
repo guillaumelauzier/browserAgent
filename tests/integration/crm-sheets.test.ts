@@ -103,6 +103,34 @@ describe('Sheets sync (#73, #76)', () => {
     expect(audit[0]).toMatchObject({ actionType: 'tableWrite', initiator: 'user', outcome: 'success', action: { crm: 'values', rows: 1, cells: 7, result: 'verified' } });
   });
 
+  it('keeps the existing queue and never writes an old capture under a repointed profile', async () => {
+    const { svc, init, sheet } = setup();
+    await init();
+    await captureAda(svc);
+    sheet.cell(2, col('LinkedIn')).link = 'https://www.linkedin.com/in/reassigned-fixture';
+    await expect(svc.importQueue()).rejects.toThrow(/identifiers disagree/);
+    expect((await svc.view()).queue[0]?.profileUrl).toContain('ada-example');
+    const job = await svc.preview();
+    expect(job.issues).toContainEqual({ contactId: 'crm:c-001', problem: 'identity_conflict' });
+    expect(job.plans).toHaveLength(0);
+    expect(sheet.log.filter((line) => line.startsWith('write'))).toEqual([]);
+  });
+
+  it('does not expose a failed durable save as an approved job or dispatch a request', async () => {
+    const area = memoryArea();
+    const { svc, store, init, sheet } = setup(undefined, { area });
+    await init();
+    await captureAda(svc);
+    const job = await svc.preview();
+    const write = area.set;
+    area.set = async () => { throw new Error('synthetic quota'); };
+    await expect(svc.approve(job.id, approveAll(job), false)).rejects.toThrow('synthetic quota');
+    expect((await store.getJob(job.id))?.status).toBe('awaiting_approval');
+    area.set = write;
+    await expect(svc.run(job.id)).rejects.toThrow(/awaiting_approval/);
+    expect(sheet.log.filter((line) => line.startsWith('write'))).toEqual([]);
+  });
+
   it('never overwrites a non-empty owner value without explicit overwrite approval', async () => {
     const { svc, sheet, init } = setup();
     await init();
@@ -258,6 +286,8 @@ describe('Sheets sync (#73, #76)', () => {
     const stored = await second.store.getJob(job.id);
     expect(stored!.status).toBe('needs_reconciliation');
     await expect(second.svc.resume(job.id)).rejects.toThrow(/Reconcile/);
+    await expect(second.svc.cancel(job.id)).rejects.toThrow(/reconcile/);
+    await expect(second.svc.preview()).rejects.toThrow(/reconcile/);
     const rec = await second.svc.reconcile(job.id);
     expect(sheet.log.filter((l) => l.startsWith('write')).length).toBe(writes); // nothing resent
     expect(rec.results.find((x) => x.contactId === 'crm:c-001')).toMatchObject({ result: 'verified' });
@@ -265,6 +295,24 @@ describe('Sheets sync (#73, #76)', () => {
     const resumed = await second.svc.resume(job.id);
     expect(resumed.status).toBe('completed');
     expect(sheet.cell(4, col('Review status')).value).toBe('Reviewed: no contact info available');
+  });
+
+  it('keeps an uncertain write open if the mapped header has changed since approval', async () => {
+    const { svc, sheet, store, init } = setup();
+    await init();
+    await captureAda(svc);
+    const job = await svc.preview();
+    await svc.approve(job.id, approveAll(job), false);
+    sheet.nextWriteFault = 'timeout_applied';
+    expect((await svc.run(job.id)).status).toBe('needs_reconciliation');
+    const email = col('Business email');
+    sheet.cell(1, email).value = 'Personal email';
+    await expect(svc.reconcile(job.id)).rejects.toThrow(/Restore the approved header order/);
+    expect((await store.getJob(job.id))?.status).toBe('needs_reconciliation');
+    expect(sheet.log.filter((line) => line.startsWith('write'))).toHaveLength(1);
+    sheet.cell(1, email).value = 'Business email';
+    expect((await svc.reconcile(job.id)).results).toEqual([{ contactId: 'crm:c-001', result: 'verified' }]);
+    expect(sheet.log.filter((line) => line.startsWith('write'))).toHaveLength(1);
   });
 
   it('uncertain write that did not apply is reported as not applied (needs a new approval)', async () => {

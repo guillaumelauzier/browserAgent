@@ -14,6 +14,7 @@ import type { SpreadsheetInfo } from '../../integrations/google-sheets/SheetsCli
 import { request } from '../api/client';
 import { Badge, Button, Card, Empty, Field, Input, Select, TextArea, Toggle } from '../components/primitives';
 import { ConnectionsImportCard } from '../components/ConnectionsImportCard';
+import { CrmMarketingCard } from '../components/CrmMarketingCard';
 import { GoogleStatusNotice } from '../components/google/GoogleStatusNotice';
 import { ConfirmedExportButton } from '../components/ExportWarning';
 
@@ -215,7 +216,10 @@ export function CrmPage() {
 
       {!!view.queue.length && <SelectedReview key={view.selectionKey} view={view} busy={busy || syncing} run={run} onJob={onJob} onView={setView} />}
       <ConnectionsImportCard key={`import-${view.selectionKey}`} hasSheet={!!view.config.sheet} syncing={syncing} />
+      {view.config.sheet && <CrmProjectDestinations key={view.selectionKey} saved={view.config.destinations} disabled={busy || syncing} run={run} onView={setView} />}
       <SyncPanel key={job?.id} job={job} busy={busy} run={run} onJob={onJob} hasSheet={!!view.config.sheet} syncing={syncing} />
+
+      {view.config.taxonomy.version === 2 && !!view.config.taxonomy.projects?.length && <CrmMarketingCard source={view} />}
 
       <Card title="Your data">
         <p className="muted small">Kept only in this browser. Captures are deleted after {view.config.retention.days} day(s).</p>
@@ -536,6 +540,28 @@ export function readDestinations(text: string): DestinationSpec[] {
 export const writeDestinations = (list: readonly DestinationSpec[] | undefined): string =>
   (list ?? []).map((d) => (d.segment ? `${d.title} = ${d.segment}` : d.title)).join(', ');
 
+function CrmProjectDestinations({ saved, disabled, run, onView }: {
+  saved?: readonly DestinationSpec[];
+  disabled: boolean;
+  run: Run;
+  onView: (view: CrmView) => void;
+}) {
+  const configured = writeDestinations(saved);
+  const [draft, setDraft] = useState<string>();
+  const destinations = readDestinations(draft ?? configured);
+  return <Card title="Project destinations">
+    <Field label="Assessment worksheets">
+      <Input value={draft ?? configured} disabled={disabled} onChange={(e) => setDraft(e.target.value)}
+        placeholder="Tab, Other tab = Segment" />
+    </Field>
+    <p className="muted small">Preview changes uses these worksheets for reviewed contacts. Enter up to {MAX_DESTINATIONS} comma-separated tab names from this workbook.</p>
+    <Button size="sm" disabled={disabled || writeDestinations(destinations) === configured} onClick={() => void run(async () => {
+      onView(await request({ type: 'crmConfigure', destinations }));
+      setDraft(undefined);
+    })}>Save project destinations</Button>
+  </Card>;
+}
+
 function SelectedReview({ view, busy, run, onJob, onView }: { view: CrmView; busy: boolean; run: Run; onJob: (j: SyncJob) => void; onView: (v: CrmView) => void }) {
   const [range, setRange] = useState('');
   const [basis, setBasis] = useState<LawfulBasis | ''>('');
@@ -616,10 +642,12 @@ export function SyncPanel({ job, busy, run, onJob, hasSheet, syncing = false }: 
           </p>
           {job.distribution && <div className="small">
             <b data-testid="crm-distribution-state">Project distribution · {job.distribution.state}</b>
-            <p>Fill empty Email Address and Phone cells, adding those headers where needed. New rows include source row, URL and fit.</p>
+            <p>Review the proposed rows, values and formatting before approving.</p>
             {job.distribution.projects.map(p => <details key={p.sheetId} open>
-              <summary>{p.title} · {p.routes.length} matches{p.withheld?.length ? ` · ${p.withheld.length} not written` : ''}</summary>
-              {p.routes.map(r => <p key={r.source}>Source {r.source} → {r.append ? 'new ' : ''}row {r.row} · {r.email || 'No email'} · {r.phone || 'No phone'}
+              <summary>{p.title} · worksheet ID {p.sheetId} · {p.routes.length} matches{p.withheld?.length ? ` · ${p.withheld.length} not written` : ''}</summary>
+              {!!p.routes.length && p.headersToAdd?.map((header) => <p key={header.key}>Add “{header.value}” to row 1, column {header.column}.</p>)}
+              {p.routes.map(r => <p key={r.source}>Source {r.source} → {r.append ? 'new ' : ''}row {r.row} · {r.email || 'Email blank in proposal'} · {r.phone || 'Phone blank in proposal'}
+                {r.append && <span className="muted"><br />{r.url} · Strong candidate</span>}
                 {r.evidence && <span className="muted"><br />{r.evidence} · fills {r.fills?.join(', ') || 'nothing'} · grey {r.greys?.join(', ') || 'nothing'}</span>}</p>)}
               {p.withheld?.map(w => <p key={`${w.kind}-${w.source}`} className={w.kind === 'conflict' ? 'warning-text' : 'muted'}>Source {w.source} not written. {w.detail}</p>)}
             </details>)}
