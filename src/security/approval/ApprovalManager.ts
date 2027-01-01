@@ -12,6 +12,7 @@ interface Pending {
   request: ApprovalRequest;
   resolve: (o: ApprovalOutcome) => void;
   timer: ReturnType<typeof setTimeout>;
+  detach?: () => void;
 }
 
 /**
@@ -39,13 +40,16 @@ export class ApprovalManager {
     return [...this.pending.values()].map((p) => p.request);
   }
 
-  request(input: Omit<ApprovalRequest, 'id' | 'createdAt' | 'expiresAt'>, timeoutMs: number): { id: string; outcome: Promise<ApprovalOutcome> } {
+  request(input: Omit<ApprovalRequest, 'id' | 'createdAt' | 'expiresAt'>, timeoutMs: number, signal?: AbortSignal): { id: string; outcome: Promise<ApprovalOutcome> } {
     const id = newId('apr_');
+    if (signal?.aborted) return { id, outcome: Promise.resolve({ approved: false, reason: 'cancelled' }) };
     const createdAt = this.now();
     const request: ApprovalRequest = { ...input, id, createdAt, expiresAt: createdAt + timeoutMs };
     const outcome = new Promise<ApprovalOutcome>((resolve) => {
       const timer = setTimeout(() => this.settle(id, { approved: false, reason: 'timeout' }), timeoutMs);
-      this.pending.set(id, { request, resolve, timer });
+      const cancel = () => this.settle(id, { approved: false, reason: 'cancelled' });
+      signal?.addEventListener('abort', cancel, { once: true });
+      this.pending.set(id, { request, resolve, timer, ...(signal && { detach: () => signal.removeEventListener('abort', cancel) }) });
     });
     this.emit({ type: 'requested', approval: request });
     return { id, outcome };
@@ -90,6 +94,7 @@ export class ApprovalManager {
     const p = this.pending.get(id);
     if (!p) return false;
     clearTimeout(p.timer);
+    p.detach?.();
     this.pending.delete(id);
     p.resolve(outcome);
     this.emit({ type: 'resolved', id, approved: outcome.approved });

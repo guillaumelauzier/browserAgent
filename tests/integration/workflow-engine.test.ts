@@ -135,6 +135,46 @@ describe('WorkflowRunner: deterministic action steps', () => {
     expect(run.log.at(-1)?.message).toMatch(/^Completed: 5 step\(s\), 5 browser action\(s\)/);
   });
 
+  it('admits only one initial run while its durable record is being written', async () => {
+    const s = await setup(def([read]));
+    const original = s.runs.commit.bind(s.runs);
+    let release!: () => void;
+    let entered!: () => void;
+    const committing = new Promise<void>((resolve) => { entered = resolve; });
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    s.runs.commit = async (update) => {
+      if (!update.run.stats?.steps) {
+        entered();
+        await blocked;
+      }
+      await original(update);
+    };
+    const start = () => s.runner.start({ workflowId: 'wf', inputs: { site: 'https://shop.test/' }, tabId: 7 });
+    const first = start();
+    await committing;
+    expect(s.runner.activeLabel()).toContain('workflow run');
+    await expect(start()).rejects.toThrow(/another workflow run/i);
+    release();
+    const run = await first;
+    await s.runner.idle(run.id);
+    expect(await s.runner.list()).toHaveLength(1);
+    expect(s.actions).toHaveLength(1);
+  });
+
+  it('holds a possible side effect when dispatch throws after starting it', async () => {
+    const flow = def([search('submit'), read], { parameters: [{ name: 'name', type: 'string', required: true }] });
+    const s = await setup(flow, (action) => {
+      if (action.type === 'type') throw new Error('fixture connection lost after dispatch');
+      return ok(action);
+    });
+    const id = await s.start({ name: 'Ada' });
+    expect((await s.view(id)).run.pending).toMatchObject({ kind: 'uncertain_step', stepPath: ['submit'] });
+    await expect(s.runner.resume(id)).rejects.toThrow(/may or may not have happened/);
+    await s.runner.resolve(id, 'mark_done');
+    await s.runner.idle(id);
+    expect(s.actions.map((a) => a.type)).toEqual(['type', 'extractText']);
+  });
+
   it('pauses on an action that was not performed, and resuming never repeats completed steps', async () => {
     let missing = true;
     const flow = def([nav, search('s1'), read], { parameters: [{ name: 'site', type: 'url', required: true }, { name: 'name', type: 'string', required: true }] });
