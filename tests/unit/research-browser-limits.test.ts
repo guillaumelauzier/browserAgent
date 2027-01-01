@@ -300,6 +300,16 @@ describe('tab binding (item 30): actions stay on the bound tab, never the focuse
     expect(b.port.open).not.toHaveBeenCalled();
   });
 
+  it('holds a bound Gemini account redirect without opening another account session', async () => {
+    const b = browser();
+    const gemini = 'https://gemini.google.com/u/2/app/fixture012345';
+    b.tabs[42]!.url = gemini.replace('/u/2/', '/u/1/');
+    const chat = new BrowserChatDriver({ tabs: b.port, navigation: b.navigation, content: b.content, getDomainPolicy: async () => DEFAULT_SETTINGS.domainPolicy });
+    await expect(chat.open(gemini, 42)).rejects.toMatchObject({ code: 'INVALID_STATE', details: { tabId: 42, expected: gemini } });
+    expect(b.port.list).not.toHaveBeenCalled();
+    expect(b.port.open).not.toHaveBeenCalled();
+  });
+
   it('keeps an already-bound tab on a legitimate sign-in redirect for the owner', async () => {
     const b = browser();
     const chat = new BrowserChatDriver({ tabs: b.port, navigation: b.navigation, content: b.content, getDomainPolicy: async () => DEFAULT_SETTINGS.domainPolicy });

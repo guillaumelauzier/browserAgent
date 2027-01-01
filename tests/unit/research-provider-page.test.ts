@@ -38,11 +38,13 @@ describe.each(['gemini', 'perplexity'] as const)('%s persistent researcher page'
     const query = '  synthetic  \n\n  exact\n';
     const page = new ChatPage(document);
     const editor = document.querySelector('textarea,[contenteditable]') as HTMLElement | HTMLTextAreaElement;
-    editor.addEventListener('input', () => setTimeout(() => {
+    editor.addEventListener('input', () => {
       const replacement = editor.cloneNode(true) as typeof editor;
       if (editor instanceof HTMLTextAreaElement && replacement instanceof HTMLTextAreaElement) replacement.value = editor.value;
-      editor.replaceWith(replacement);
-    }, 10), { once: true });
+      const gap = document.createComment('Editor temporarily unmounted');
+      editor.replaceWith(gap);
+      setTimeout(() => gap.replaceWith(replacement), 15);
+    }, { once: true });
     expect(await page.insert(provider, query)).toMatchObject({ verified: true });
     const replacement = document.querySelector('textarea,[contenteditable]')!;
     expect(replacement).not.toBe(editor);

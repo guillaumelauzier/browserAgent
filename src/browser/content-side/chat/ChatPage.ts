@@ -972,14 +972,25 @@ export class ChatPage {
     const composer = this.writableComposer(p);
     const expected = text.replace(/\r\n?/g, '\n').length;
     const url = this.doc.location?.href;
+    const researcher = !!p.researcher;
     const read = () => {
       this.checkWriteBinding(platform, expectedUrl);
       if (this.doc.location?.href !== url) throw new AgentError('INVALID_STATE', 'The conversation changed while preparing the prompt.');
       return this.writableComposer(p);
     };
+    const reread = async () => {
+      for (const delay of researcher ? [40, 100, 160] : []) {
+        try {
+          return read();
+        } catch (error) {
+          if (!(error instanceof AgentError) || error.code !== 'TARGET_NOT_FOUND') throw error;
+        }
+        await sleep(delay);
+      }
+      return read();
+    };
     let current = composer;
     let method: ChatInsertResult['method'] = 'insertText';
-    const researcher = platform === 'perplexity' || platform === 'gemini';
     const lexical = platform === 'perplexity' && composer.matches('[data-lexical-editor="true"][contenteditable="true"]');
     if (!matchesComposerText(current, text)) {
       if (researcher && composerText(current) !== '') {
@@ -994,7 +1005,7 @@ export class ChatPage {
         const until = Date.now() + 1_000;
         do {
           await sleep(75);
-          current = read();
+          current = await reread();
         } while (composerText(current) === '' && Date.now() < until);
         if (!matchesComposerText(current, text)) {
           throw new AgentError('INVALID_STATE', 'Perplexity did not confirm the exact paste. Check the draft before retrying.');
@@ -1012,7 +1023,7 @@ export class ChatPage {
         }
         if (method === 'insertText' && !matchesComposerText(current, text)) {
           this.typer.type(current, text, { clear: true, perCharacter: false });
-          current = read();
+          current = researcher ? await reread() : read();
           if (!researcher && !matchesComposerText(current, text) && this.paste(current, text)) {
             method = 'paste';
             await sleep(50);
@@ -1026,7 +1037,7 @@ export class ChatPage {
     // that changes during the wait. The final submit still checks exact text.
     if (researcher || (isProseMirrorComposer(current) && matchesComposerText(current, text))) {
       await sleep(75);
-      current = read();
+      current = await reread();
     }
     // Reactive editors can render the text before they enable Send. Wait here,
     // BEFORE the engine's final stop/lease checkpoint, never inside submit.
@@ -1035,7 +1046,7 @@ export class ChatPage {
       const send = this.sendButton(p, current);
       if ((send && !isDisabled(send)) || Date.now() >= deadline) break;
       await sleep(50);
-      current = read();
+      current = await reread();
     }
     return { verified: matchesComposerText(current, text), method, length: composerText(current).length, expected };
   }
