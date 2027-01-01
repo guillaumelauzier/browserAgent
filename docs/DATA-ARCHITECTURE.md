@@ -74,3 +74,5 @@ Contracts only: no store exists yet, and no IndexedDB version changes. See
 ## Local business ventures (#367, #368)
 
 `businessWorkspaces` in `chrome.storage.local` is a new, versioned store. Existing business observations remain readable, with optional industry and market fields. The store holds venture and company labels, approved public domains, company evidence, selected page dates and change hashes, registry check metadata and human evidence decisions. It stores neither raw pages nor source CSV contents. The extension service worker serializes mutations, and every company operation takes both the venture and company IDs. Deleting a venture removes its local company data; an unknown store version is refused without replacing it.
+
+The separate versioned `businessDirectories` local store holds a venture's market brief, evidence-bound role decisions, and approved account and numeric worksheet bindings. Each write stores its intent before the request. The store records verified cells only after readback and retains uncertain intent across worker restarts. A venture cannot be unlinked or deleted while one of its writes is awaiting reconciliation.

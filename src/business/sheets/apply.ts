@@ -4,7 +4,6 @@
  * happened and never sends again by itself.
  */
 import { classifyFailure, type CrmSheetsTransport } from '../../crm/transport';
-import type { SheetCell } from '../../crm/types';
 import { sha256Hex } from '../../research/sources';
 import { findColumns, indexByKey, type HeaderProblem, type RowChange, type SheetBinding, type SheetPlan, type SheetSnapshot, type Written } from './plan';
 import type { ManagedColumn } from './views';
@@ -31,7 +30,7 @@ export interface WriteIntent {
 }
 
 export interface ApplyPorts {
-  transport: Pick<CrmSheetsTransport, 'sheetId' | 'readRows' | 'writeValues' | 'ensureRows'>;
+  transport: Pick<CrmSheetsTransport, 'sheetId' | 'readRows' | 'readRowSets' | 'writeValues' | 'ensureRows'> & { gridRows?(): Promise<number> };
   /** The spreadsheet the transport is bound to. */
   spreadsheetId: string;
   /** Hashed id of the account in use now. */
@@ -67,19 +66,17 @@ const sameBinding = (a: SheetBinding, b: SheetBinding): boolean => a.accountId =
 
 /** Reads the whole table, or undefined when it is larger than allowed: a part would make known rows look new. */
 export async function readSheet(t: ApplyPorts['transport'], headerRow: number, lastCol: number): Promise<SheetSnapshot | undefined> {
-  const header = (await t.readRows(headerRow, headerRow, lastCol))[0]!.map((c) => c.value);
-  const rows: SheetCell[][] = [];
-  const filled = (r: SheetCell[]) => r.some((c) => c.value.trim() || c.formula);
-  while (rows.length <= SHEET_LIMITS.rows) {
-    const from = headerRow + 1 + rows.length;
-    const chunk = await t.readRows(from, from + SHEET_LIMITS.readRows - 1, lastCol);
-    rows.push(...chunk);
-    if (!chunk.some(filled)) {
-      while (rows.length && !filled(rows.at(-1)!)) rows.pop();
-      return { headerRow, header, rows };
-    }
-  }
-  return undefined;
+  const last = t.gridRows ? await t.gridRows() : headerRow + SHEET_LIMITS.rows + 1;
+  if (!Number.isSafeInteger(last) || last < headerRow || (t.gridRows && last - headerRow > SHEET_LIMITS.rows)) return undefined;
+  const spans = [{ from: headerRow, to: headerRow }];
+  for (let from = headerRow + 1; from <= last; from += SHEET_LIMITS.readRows) spans.push({ from, to: Math.min(last, from + SHEET_LIMITS.readRows - 1) });
+  const chunks = t.readRowSets ? await t.readRowSets(spans, lastCol) : await Promise.all(spans.map(({ from, to }) => t.readRows(from, to, lastCol)));
+  if (chunks.length !== spans.length || chunks.some((chunk, index) => chunk.length !== spans[index]!.to - spans[index]!.from + 1)) return undefined;
+  const [head, ...data] = chunks;
+  const rows = data.flat();
+  while (rows.length && !rows.at(-1)!.some((c) => c.value.trim() || c.formula)) rows.pop();
+  if (rows.length > SHEET_LIMITS.rows) return undefined;
+  return { headerRow, header: head![0]!.map((c) => c.formula ? '' : c.value), rows };
 }
 
 export async function applyPlan(plan: SheetPlan, approval: Approval, lastCol: number, p: ApplyPorts): Promise<ApplyResult> {
@@ -110,7 +107,7 @@ export async function applyPlan(plan: SheetPlan, approval: Approval, lastCol: nu
     for (const c of batch) {
       const at = locate(c, index);
       const row = at === undefined ? undefined : sheet.rows[at]!;
-      const fits = c.kind === 'add' ? !index.has(c.key) : !!row && (c.newKey === c.key || !index.has(c.newKey)) && c.changes.every((x) => row[cols.at[x.column] - 1]?.value === x.before && !row[cols.at[x.column] - 1]?.formula);
+      const fits = c.kind === 'add' ? !index.has(c.key) : !!row && !row[cols.at.key - 1]?.formula && (c.newKey === c.key || !index.has(c.newKey)) && c.changes.every((x) => row[cols.at[x.column] - 1]?.value === x.before && !row[cols.at[x.column] - 1]?.formula);
       if (!fits) {
         results[c.id] = 'changed_since_preview';
         continue;
@@ -120,6 +117,7 @@ export async function applyPlan(plan: SheetPlan, approval: Approval, lastCol: nu
       writing.push(c);
     }
     if (!writing.length) continue;
+    if (next - 1 - plan.headerRow > SHEET_LIMITS.rows) return { ok: false, error: 'too_many_rows' };
 
     const intent: WriteIntent = { id: p.newId(), createdAt: p.now(), binding, headerRow: plan.headerRow, changes: writing };
     await p.saveIntent(intent);
@@ -171,7 +169,7 @@ async function settle(intent: WriteIntent, final: boolean, lastCol: number, p: A
     const at = keys.length === 1 ? locate({ key: keys[0]! }, index) : undefined;
     const value = (x: ManagedColumn) => sheet.rows[at!]![cols.at[x] - 1]?.value ?? '';
     if (at === undefined) results[c.id] = c.kind === 'add' && !keys.length ? 'not_applied' : 'uncertain';
-    else if (c.changes.every((x) => value(x.column) === x.after)) {
+    else if (!sheet.rows[at]![cols.at.key - 1]?.formula && c.changes.every((x) => !sheet.rows[at!]![cols.at[x.column] - 1]?.formula && value(x.column) === x.after)) {
       results[c.id] = 'verified';
       written[c.newKey] = Object.fromEntries(c.changes.map((x) => [x.column, x.after]));
     } else results[c.id] = c.kind !== 'add' && c.changes.every((x) => value(x.column) === x.before) ? 'not_applied' : 'uncertain';
