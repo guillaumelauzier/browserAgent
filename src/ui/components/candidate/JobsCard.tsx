@@ -34,8 +34,9 @@ function forDraft(l: JobListing): JobForDraft {
 function Job({ job, fact, onDraft, onApply }: { job: RankedJob; fact: (id: string) => string; onDraft: (j: JobForDraft) => void; onApply: (j: JobToApply) => void }) {
   const l = job.group.primary;
   const fit = FIT[job.match.fit];
-  // As in the shortlist: with several dates the last one decides, and the owner sees them all.
-  const closes = [...new Set(job.group.listings.flatMap((x) => x.deadline.dates))].sort().pop();
+  const closes = [...new Set(job.group.listings.flatMap((x) => x.deadline.dates))].sort()[0];
+  const manualReason = job.warnings.some((w) => ['payment_request', 'unsafe_link', 'hidden_instructions'].includes(w.code))
+    ? 'This listing has a safety warning. Check the employer and complete any application yourself.' : undefined;
   return (
     <details data-testid="job">
       <summary>
@@ -66,7 +67,7 @@ function Job({ job, fact, onDraft, onApply }: { job: RankedJob; fact: (id: strin
         {l.deadline.dates[0] && <div className="muted">Apply by {l.deadline.dates.join(' or ')}</div>}
         <div className="row wrap">
           <Button size="sm" onClick={() => onDraft(forDraft(l))}>Use for a draft</Button>
-          <Button size="sm" onClick={() => onApply({ title: l.title, employer: l.employer, ...(l.requisitionId && { requisitionId: l.requisitionId }), jobKeys: jobKeys(job.group), ...(closes && { deadline: closes }) })}>Fill in its form</Button>
+          <Button size="sm" onClick={() => onApply({ title: l.title, employer: l.employer, ...(l.requisitionId && { requisitionId: l.requisitionId }), jobKeys: jobKeys(job.group), formLocale: l.provenance.locale, ...(closes && { deadline: closes }), ...(l.applyUrl && { advertisedUrl: l.applyUrl }), ...(manualReason && { manualReason }) })}>Fill in its form</Button>
         </div>
       </div>
     </details>

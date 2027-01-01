@@ -12,7 +12,7 @@ export type FactKind = (typeof FACT_KINDS)[number];
 export const FACT_USES = ['cv', 'cover_letter', 'application_form'] as const;
 export type FactUse = (typeof FACT_USES)[number];
 
-export const DRAFT_LANGUAGES = ['en', 'fr', 'es', 'de'] as const;
+export const DRAFT_LANGUAGES = ['en', 'fr', 'es', 'de', 'it', 'ar'] as const;
 export type DraftLanguage = (typeof DRAFT_LANGUAGES)[number];
 
 export const ATTACHMENT_KINDS = ['cv', 'cover_letter', 'portfolio', 'certificate'] as const;

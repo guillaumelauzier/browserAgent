@@ -22,6 +22,7 @@ export function formSite(url: string | undefined, employer: string, now: number,
   } catch {
     return { mode: 'manual', reason: 'Open the application form in a tab first.' };
   }
+  if (u.username || u.password) return { mode: 'manual', reason: 'The address contains credentials. Open the employer’s public application address.' };
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return { mode: 'manual', reason: 'Open the application form in a tab first.' };
   if (u.protocol === 'http:' && !LOOPBACK.test(u.hostname)) return { mode: 'manual', reason: 'This site is not encrypted (http), so your answers could be read on the way. Look for its https address.' };
   if (isManualOnlyDomain(u.href)) return { mode: 'manual', reason: `${u.hostname} is manual-only. ${MANUAL_PATH[action]}` };

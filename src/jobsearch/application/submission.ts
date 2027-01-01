@@ -5,11 +5,11 @@
  * is stored before the button is pressed. What cannot be proven afterwards is
  * `uncertain`: it is checked by reading and never sent again.
  */
-import { AgentError, type ErrorCode } from '../../shared/types/results';
+import { AgentError, type ApplicationFormGuard, type ErrorCode } from '../../shared/types/results';
 import type { KeyValueArea } from '../../storage/settings/SettingsStore';
 import { fold } from '../locale';
-import { canonicalUrl, employerKey, requisitionKey } from '../listing';
-import { checkPage, type ApplicationTarget, type ApprovedDocument, type FormPage, type FormPort } from './draft';
+import { employerKey, requisitionKey } from '../listing';
+import { accountsOn, checkPage, type ApplicationTarget, type ApprovedDocument, type FormPage, type FormPort } from './draft';
 import { isFinalSubmit } from './fields';
 
 /** Everything the owner sees before approving, and everything the approval is bound to. */
@@ -18,8 +18,9 @@ export interface ApplicationPayload {
   employer: string;
   title: string;
   requisitionId?: string;
-  /** Address the form is on. */
+  /** The native destination and form state reviewed by the owner. */
   destination: string;
+  guard?: ApplicationFormGuard;
   applicantEmail: string;
   /** Last day the listing accepts applications, when known. */
   deadline?: string;
@@ -59,27 +60,49 @@ export async function sha256(text: string): Promise<string> {
 export async function reviewPayload(page: FormPage, ctx: JobContext): Promise<PayloadReview> {
   const { target } = ctx;
   const problems: string[] = [];
+  const buttons = finalButtons(page);
+  const native = page.nativeApplications?.find((form) => form.ref === buttons[0]?.ref);
+  if (page.nativeApplications) {
+    if (!native) problems.push('A native submission destination could not be verified. Send this application yourself if appropriate.');
+    else {
+      const expected = new URL(native.guard.pageUrl);
+      const destination = new URL(native.guard.destination);
+      if (expected.href !== page.url || destination.origin !== expected.origin || !target.origins.includes(destination.origin) ||
+          destination.username || destination.password || !['https:', 'http:'].includes(destination.protocol) ||
+          native.guard.method !== 'post' || (native.target && native.target.toLowerCase() !== '_self')) {
+        problems.push('This form sends to another site or window, or lacks a private POST submission. Review it and complete it yourself.');
+      }
+    }
+  }
   const at = (f: { label: string; section?: string }) => ({ label: f.label, ...(f.section && { section: f.section }) });
   const payload: ApplicationPayload = {
     jobKeys: [...ctx.jobKeys].sort(), employer: target.employer, title: target.title, ...(target.requisitionId && { requisitionId: target.requisitionId }),
-    destination: canonicalUrl(page.url) ?? page.url, applicantEmail: target.applicantEmail, ...(ctx.deadline && { deadline: ctx.deadline }),
+    destination: native?.guard.destination ?? page.url, ...(native && { guard: native.guard }), applicantEmail: target.applicantEmail, ...(ctx.deadline && { deadline: ctx.deadline }),
     answers: [], documents: [], declarations: [],
   };
-  for (const f of page.fields) {
+  const refs = new Set(native?.fields.map((f) => f.ref));
+  const fields = native ? page.fields.filter((f) => refs.has(f.ref)) : page.fields;
+  const groups = new Set(fields.filter((f) => f.kind === 'radio' && f.checked && f.radioGroup).map((f) => f.radioGroup));
+  for (const f of fields) {
+    if (f.truncated || (!f.label && (f.value || f.checked))) problems.push('A field could not be identified or read in full. Review and submit manually.');
+    if (f.kind === 'radio' && f.required && f.radioGroup && !groups.has(f.radioGroup)) problems.push(`Choose a required answer under “${f.section ?? f.label}”.`);
     if (f.sensitive) problems.push(`The page asks for “${f.label || 'a password'}”. Sign in or complete that step yourself first.`);
     else if (f.kind === 'checkbox') payload.declarations.push({ ...at(f), checked: f.checked === true });
     else if (f.kind === 'radio') {
       if (f.checked) payload.answers.push({ label: f.section ?? '', value: f.label });
     } else if (f.kind === 'file') {
       const name = f.value.split(/[\\/]/).pop() ?? '';
-      const docs = ctx.documents.filter((d) => d.approved && d.name === name);
+      const uploaded = f.files ?? [];
+      const exactFile = uploaded.length === 1 && uploaded[0]!.name === name ? uploaded[0] : undefined;
+      const docs = ctx.documents.filter((d) => d.approved && d.name === name && (!native || d.sha256 === exactFile?.sha256));
       if (docs.length === 1) payload.documents.push({ field: f.label, name, id: docs[0]!.id, version: docs[0]!.version, sha256: docs[0]!.sha256 });
-      else if (name) problems.push(docs.length ? `Several approved versions are named “${name}”.` : `“${name}” is not an approved document.`);
+      else if (name) problems.push(docs.length ? `Several approved versions are named “${name}”.` :
+        native ? `The attached “${name}” does not match one approved file version.` : `“${name}” is not an approved document.`);
     } else payload.answers.push({ ...at(f), value: f.value });
     if (f.required && (f.kind === 'checkbox' ? !f.checked : f.kind !== 'radio' && !f.sensitive && !f.value)) problems.push(`“${f.label}” is required and empty.`);
   }
   if (!ctx.jobKeys.length) problems.push('The job has no identity to protect against a second application.');
-  if (finalButtons(page).length !== 1) problems.push('There is no single submit button on this page.');
+  if (buttons.length !== 1) problems.push('There is no single submit button on this page.');
   return { payload, fingerprint: await sha256(JSON.stringify(payload)), problems };
 }
 
@@ -102,6 +125,9 @@ export interface ApplicationRecord {
   documents?: { name: string; version: string }[];
   fingerprint?: string;
   usedApprovals: string[];
+  /** Hashes of acknowledgements already shown before the approved click. */
+  receiptBaseline?: string[];
+  applicantHash?: string;
   history: { status: ApplicationStatus; at: number; evidence: string }[];
 }
 
@@ -117,6 +143,11 @@ const refuse = (code: RefusalCode, message: string): never => {
   throw new AgentError('INVALID_STATE', message, false, { reason: code });
 };
 
+export interface ApplicationDispatch {
+  run<T>(id: string, fn: () => Promise<T>): Promise<T>;
+  active(id: string): Promise<boolean>;
+}
+
 /** Local record of applications (chrome.storage.local). Updates run one after another. */
 export class ApplicationLedger {
   private queue: Promise<unknown> = Promise.resolve();
@@ -124,15 +155,17 @@ export class ApplicationLedger {
 
   constructor(private readonly area: KeyValueArea, private readonly now: () => number = Date.now, private readonly newId: () => string = () => crypto.randomUUID(),
     /** Runs one update at a time across windows; within one ledger the queue does. */
-    private readonly exclusive: <T>(fn: () => Promise<T>) => Promise<T> = (fn) => fn()) {}
+    private readonly exclusive: <T>(fn: () => Promise<T>) => Promise<T> = (fn) => fn(),
+    private readonly dispatch?: ApplicationDispatch) {}
 
   private async load(): Promise<ApplicationRecord[]> {
     const raw = (await this.area.get(KEY))[KEY] as { version?: number; records?: ApplicationRecord[] } | undefined;
     if (raw && raw.version !== 1) throw new AgentError('INVALID_STATE', 'The application records were written by another version. Nothing is sent.', false);
     const records = structuredClone(raw?.records ?? []);
-    if (!this.recovered) {
-      // The worker stopped while a submission was under way: whether it arrived is unknown.
-      for (const r of records) if (r.status === 'submitting') this.set(r, 'uncertain', 'The browser stopped before the result was read.');
+    for (const r of records) {
+      if (r.status !== 'submitting') continue;
+      const active = this.dispatch ? await this.dispatch.active(r.id) : this.recovered;
+      if (!active) this.set(r, 'uncertain', 'The browser stopped before the result was read.');
     }
     return records;
   }
@@ -210,17 +243,30 @@ export class ApplicationLedger {
     return this.update((records) => this.similar(records, this.find(records, id)));
   }
 
+  withDispatch<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    return this.dispatch ? this.dispatch.run(id, fn) : fn();
+  }
+
   /** Stores the intent to submit. Only one caller can get past this for a job. */
-  begin(id: string, review: PayloadReview, approval: SubmissionApproval): Promise<ApplicationRecord> {
+  begin(id: string, review: PayloadReview, approval: SubmissionApproval, evidence?: { receiptBaseline: string[]; applicantHash?: string }): Promise<ApplicationRecord> {
     return this.update((records) => {
       const r = this.find(records, id);
       if (SENT.includes(r.status)) refuse('duplicate', `This application is ${r.status}. It is not sent again.`);
       if (r.status !== 'awaiting_approval' || r.fingerprint !== review.fingerprint || approval.fingerprint !== review.fingerprint) refuse('not_ready', 'The application changed since you approved it. Review it again.');
+      if (review.problems.length) refuse('not_ready', review.problems[0]!);
+      if (review.payload.guard && (!Number.isFinite(approval.approvedAt) || approval.approvedAt > this.now() || this.now() - approval.approvedAt > 300_000)) {
+        refuse('not_ready', 'The submission approval expired. Review it again.');
+      }
       if (r.usedApprovals.includes(approval.id)) refuse('approval_used', 'This approval was already used.');
       const keys = new Set(review.payload.jobKeys);
       if (records.some((x) => x.id !== r.id && SENT.includes(x.status) && x.jobKeys.some((k) => keys.has(k)))) refuse('duplicate', 'You already applied to this job through another board.');
       if (this.similar(records, r).some((x) => !approval.notDuplicates?.includes(x.id))) refuse('possible_duplicate', `You already applied to ${r.employer} for “${r.title}”. Confirm that this is another job.`);
       r.usedApprovals.push(approval.id);
+      if (evidence) {
+        r.receiptBaseline = evidence.receiptBaseline;
+        if (evidence.applicantHash) r.applicantHash = evidence.applicantHash;
+        else delete r.applicantHash;
+      }
       r.documents = review.payload.documents.map(({ name, version }) => ({ name, version }));
       this.set(r, 'submitting', 'Approved by you. Sending.');
       return r;
@@ -234,7 +280,7 @@ export class ApplicationLedger {
       if (!['submitting', 'uncertain', 'submitted'].includes(r.status)) refuse('not_ready', `This application is ${r.status}.`);
       // A weaker reading never takes back an earlier acknowledgement.
       const status = r.status === 'submitted' && receipt.status === 'uncertain' ? 'submitted' : receipt.status;
-      if (receipt.reference) r.reference = receipt.reference;
+      if (receipt.reference && status === 'confirmed') r.reference = receipt.reference;
       this.set(r, status, receipt.evidence);
       return r;
     });
@@ -317,6 +363,9 @@ const RECEIVED = [
 const NOT_YET = /\b(?:not|n't|never|once|when|if|after|until|before|unless|will|could|cannot|error|failed|nicht|sobald|wenn|nachdem|bevor|bis|wird|werden|fehler|pas|lorsque|quand|si|apres|avant|sera|erreur|non|quando|se|dopo|prima|verra|errore)\b|(?:^|\s)(?:لم|عند|بعد|اذا|قبل|سيتم)(?:\s|$)/;
 const REFERENCE = /\b(?:(?:application|confirmation|candidature|reference|referenz|bewerbungs?|riferimento)[\s-]*(?:id|number|no|nummer|nr|numero|code)?|reference|referenz|riferimento)\s*[.:#°]*\s*([a-z0-9][a-z0-9-]{3,30})/g;
 
+const RECEIPT_FAILURE = /\b(?:application|bewerbung|candidature|candidatura)\b[^.\n]{0,80}(?:\b(?:not received|not submitted|not sent|failed|incomplete|nicht gesendet|fehlgeschlagen|non envoyee|non recue|non inviata)\b)|(?:لم يتم ارسال|تعذر ارسال|فشل تقديم)/u;
+const receiptLine = (text: string) => fold(text).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
 function receivedSentences(page: FormPage): string[] {
   return `${page.title}\n${page.text}`.split(/\n|(?<=[.!?])\s+/).map((s) => s.trim()).filter((s) => {
     const flat = fold(s);
@@ -337,8 +386,9 @@ export function readReceipt(page: FormPage, record: Pick<ApplicationRecord, 'emp
   if (!record.origins.includes(origin)) return uncertain('The page is on a site you did not approve for this job.');
   if (page.challenge) return uncertain('The site asks for a human check.');
   if (finalButtons(page).length) return uncertain('The form is still open. It may or may not have been received.');
-  const old = new Set(before ? receivedSentences(before) : []);
-  const found = receivedSentences(page).filter((s) => !old.has(s));
+  if (RECEIPT_FAILURE.test(fold(page.text))) return uncertain('The page reports a failure or an incomplete application.');
+  const old = new Set(before ? receivedSentences(before).map(receiptLine) : []);
+  const found = receivedSentences(page).filter((s) => !old.has(receiptLine(s)));
   if (!found.length) return uncertain('The page does not say that the application was received.');
   const text = ` ${employerKey(`${page.title}\n${page.text}`)} `;
   const names = (s: string | undefined) => !!s && !!employerKey(s) && text.includes(` ${employerKey(s)} `);
@@ -350,7 +400,7 @@ export function readReceipt(page: FormPage, record: Pick<ApplicationRecord, 'emp
 
 export interface SubmitDeps {
   ledger: ApplicationLedger;
-  port: Pick<FormPort, 'read' | 'click'>;
+  port: Pick<FormPort, 'read' | 'readForSubmit' | 'click'>;
   /** `YYYY-MM-DD` in the owner's time zone. */
   today: string;
   /** Pause between reads of the result page. */
@@ -366,20 +416,27 @@ const NOT_CLICKED: readonly ErrorCode[] = ['APPROVAL_REJECTED', 'APPROVAL_STALE'
 
 /** Presses Submit once for exactly the approved payload, then looks for proof. */
 export async function submitApproved(id: string, ctx: JobContext, approval: SubmissionApproval, d: SubmitDeps): Promise<SubmitResult> {
+  return d.ledger.withDispatch(id, () => send(id, ctx, approval, d));
+}
+
+async function send(id: string, ctx: JobContext, approval: SubmissionApproval, d: SubmitDeps): Promise<SubmitResult> {
   const paused = (reason: string): SubmitResult => ({ outcome: 'paused', reason });
   if (ctx.target.mode === 'manual') return paused('This site is set to manual. Submit it yourself, then record the result.');
   if (ctx.deadline && ctx.deadline < d.today) return paused(`The listing closed on ${ctx.deadline}.`);
-  const page = await d.port.read();
+  const page = await (d.port.readForSubmit?.() ?? d.port.read());
   const problem = checkPage(page, ctx.target);
   if (problem) return paused(problem.detail);
   const review = await reviewPayload(page, ctx);
   if (review.problems.length) return paused(review.problems[0]!);
   if (review.fingerprint !== approval.fingerprint) return paused('The application changed since you approved it. Review it again.');
   const [button] = finalButtons(page);
-  const record = await d.ledger.begin(id, review, approval);
+  const record = await d.ledger.begin(id, review, approval, {
+    receiptBaseline: await Promise.all(receivedSentences(page).map((text) => sha256(receiptLine(text)))),
+    ...(ctx.target.applicantEmail && { applicantHash: await sha256(fold(ctx.target.applicantEmail)) }),
+  });
   // From here on the application may have been sent, whatever happens.
   try {
-    await d.port.click(button!.ref);
+    await d.port.click(button!.ref, review.payload.guard);
   } catch (e) {
     // Refused before the click: nothing was sent. Any other failure may still have reached the page.
     if (e instanceof AgentError && NOT_CLICKED.includes(e.code)) return { outcome: 'settled', record: await d.ledger.notSent(id, 'The click was refused before it reached the page.') };
@@ -388,7 +445,9 @@ export async function submitApproved(id: string, ctx: JobContext, approval: Subm
   for (let i = 0; i < (d.reads ?? 5); i++) {
     if (i) await d.wait();
     try {
-      receipt = readReceipt(await d.port.read(), record, page);
+      const result = await d.port.read();
+      receipt = accountsOn(result).some((account) => account !== fold(ctx.target.applicantEmail))
+        ? { status: 'uncertain', evidence: 'The result page belongs to another account.' } : readReceipt(result, record, page);
     } catch { /* still loading, or offline */ }
     if (receipt.status !== 'uncertain') break;
   }
@@ -399,5 +458,15 @@ export async function submitApproved(id: string, ctx: JobContext, approval: Subm
 export async function reconcile(id: string, d: Pick<SubmitDeps, 'ledger' | 'port'>): Promise<ApplicationRecord> {
   const record = (await d.ledger.list()).find((r) => r.id === id);
   if (!record || !['uncertain', 'submitted'].includes(record.status)) return refuse('not_ready', 'There is nothing to check for this application.');
-  return d.ledger.settle(id, readReceipt(await d.port.read(), record));
+  const page = await d.port.read();
+  const accounts = accountsOn(page);
+  if (accounts.length && (!record.applicantHash || (await Promise.all(accounts.map(sha256))).some((hash) => hash !== record.applicantHash))) {
+    return d.ledger.settle(id, { status: 'uncertain', evidence: 'The result page does not match the approved account.' });
+  }
+  const lines = receivedSentences(page);
+  const known = new Set(record.receiptBaseline);
+  if (lines.length && (await Promise.all(lines.map((line) => sha256(receiptLine(line))))).every((hash) => known.has(hash))) {
+    return d.ledger.settle(id, { status: 'uncertain', evidence: 'The acknowledgement was already visible before submission.' });
+  }
+  return d.ledger.settle(id, readReceipt(page, record));
 }

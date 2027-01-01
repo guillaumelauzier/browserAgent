@@ -190,6 +190,26 @@ export interface ChallengeSignal {
   blocking: boolean;
 }
 
+/** Exact native form state approved by the owner; populated only for application review. */
+export interface ApplicationFormGuard {
+  pageUrl: string;
+  destination: string;
+  method: string;
+  fingerprint: string;
+}
+
+export interface NativeApplicationForm {
+  ref: string;
+  guard: ApplicationFormGuard;
+  target: string;
+  fields: {
+    ref: string;
+    required: boolean;
+    radioGroup?: string;
+    files?: { name: string; sha256: string }[];
+  }[];
+}
+
 export interface PageSnapshot {
   url: string;
   title: string;
@@ -199,6 +219,7 @@ export interface PageSnapshot {
   generation?: number;
   viewport: { width: number; height: number; scrollX: number; scrollY: number; scrollHeight: number; scrollWidth: number };
   elements: ResolvedElement[];
+  nativeApplications?: NativeApplicationForm[];
   /** Number of interactive elements omitted because of maxElements. */
   truncated: number;
   /**

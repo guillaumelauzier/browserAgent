@@ -5,6 +5,7 @@ import type { ContentRequest, ContentResponseMap, Envelope, PageInfo, PerformRes
 import { LIMITS, TIMEOUTS } from '../../shared/constants';
 import { pollUntil, sleep, withTimeout } from '../../shared/util/timeout';
 import { collapse } from '../dom/accessibility';
+import { applicationGuardCheck, inspectNativeApplications } from '../dom/nativeApplication';
 import { accountText } from '../dom/accountText';
 import { DOMInspector, FRAME_TOKEN_KEY, RefRegistry, isVisible } from '../dom/DOMInspector';
 import { ElementLocator } from '../dom/ElementLocator';
@@ -106,9 +107,13 @@ export class PageController {
         return { ...this.pageInfo(), build: BUILD_INFO.commit };
       case 'pageInfo':
         return this.pageInfo();
-      case 'snapshot':
+      case 'snapshot': {
         if (req.options.reuse?.waitMs) await this.untilUnload(this.observations.waitForChange(req.options, Math.min(req.options.reuse.waitMs, MAX_CHANGE_WAIT_MS)));
-        return this.observations.read(req.options);
+        const snapshot = this.observations.read(req.options);
+        if (!req.options.applicationForms || snapshot.truncated || snapshot.challenge) return snapshot;
+        const nativeApplications = await inspectNativeApplications(snapshot, (ref) => this.inspector.refs.get(ref));
+        return { ...snapshot, nativeApplications };
+      }
       case 'resolve':
         return this.locator.locate(req.target).description;
       case 'frameTokens':
@@ -165,13 +170,29 @@ export class PageController {
     switch (action.type) {
       case 'click': {
         const { element, description } = this.locator.locate(action.target);
+        let beforeActivate: (() => void) | undefined;
+        if (action.expectedApplication) {
+          const check = await applicationGuardCheck(element, action.expectedApplication);
+          if (detectChallenge(this.doc)?.blocking || !check()) {
+            throw new AgentError('APPROVAL_STALE', 'The reviewed form or its destination changed. Review it again.', false);
+          }
+          beforeActivate = () => {
+            if (!check()) throw new AgentError('INVALID_STATE', 'The form changed during the click sequence. Check its status before trying again.', false);
+          };
+        }
+        const clickOptions = beforeActivate ? { beforeActivate } : undefined;
         if (action.noWait) {
           const at = Date.now();
-          this.clicker.click(element);
+          this.clicker.click(element, clickOptions);
           return { target: description, result: { at }, verification: { status: 'not_applicable', evidence: ['clicked; its effect was not waited for'] } };
         }
         const obs = this.observer.start(element);
-        this.clicker.click(element);
+        try {
+          this.clicker.click(element, clickOptions);
+        } catch (error) {
+          obs.stop();
+          throw error;
+        }
         await this.settle(obs);
         const changes = obs.stop();
         return { target: description, verification: verifyClick(changes, { navigating: this.unloading, targetEditable: description.editable }), changes };

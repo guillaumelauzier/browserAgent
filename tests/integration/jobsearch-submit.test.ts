@@ -6,6 +6,7 @@ import { ApplicationLedger, readReceipt, reconcile, reviewPayload, submitApprove
 import { AgentError } from '../../src/shared/types/results';
 import { documents, el, loadApplication, makePort, sends, target } from './jobFormFixture';
 
+const APPROVAL_TIME = 1_800_000_000_000;
 const KEYS = ['job:board-a:1', 'req:example robotics|req12', 'url:https://jobs.example.test/12'];
 const ctx = (over: Partial<JobContext> = {}): JobContext => ({ target: target(), jobKeys: KEYS, documents: documents(), deadline: '2027-02-01', ...over });
 const THANKS = '<h1>Example Robotics GmbH</h1><p>Thank you for applying. Your application for Data Engineer has been received. Application number: AB-2027-77</p>';
@@ -24,14 +25,15 @@ beforeEach(() => {
 
 function world(area = memoryArea()) {
   let n = 0;
-  const { port, asked } = makePort();
-  const ledger = new ApplicationLedger(area, () => 1_800_000_000_000 + n, () => `app-${++n}`);
+  const { port: browser, asked } = makePort();
+  const port = { ...browser, read: browser.readForSubmit!, readForSubmit: undefined };
+  const ledger = new ApplicationLedger(area, () => APPROVAL_TIME + n, () => `app-${++n}`);
   const deps = { ledger, port, today: '2027-01-15', wait: async () => undefined, reads: 2 };
   const prepare = async (c = ctx()): Promise<{ id: string; approval: SubmissionApproval }> => {
     const { id } = await ledger.open(c);
     const review = await reviewPayload(await port.read(), c);
     await ledger.awaitApproval(id, review);
-    return { id, approval: { id: `ok-${id}-${++n}`, fingerprint: review.fingerprint, approvedAt: 0 } };
+    return { id, approval: { id: `ok-${id}-${++n}`, fingerprint: review.fingerprint, approvedAt: APPROVAL_TIME } };
   };
   const only = async (): Promise<ApplicationRecord> => (await ledger.list())[0]!;
   return { area, port, asked, ledger, deps, prepare, only };
@@ -48,14 +50,18 @@ describe('review', () => {
     expect(payload).toMatchObject({ employer: 'Example Robotics GmbH', title: 'Data Engineer', requisitionId: 'REQ-12', applicantEmail: 'ada@example.test', documents: [], declarations: [{ label: 'I certify that my answers are true', checked: true }] });
     expect(payload.answers).toEqual(expect.arrayContaining([expect.objectContaining({ label: 'Salary expectation', value: '100000' }), { label: 'Are you authorized to work in Switzerland?', value: 'Yes' }]));
   });
-  it('names what is missing, and refuses an unapproved file and a sign-in', async () => {
+  it('names what is missing and requires an approved file hash for a native submission', async () => {
     const { port } = world();
     el('email').value = '';
     const page = await port.read();
-    const file = (name: string): FormPage => ({ ...page, fields: page.fields.map((f) => (f.kind === 'file' ? { ...f, value: `C:\\fakepath\\${name}` } : f)) });
-    expect((await reviewPayload(file('old-cv.pdf'), ctx())).problems).toEqual(['“Email *” is required and empty.', '“old-cv.pdf” is not an approved document.']);
-    expect((await reviewPayload(file('ada-cv.pdf'), ctx())).payload.documents).toMatchObject([{ version: '3', sha256: 'a'.repeat(64) }]);
-    const signIn = { ...page, fields: [...page.fields, { ref: 'x', key: 'x', kind: 'text' as const, label: 'Password', value: '', required: true, sensitive: true }] };
+    const file = (name: string, sha256: string): FormPage => ({
+      ...page, fields: page.fields.map((f) => f.kind === 'file' ? { ...f, value: name, files: [{ name, sha256 }] } : f),
+    });
+    expect((await reviewPayload(file('ada-cv.pdf', 'b'.repeat(64)), ctx())).problems).toEqual([
+      '“Email *” is required and empty.', 'The attached “ada-cv.pdf” does not match one approved file version.',
+    ]);
+    expect((await reviewPayload(file('ada-cv.pdf', 'a'.repeat(64)), ctx())).payload.documents).toMatchObject([{ version: '3', sha256: 'a'.repeat(64) }]);
+    const signIn = { ...page, nativeApplications: [], fields: [...page.fields, { ref: 'x', key: 'x', kind: 'text' as const, label: 'Password', value: '', required: true, sensitive: true }] };
     expect((await reviewPayload(signIn, ctx())).problems.join()).toContain('Password');
   });
 });

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Application for Data Engineer at Example Robotics</title>
+<h1>Example Robotics GmbH</h1>
+<p>Data Engineer · REQ-12</p>
+<form id="application" action="/synthetic-application-receipt" method="post">
+  <label><span id="question"></span> <input id="candidate" name="candidate" required></label>
+  <input type="hidden" name="requisition" value="REQ-12">
+  <button type="submit" id="send"></button>
+</form>
+<script>
+const texts = {
+  europe: ["Vollständiger Name", "Bewerbung absenden", "Ihre Bewerbung für Data Engineer bei Example Robotics ist eingegangen."],
+  switzerland: ["Nome completo", "Invia candidatura", "La candidatura per Data Engineer presso Example Robotics è stata ricevuta."],
+  canada: ["Nom complet", "Envoyer la candidature", "Votre candidature pour Data Engineer chez Example Robotics a bien été envoyée."],
+  uae: ["الاسم الكامل", "إرسال الطلب", "تم استلام طلبك لجمهور Example Robotics لوظيفة Data Engineer."],
+};
+const [question, send, receipt] = texts[new URL(location.href).searchParams.get("market")] ?? texts.canada;
+document.getElementById("question").textContent = question;
+document.getElementById("send").textContent = send;
+document.getElementById("application").addEventListener("submit", (event) => {
+  event.preventDefault();
+  document.body.dataset.sends = String(Number(document.body.dataset.sends ?? "0") + 1);
+  const proof = document.createElement("p");
+  proof.textContent = receipt + " Application number: SYNTHETIC-77";
+  event.currentTarget.replaceWith(proof);
+});
+</script>
+</html>

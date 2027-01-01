@@ -70,11 +70,11 @@ A merged job keeps every source and lists the facts its sources disagree on.
 
 ## Preparing an application (#363)
 
-One form step at a time: **plan → owner review → fill → read back**. Code: [`application/draft.ts`](../src/jobsearch/application/draft.ts), [`fields.ts`](../src/jobsearch/application/fields.ts), [`browserForm.ts`](../src/jobsearch/application/browserForm.ts).
+One form step at a time: **plan → owner review → fill → read back**. Candidate facts and drafts support owner-written English, French, Spanish, German, Italian and Arabic. Form answers and language levels require the corresponding approved wording. Code: [`application/draft.ts`](../src/jobsearch/application/draft.ts), [`fields.ts`](../src/jobsearch/application/fields.ts), [`browserForm.ts`](../src/jobsearch/application/browserForm.ts).
 
 - **Plan.** Every field is listed with its current value, the proposed answer and the approved fact or document version behind it. A plan changes nothing. Filling needs the owner's authorization for exactly that plan.
 - **Owner only.** Work eligibility, salary, legal statements, personal characteristics, identity and bank details, passwords, signatures, checkboxes and other people's details are never filled. The same holds for an unapproved fact, several different approved answers, two fields with the same name and section, and a field that already holds another answer.
-- **Page checks.** Before and after every change the page must still be on an approved origin, name the employer, show no other account and show no human check. Otherwise filling stops, and what was already set stays visible.
+- **Page checks.** Before and after every change the current page must still belong to an approved origin, name the employer and the selected role or requisition, show no other account and show no human check. Moving to another step requires a new preview. Otherwise filling stops, and what was already set stays visible.
 - **Sending before the end.** A page that says it saves while typing, an upload and "Next" each need their own authorization, with the destination shown. **A site that saves silently cannot be recognized**, so approving a plan always means the site may see those answers.
 - **Read back.** Each value is compared with what the page shows after typing, and again at the end. Fields that appear while filling come back as a new plan.
 - **Submit.** A button that submits is never pressed here, in any of the five languages.
@@ -87,12 +87,12 @@ Every change runs through the existing browser actions, so site access, policy, 
 
 Code: [`application/submission.ts`](../src/jobsearch/application/submission.ts), [`FormFillCard.tsx`](../src/ui/components/candidate/FormFillCard.tsx), [`ApplicationReview.tsx`](../src/ui/components/jobs/ApplicationReview.tsx).
 
-1. **Review.** The payload is read from the page itself: destination, answers, attached files with version, declarations. Missing required fields and unapproved files block it.
-2. **Approve.** The approval covers that payload's SHA-256 and works once. An edited answer, another account, employer or site, a sign-in, a human check or a passed deadline pauses the submission before anything is sent.
+1. **Review.** The final page must identify the approved employer and role or requisition. Review shows the exact native same-site POST address, owned fields, attached file versions and declarations. The file hash must match an approved local version. Hidden control state is checked as a fingerprint. A custom submit control with no verifiable native destination, another window or a cross-origin form action requires a manual handoff.
+2. **Approve.** The approval covers that payload’s SHA-256 and works once. The browser checks the native destination and form contents again after its own confirmation, just before activation. Changes to values, files, hidden controls or the native destination require review. The address identifies the native form. A page’s later JavaScript requests are outside this preview.
 3. **Store, then press.** The intent is stored first. A second click, a second worker or the same job on another board finds it and stops. The same employer and title without a shared identity needs the owner's word that it is another job. The browser layer's own approval for a submit click still applies.
 4. **Prove.** `confirmed` needs a new sentence of receipt on an approved site that also names the employer and the role or requisition. Without the job it is `submitted`. Anything else is `uncertain`, including a lost connection, a restart, and a form that is still open.
 
-An uncertain application is **never sent again automatically**. The owner opens the confirmation or status page and has it checked, or records what they know. Only "it did not arrive" reopens a draft, which needs a new review and approval. If the click was refused before it reached the page, the application returns to draft.
+An uncertain application is **never sent again automatically**. An active submission holds a per-application browser lock until it settles. A second window cannot reopen it while that lock is held. Restart recovery compares receipt wording against the acknowledgement fingerprints recorded before the click. A conflicting failure message or a different signed-in account does not prove delivery. The owner opens the confirmation or status page and has it checked, or records what they know. Only "it did not arrive" reopens a draft, which needs a new review and approval. If the click was refused before it reached the page, the application returns to draft.
 
 | Status | Meaning |
 | --- | --- |
@@ -117,7 +117,7 @@ Code: [`statusSheet.ts`](../src/jobsearch/application/statusSheet.ts), [`applica
 
 The spreadsheet's ID and title, the account's opaque ID and the exported values are kept in `chrome.storage.local` under `jobApplicationSheet`. **Use another** forgets them; the Sheet stays as it is. The audit log keeps counts only. Everyone who can open the spreadsheet sees the rows. At most 500 applications per export.
 
-Limits: a file is recognized by its name, because a page does not reveal the content of a file the owner attached. Receipts are recognized in five languages by fixed phrases, so an unusual wording stays uncertain. E-mail confirmations are not read.
+Final file verification reads the owner-attached files locally to compute hashes, within a 16 MiB combined bound. The extension stores approved version references and does not keep file bytes. Unverifiable files and custom submission flows stay manual. Receipts use fixed expressions in five languages and leave unfamiliar wording uncertain. E-mail confirmations are not read.
 
 ## Sources (#365, #366)
 
