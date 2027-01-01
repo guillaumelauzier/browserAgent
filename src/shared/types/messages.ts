@@ -737,14 +737,14 @@ export type ContentRequest =
   | { channel: 'bia'; type: 'qaVisual'; options: MeasureOptions }
   /** `settleMs` (#174): also report once (`CHAT_SETTLED_MESSAGE`) when no reply is being written and the page has been quiet that long. */
   | { channel: 'bia'; type: 'chatInspect'; platform: ChatPlatformId; settleMs?: number }
-  | { channel: 'bia'; type: 'chatInsert'; platform: ChatPlatformId; text: string }
-  | { channel: 'bia'; type: 'chatSubmit'; platform: ChatPlatformId; expected: string }
+  | { channel: 'bia'; type: 'chatInsert'; platform: ChatPlatformId; text: string; expectedUrl?: string }
+  | { channel: 'bia'; type: 'chatSubmit'; platform: ChatPlatformId; expected: string; expectedUrl?: string }
   /**
    * Milestone 03 (#33): press the single affirmative answer button inside the
    * latest response's confirmation container, only if the page still shows
    * exactly `expectedText`. Only the owner's `auto_exact` policy sends it.
    */
-  | { channel: 'bia'; type: 'chatConfirm'; platform: ChatPlatformId; expectedText: string };
+  | { channel: 'bia'; type: 'chatConfirm'; platform: ChatPlatformId; expectedText: string; expectedUrl?: string };
 
 /**
  * Sent by the content script of a research chat page (#174) when the page
@@ -799,7 +799,7 @@ export interface ChatInspection {
   composer: { found: boolean; length: number };
   /** A Send button is present and enabled. */
   canSend: boolean;
-  /** A reply is being written (a Stop button is shown). */
+  /** A reply is being written (a Stop button or a current streaming indicator is shown). */
   generating: boolean;
   userCount: number;
   assistantCount: number;

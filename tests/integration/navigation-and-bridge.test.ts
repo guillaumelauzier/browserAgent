@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { NavigationController } from '../../src/browser/navigation/NavigationController';
 import { TabManager, type TabsApi } from '../../src/browser/tabs/TabManager';
 import { ContentBridge, type ChromeForBridge } from '../../src/browser/content-bridge/ContentBridge';
@@ -69,6 +69,21 @@ describe('NavigationController', () => {
     const api = fakeTabsApi({ neverStarts: true });
     const nav = new NavigationController(api, new TabManager(api, session()));
     await expect(nav.forward(7, 200)).rejects.toMatchObject({ code: 'NAVIGATION_FAILED' });
+  });
+
+  it('classifies a no-start navigation at the exact deadline, not at a later poll', async () => {
+    vi.useFakeTimers();
+    try {
+      const api = fakeTabsApi({ neverStarts: true });
+      const nav = new NavigationController(api, new TabManager(api, session()));
+      let result: unknown;
+      const settled = nav.forward(7, 200).catch((error: unknown) => { result = error; });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(result).toMatchObject({ code: 'NAVIGATION_FAILED' });
+      await settled;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('prefers in-page history navigation and falls back to tabs.goBack', async () => {

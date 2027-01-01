@@ -86,18 +86,18 @@ export const CHALLENGE_REPEAT_WINDOW_MS = 10 * 60_000;
 export const attentionKey = (s: Pick<AttentionSession, 'session' | 'researcherId'>): string => s.researcherId ?? s.session;
 
 /**
- * Whether only the held sessions wait while the rest of the wave goes on
- * (#157): every hold is a CAPTCHA on a researcher, during research. The
- * coordinator, and any other problem, holds the whole loop.
+ * Whether the rest of the active wave can keep working on other sessions.
+ * Researcher holds never open the required-delivery barrier.
  */
-export function holdsOnlyItsSessions(p: Pick<LoopProject, 'phase' | 'attentionHold'>): boolean {
+export function holdsOnlyItsSessions(p: Pick<LoopProject, 'phase' | 'attentionHold' | 'orchestration'>): boolean {
   const s = p.attentionHold?.sessions ?? [];
-  return p.phase === 'researching' && s.length > 0 && s.every((h) => h.kind === 'captcha' && h.session !== 'coordinator');
+  return p.phase === 'researching' && s.length > 0 &&
+    s.every((h) => h.session !== 'coordinator' && (h.kind === 'captcha' || !!p.orchestration));
 }
 
-/** Whether this session waits for a human-verification check: nothing is read from or typed into it by a step. */
-export function challengeHeld(p: Pick<LoopProject, 'attentionHold'>, s: Pick<AttentionSession, 'session' | 'researcherId'>): boolean {
-  return !!p.attentionHold?.sessions.some((h) => h.kind === 'captcha' && attentionKey(h) === attentionKey(s));
+/** A held session is rechecked through its explicit owner or challenge-resume path. */
+export function sessionHeld(p: Pick<LoopProject, 'attentionHold'>, s: Pick<AttentionSession, 'session' | 'researcherId'>): boolean {
+  return !!p.attentionHold?.sessions.some((h) => attentionKey(h) === attentionKey(s));
 }
 
 /** Marks a captcha hold that came back soon after a completed check. Other kinds are returned unchanged. */
@@ -150,9 +150,13 @@ export const ATTENTION_TEXT: Record<AttentionKind, string> = {
 };
 
 /** Why a loop shows a hold that keeps only its own sessions waiting (#157). */
-export function sessionHoldReason(sessions: readonly AttentionSession[], othersWorking: boolean): string {
-  const who = sessions.map((s) => (s.researcherId ? `Researcher ${s.researcherId}` : SESSION_LABEL[s.session])).join(', ');
-  return `${who} ${ATTENTION_TEXT.captcha}. Nothing is typed into ${sessions.length > 1 ? 'those conversations' : 'that conversation'}. ${othersWorking ? 'The other researchers keep working; the next wave waits for it.' : 'The other researchers are done; the wave waits for it.'} Complete the check yourself, then resume: it is checked again first.`;
+export function sessionHoldReason(sessions: readonly AttentionSession[], othersWorking: boolean, details?: ReadonlyMap<string, string>): string {
+  const causes = sessions.map((s) => {
+    const who = s.researcherId ? `Researcher ${s.researcherId}` : SESSION_LABEL[s.session];
+    const detail = details?.get(attentionKey(s));
+    return `${who} ${ATTENTION_TEXT[s.kind]}${detail && s.kind !== 'captcha' ? `: ${detail}` : '.'}`;
+  });
+  return `${causes.join(' ')} Nothing is typed into ${sessions.length > 1 ? 'those conversations' : 'that conversation'}. ${othersWorking ? 'The other researchers keep working; the next wave waits for it.' : 'The other researchers are done; the wave waits for it.'} Resolve the issue in the assigned conversation, then resume.`;
 }
 
 /**
@@ -206,7 +210,13 @@ export type ReplyHoldDecision =
  * stopped replies (Milestone 03). Never answers a confirmation, never clicks
  * a suggestion; optional follow-up suggestions never hold.
  */
-export function replyHold(ins: Pick<ChatInspection, 'confirmation' | 'interrupted' | 'generating'>, ctx: ReplyHoldContext): ReplyHoldDecision {
+export function replyHold(ins: Pick<ChatInspection, 'confirmation' | 'interrupted' | 'generating' | 'research'>, ctx: ReplyHoldContext): ReplyHoldDecision {
+  if (ctx.session !== 'coordinator' && ins.research?.state === 'plan') {
+    return {
+      action: 'hold',
+      attention: { kind: 'provider_confirmation', message: '[PROVIDER_PLAN_APPROVAL] Review the research plan and start it yourself in the assigned conversation, then resume.' },
+    };
+  }
   if (ins.generating) return { action: 'proceed' };
   if (ins.confirmation) {
     const options = ins.confirmation.options.length ? ` (answers offered: ${ins.confirmation.options.join(' / ')})` : '';

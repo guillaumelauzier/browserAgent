@@ -7,7 +7,7 @@ import { DEFAULT_SESSION_TAB_PREFERENCES, planOpenSessions } from './SessionTabP
 import { loopSessionTabProjects } from './sessionTabs';
 import { answerConfirmation, attachReview, confirmationContext } from './confirmationAnswer';
 import { driftWarning, observeLabels } from './labelDrift';
-import { ATTENTION_TEXT, attentionKey, blockKindOf, canFocusHumanAttention, challengeHeld, holdSession, holdsOnlyItsSessions, markRepeated, pageAttention, replyHold, sessionHoldReason, tabAttentionKind, type AttentionSession, type AttentionTab, type SessionAttention } from './sessionAttention';
+import { ATTENTION_TEXT, attentionKey, blockKindOf, canFocusHumanAttention, sessionHeld, holdSession, holdsOnlyItsSessions, markRepeated, pageAttention, replyHold, sessionHoldReason, tabAttentionKind, type AttentionSession, type AttentionTab, type SessionAttention } from './sessionAttention';
 import type { SessionTabAttention } from './SessionTabPlan';
 import type { ChatDriver } from './ChatDriver';
 import type { ProjectAdmission } from './projectAdmission';
@@ -21,7 +21,9 @@ import { adaptLegacyRegister, assignmentLabel, deliveryGateProblem, freezeLegacy
 import { claimedFiles, conversationConflict, redactConversationUrls, redactedConversationUrl } from './isolation';
 import { deriveOps } from './opsView';
 import { DEFAULT_QUOTA_COOLDOWN_MS, MAX_PUBLICATION_FOLLOWUPS, dispatchHold, observeInspection, observePublication, resetBlocked } from './capabilities';
-import { detectQuota, quietSince } from '../orchestration/adapters/common';
+import { detectQuota, MAX_NOTICE_REPLY_CHARS, quietSince } from '../orchestration/adapters/common';
+import { findErrorNotice } from '../orchestration/adapters/notices';
+import { detectPerplexityQuota } from '../orchestration/adapters/perplexity';
 import { acknowledge, intentProblem, mayTypeWithoutConfirmation, recordAttempt, sealIntent } from './dispatch';
 import { ExactLoop, resolved as exactResolved, submittedMatches, type ExactOwnerAction } from './exactLoop';
 import { ExactScheduling, isInUseMessage } from './exactScheduling';
@@ -226,8 +228,12 @@ const fnv = (s: string) => {
 /** Strong evidence of a new message since the saved attempt, not merely an increased count. */
 function newPromptInHistory(turn: ChatTurn, ins: ChatInspection): boolean {
   if (!turn.baseline || ins.userCount !== turn.baseline.userCount + 1) return false;
-  if (turn.marker) return ins.markers.includes(turn.marker) && (ins.lastUserFingerprint !== undefined
-    ? submittedMatches(ins.lastUserText, turn.text, ins.lastUserFingerprint) : ins.lastUserText.includes(turn.marker));
+  if (turn.marker) {
+    if (!ins.markers.includes(turn.marker)) return false;
+    if (turn.session === 'coordinator') return ins.lastUserFingerprint !== undefined
+      ? submittedMatches(ins.lastUserText, turn.text, ins.lastUserFingerprint) : ins.lastUserText.includes(turn.marker);
+    if (!ins.lastUserText.includes(turn.marker)) return false;
+  }
   // A full-message fingerprint detects long-message changes beyond the preview.
   return submittedMatches(ins.lastUserText, turn.text, ins.lastUserFingerprint);
 }
@@ -639,7 +645,7 @@ export class ResearchLoopEngine {
     }
     // Blocked turns (sign-in, CAPTCHA, changed conversation) are checked again from where they stopped.
     resetBlocked(p, this.now());
-    await this.unblockAll(p, new Set(before.filter((h) => !challengeHeld(p, h)).map(attentionKey)));
+    await this.unblockAll(p, new Set(before.filter((h) => !sessionHeld(p, h)).map(attentionKey)));
     if (retryFirstRead) {
       await this.event(p, 'info', 'Retrying the first coordinator reply. No coordinator message will be sent.');
       await this.newRound(p);
@@ -684,8 +690,10 @@ export class ResearchLoopEngine {
   /** First-time CAPTCHA holds and their bound tabs; empty when the loop waits for anything the owner must resume. */
   private challengeTabs(p: LoopProject): { hold: AttentionSession; tabId: number | undefined }[] {
     const holds = p.attentionHold?.sessions ?? [];
-    if (this.stopping(p) || p.proposed || !(p.status === 'running' ? holdsOnlyItsSessions(p) : p.status === 'awaiting_user' && holds.every((h) => h.kind === 'captcha'))) return [];
-    return holds.filter((h) => !h.repeated).map((hold) => ({ hold, tabId: hold.researcherId ? p.researcherTabs?.[hold.researcherId] : p.tabs[hold.session] }));
+    const isolated = holdsOnlyItsSessions(p);
+    if (this.stopping(p) || p.proposed || !(p.status === 'running' ? isolated : p.status === 'awaiting_user' && (isolated || holds.every((h) => h.kind === 'captcha')))) return [];
+    return holds.filter((h) => h.kind === 'captcha' && !h.repeated)
+      .map((hold) => ({ hold, tabId: hold.researcherId ? p.researcherTabs?.[hold.researcherId] : p.tabs[hold.session] }));
   }
 
   /** Whether the CAPTCHA is all the loop waits for: no other message needs the owner, and no later problem replaced the reason. */
@@ -701,7 +709,8 @@ export class ResearchLoopEngine {
       const t = await this.d.repo.getTurn(a.turnIds.at(-1) ?? '');
       if (t) latest.push(t);
     }
-    if (latest.some((t) => t.state === 'uncertain' || t.state === 'failed' || t.state === 'timed_out' || (t.state === 'blocked' && !(t.blockKind === 'auth' && held.has(attentionKey(t)))))) return false;
+    if (latest.some((t) => t.state === 'uncertain' || t.state === 'failed' || t.state === 'timed_out' ||
+      (t.state === 'blocked' && !(held.has(attentionKey(t)) && (t.blockKind === 'auth' || holdsOnlyItsSessions(p)))))) return false;
     const why = p.blockedReason ?? '';
     // The coordinator's own problem handling words the reason from its message (coordinatorProblem).
     return why === p.attentionHold!.reason || why.startsWith(STILL_HELD) || (held.has('coordinator') && !!coordinator?.error && why.endsWith(coordinator.error));
@@ -1595,7 +1604,7 @@ export class ResearchLoopEngine {
     key: LoopSessionKey,
     url: string,
     tab: { get: () => number | undefined; set: (id: number) => void } = { get: () => p.tabs[key], set: (id) => (p.tabs[key] = id) },
-    options: { quotaUsable?: boolean; focusAttention?: boolean } = {},
+    options: { quotaUsable?: boolean; focusAttention?: boolean; watching?: boolean } = {},
   ): Promise<{ problem?: string; inspection?: ChatInspection; tabId?: number }> {
     try {
       const chat = this.chatOf(p.id);
@@ -1608,7 +1617,9 @@ export class ResearchLoopEngine {
         return { problem: attention && attention.kind !== 'wrong_conversation' ? attention.message : `The tab shows ${ins.url}, not the configured conversation.` };
       }
       if (ins.blocker && !(options.quotaUsable && ins.blocker.kind === 'rate_limit')) return { problem: ins.blocker.message };
-      if (!ins.composer.found) return { problem: 'The message box was not found (is the page fully loaded and signed in?).' };
+      if (!ins.composer.found && !(options.watching && (ins.generating || ins.research?.state === 'running' || ins.research?.state === 'done'))) {
+        return { problem: '[PROVIDER_COMPOSER_UNVERIFIED] The message box could not be verified. Open the assigned conversation and close any other editors or dialogs.' };
+      }
       return { inspection: ins, tabId };
     } catch (e) {
       // A stop is not a session problem (#265): it ends the step, and the stop records the outcome.
@@ -1877,15 +1888,17 @@ export class ResearchLoopEngine {
     await this.afterRound(p);
   }
 
-  /** Only held sessions are left in the wave (#157): the loop waits for the owner instead of stepping on. */
+  /** When only held sessions remain, stop scheduling the wave until one can continue. */
   private async waitForHeldOnly(p: LoopProject): Promise<void> {
     if (p.status !== 'running' || this.stopping(p) || !holdsOnlyItsSessions(p)) return;
+    const details = new Map<string, string>();
     for (const a of await this.blocking(p)) {
       const t = await this.d.repo.getTurn(a.turnIds.at(-1) ?? '');
-      if (!t || !challengeHeld(p, t)) return;
+      if (!t || !sessionHeld(p, t)) return;
+      if (t.error) details.set(attentionKey(t), t.error);
     }
     const sessions = p.attentionHold!.sessions;
-    p.attentionHold!.reason = sessionHoldReason(sessions, false);
+    p.attentionHold!.reason = sessionHoldReason(sessions, false, details);
     await this.block(p, p.attentionHold!.reason);
   }
 
@@ -1954,6 +1967,10 @@ export class ResearchLoopEngine {
         if (a.status === 'prompt_prepared') {
           a.submittedAt ??= turn.submittedAt ?? this.now();
           return set('prompt_submitted', undefined, 'info', `${who}: prompt submitted to the configured conversation.`);
+        }
+        if (!turn.poll || turn.poll.hash === 'waiting') {
+          if (a.status !== 'research_in_progress') return set('prompt_submitted');
+          return;
         }
         return set('research_in_progress');
       case 'uncertain':
@@ -2240,6 +2257,7 @@ export class ResearchLoopEngine {
    */
   private async stepTurn(p: LoopProject, turn: ChatTurn, beforeTyping?: () => Promise<boolean>): Promise<void> {
     const platform = SESSION_PLATFORM[turn.session];
+    const researcher = turn.session !== 'coordinator';
     // Stopped with the loop (#265): no page operation of this step is awaited past the owner's stop.
     const chat = this.chatOf(p.id);
     const save = async () => {
@@ -2248,7 +2266,7 @@ export class ResearchLoopEngine {
     };
     if (!['pending', 'submitting', 'submitted'].includes(turn.state)) return;
     // Held for a human-verification check while the rest of the wave goes on (#157): its page is left alone.
-    if (challengeHeld(p, turn)) return;
+    if (sessionHeld(p, turn)) return;
     // Coordinator rollover (#31): nothing new is typed for a linked loop while one is in progress.
     if (turn.state === 'pending' && (await rolloverHolds(p, this.d.orchestration?.rollover))) return;
     // Paused by the owner for this one session (tab control centre): nothing new is typed into it.
@@ -2315,10 +2333,15 @@ export class ResearchLoopEngine {
       await this.save(p);
       return this.blockTurn(p, turn, full, 'other');
     }
+    const newProviderReply = researcher && turn.state === 'submitted' && !!turn.baseline &&
+      ins.assistantCount > turn.baseline.assistantCount && newPromptInHistory(turn, ins) &&
+      !ins.generating && (!ins.research || ins.research.state === 'done');
+    const quota = !researcher ? undefined : platform === 'perplexity'
+      ? detectPerplexityQuota(ins, newProviderReply)
+      : detectQuota(ins, newProviderReply);
     if (pooled) {
       // A usage-limit notice (banner, or a short new reply that is the notice) cools the conversation down (#33, #34, #36).
-      const quota = detectQuota(ins, turn.state === 'submitted' && !!turn.baseline && ins.assistantCount > turn.baseline.assistantCount);
-      if (quota) await this.coolDown(p, turn, quota);
+      if (quota) await this.coolDown(p, turn, { ...quota, evidence: '[PROVIDER_LIMIT] Provider usage limit reached. Wait for the cooldown before retrying.' });
       if (turn.state === 'pending') {
         const hold = await this.cooldownHold(turn);
         if (hold) {
@@ -2334,7 +2357,7 @@ export class ResearchLoopEngine {
 
     if (turn.state === 'submitting') {
       // Interrupted while sending (worker or browser restart). The page decides.
-      const seen = turn.session === 'coordinator' ? newPromptInHistory(turn, ins) : turn.marker ? ins.markers.includes(turn.marker) : newPromptInHistory(turn, ins);
+      const seen = newPromptInHistory(turn, ins);
       recordAttempt(turn, 'interrupted', this.now());
       recordAttempt(turn, seen ? 'found_in_history' : 'not_found_after_restart', this.now());
       if (seen) acknowledge(turn, 'found_in_history', this.now());
@@ -2354,6 +2377,11 @@ export class ResearchLoopEngine {
 
     if (turn.state === 'pending') {
       if (ins.generating) return; // still answering something; wait
+      if (researcher && ins.research?.state === 'running') return;
+      if (researcher && ins.research?.state === 'plan') {
+        const hold = replyHold(ins, { label: SESSION_LABEL[turn.session], session: turn.session });
+        if (hold.action === 'hold') return this.needsAttention(p, turn, hold.attention);
+      }
       // A coordinator rollover (#31): nothing new goes to the old coordinator; the message moves to the new one on activation.
       if (turn.session === 'coordinator' && p.orchestration && (await this.d.orchestration?.rollover?.isFrozen(p.orchestration.registryProjectId))) {
         return this.blockTurn(p, turn, 'A coordinator rollover is in progress: this message waits for the new coordinator, or for a rollback.', 'other');
@@ -2436,17 +2464,20 @@ export class ResearchLoopEngine {
     // submitted: wait for a finished reply.
     const base = turn.baseline ?? { userCount: 0, assistantCount: 0 };
     const text = ins.lastAssistantText;
-    // A reply count is only a freshness hint. Bind a coordinator response
-    // to the actual latest user turn before extraction or a correction.
-    const answersTurn = turn.session !== 'coordinator' || turn.kind === 'adopt' || newPromptInHistory(turn, ins);
+    // A reply count alone is not evidence that the reply answers the saved prompt.
+    const boundReply = turn.kind === 'adopt' && !researcher || newPromptInHistory(turn, ins);
     const newQuietAnswer = ins.assistantCount > base.assistantCount && !ins.generating && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000);
-    if (!answersTurn && newQuietAnswer && ins.lastUserText && text.trim()) {
+    if (!researcher && !boundReply && newQuietAnswer && ins.lastUserText && text.trim()) {
       return this.blockTurn(p, turn, '[COORDINATOR_REPLY_UNBOUND] The newest reply could not be tied to the submitted prompt. Check the latest exchange in the saved conversation, then resume to read again.', 'other');
     }
-    const hasReply = answersTurn && ins.assistantCount > base.assistantCount && text.trim().length > 0;
+    const hasReply = boundReply && ins.assistantCount > base.assistantCount && text.trim().length > 0;
+    const researching = researcher && ins.research?.state === 'running';
+    const providerError = researcher && (ins.blocker?.kind === 'error' || quota ||
+      (newProviderReply && text.length <= MAX_NOTICE_REPLY_CHARS && findErrorNotice(text)));
     // Milestone 03: a new, quiet reply that asks for confirmation or was stopped is never read as finished.
     // It is held for the owner on the #66 attention path (replyHold is the single decision); nothing is typed.
-    if (answersTurn && newQuietAnswer) {
+    if (boundReply && (ins.assistantCount > base.assistantCount || (researcher && ins.research?.state === 'plan')) &&
+        !researching && !ins.generating && !ins.blocker && !providerError && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000)) {
       // #33: a confirmation is parsed and compared with the approved assignment (policy context); auto_exact answers once.
       const policy = ins.confirmation ? await confirmationContext(this.d.repo, p, turn, platform) : undefined;
       const label = SESSION_LABEL[turn.session];
@@ -2466,14 +2497,21 @@ export class ResearchLoopEngine {
         return;
       }
     }
-    if (ins.blocker && !ins.generating && (ins.blocker.kind === 'error' || ins.blocker.kind === 'rate_limit') && turn.poll && this.now() - turn.poll.since >= this.t.replyQuietMs) {
+    const stoppedByError = researcher
+      ? providerError && ins.quietMs >= this.t.replyQuietMs
+      : ins.blocker && (ins.blocker.kind === 'error' || ins.blocker.kind === 'rate_limit') && turn.poll && this.now() - turn.poll.since >= this.t.replyQuietMs;
+    if (!ins.generating && stoppedByError) {
       turn.state = 'failed';
-      turn.error = `${SESSION_LABEL[turn.session]} returned an error: ${ins.blocker.message}`;
+      turn.error = researcher
+        ? quota ? '[PROVIDER_LIMIT] The provider reached its usage limit. Wait and check the existing conversation before retrying.'
+          : '[PROVIDER_REPLY_ERROR] The provider could not finish this reply. Check the existing conversation before retrying.'
+        : `${SESSION_LABEL[turn.session]} returned an error: ${ins.blocker!.message}`;
       await save();
       return;
     }
-    if (hasReply && !ins.generating) {
-      const hash = fnv(turn.session === 'coordinator' && ins.codeBlocks?.length ? JSON.stringify([text, ins.codeBlocks]) : text);
+    if (hasReply && !ins.generating && (!researcher || (!researching && ins.research?.state !== 'plan' && !ins.blocker && !providerError))) {
+      const links = replyDriveLinks(ins);
+      const hash = fnv(researcher ? JSON.stringify([text, links]) : ins.codeBlocks?.length ? JSON.stringify([text, ins.codeBlocks]) : text);
       // The page has not changed for `quietMs`, so this text has been there at least that long (#174):
       // the quiet window may start then instead of at this step. The rule itself is unchanged.
       // Only for the first text seen or the same text: a text that changed since the last step starts now.
@@ -2481,7 +2519,7 @@ export class ResearchLoopEngine {
       if (turn.poll?.hash === hash && pageSince < turn.poll.since) {
         turn.poll.since = pageSince;
       } else if (turn.poll?.hash !== hash) {
-        turn.poll = { hash, since: !turn.poll || turn.poll.hash === 'waiting' ? pageSince : this.now(), length: text.length };
+        turn.poll = { hash, since: !turn.poll || turn.poll.hash === 'waiting' || turn.poll.hash === 'researching' ? pageSince : this.now(), length: text.length };
         await save();
       }
       if (turn.poll.hash === hash && this.now() - turn.poll.since >= this.t.replyQuietMs && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000)) {
@@ -2498,7 +2536,6 @@ export class ResearchLoopEngine {
         if (labels.labels) turn.pageLabels = labels.labels;
         turn.state = 'replied';
         turn.reply = text;
-        const links = replyDriveLinks(ins);
         if (links.length) turn.replyLinks = links;
         turn.repliedAt = this.now();
         delete turn.poll;
@@ -2508,13 +2545,19 @@ export class ResearchLoopEngine {
         for (const d of labels.warnings) await this.event(p, 'warning', driftWarning(turn.researcherId ?? SESSION_LABEL[turn.session], d), { session: turn.session, ...(turn.assignmentId && { assignmentId: turn.assignmentId }) });
         return;
       }
-    } else if (!turn.poll || turn.poll.hash !== 'waiting') {
-      turn.poll = { hash: 'waiting', since: this.now(), length: 0 };
-      await save();
+    } else {
+      const progress = researcher && boundReply && (ins.generating || researching);
+      const hash = progress ? 'researching' : 'waiting';
+      if (turn.poll?.hash !== hash) {
+        turn.poll = { hash, since: this.now(), length: 0 };
+        await save();
+      }
     }
     if (turn.deadline && this.now() > turn.deadline) {
       turn.state = 'timed_out';
-      turn.error = `No finished reply within ${Math.round(this.timeoutFor(p, turn) / 60_000)} min. The platform may still be working: retry to keep waiting.`;
+      turn.error = !boundReply && ins.assistantCount > base.assistantCount
+        ? '[PROVIDER_REPLY_UNBOUND] The newest reply could not be tied to the assigned prompt. Check the conversation before resuming.'
+        : `No finished reply within ${Math.round(this.timeoutFor(p, turn) / 60_000)} min. The platform may still be working: retry to keep waiting.`;
       await save();
     }
   }
@@ -2535,6 +2578,7 @@ export class ResearchLoopEngine {
   ): Promise<void> {
     const { chat, ins, tabId, save, lease } = page;
     const platform = SESSION_PLATFORM[turn.session];
+    const researcher = turn.session !== 'coordinator';
     // Checkpoint (#265): nothing is typed once the owner's stop was requested.
     await this.checkpoint(p.id);
     // Write-ahead: recorded before anything is typed.
@@ -2553,7 +2597,7 @@ export class ResearchLoopEngine {
     };
     let typed;
     try {
-      typed = await chat.insert(tabId, platform, turn.text);
+      typed = researcher ? await chat.insert(tabId, platform, turn.text, turn.url) : await chat.insert(tabId, platform, turn.text);
     } catch (e) {
       if (isStopRequested(e)) return cancelled();
       typed = { verified: false, error: toActionError(e) };
@@ -2575,6 +2619,24 @@ export class ResearchLoopEngine {
       await save();
       await this.audit(p, turn, 'failure');
       return;
+    }
+    if (researcher) {
+      let ready: ChatInspection | undefined;
+      try {
+        ready = await chat.inspect(tabId, platform);
+      } catch (e) {
+        if (isStopRequested(e)) return cancelled();
+      }
+      const changed = !ready || !sameConversation(ready.url, turn.url) ||
+        ready.userCount !== ins.userCount || ready.assistantCount !== ins.assistantCount ||
+        ready.lastUserText !== ins.lastUserText || ready.lastUserFingerprint !== ins.lastUserFingerprint;
+      if (changed) {
+        recordAttempt(turn, 'cancelled', this.now(), 'research conversation or transcript changed before Send');
+        turn.state = 'uncertain';
+        turn.error = '[PROVIDER_THREAD_CHANGED] The conversation could not be rechecked before Send. Nothing was clicked. Review the conversation and the draft before retrying.';
+        await save();
+        return;
+      }
     }
     if (turn.session === 'coordinator') {
       const current = await chat.inspect(tabId, platform).catch(() => undefined);
@@ -2604,7 +2666,7 @@ export class ResearchLoopEngine {
       throw e;
     }
     try {
-      const sent = await chat.submit(tabId, platform, turn.text);
+      const sent = researcher ? await chat.submit(tabId, platform, turn.text, turn.url) : await chat.submit(tabId, platform, turn.text);
       if (sent.sent === 'verified') {
         turn.state = 'submitted';
         recordAttempt(turn, 'sent', this.now());
@@ -2663,16 +2725,16 @@ export class ResearchLoopEngine {
     const who = turn.researcherId ? `Researcher ${turn.researcherId}` : SESSION_LABEL[turn.session];
     const reason = `${who} ${ATTENTION_TEXT[a.kind]}: ${a.message} The loop waits; nothing more is typed into that conversation. Fix it, then resume: it is checked again first.`;
     p.attentionHold = { at: this.now(), reason, sessions: holdSession(p.attentionHold?.sessions, held) };
-    if (await this.holdOnlySessions(p)) return;
+    if (await this.holdOnlySessions(p, new Map([[attentionKey(turn), a.message]]))) return;
     // The coordinator's own problem handling sets the loop's state (coordinatorProblem).
     if (turn.session === 'coordinator') return this.save(p);
     return this.block(p, reason);
   }
 
-  /** A researcher's CAPTCHA during research (#157): the loop keeps running and only that session waits. False: the caller holds the loop. */
-  private async holdOnlySessions(p: LoopProject): Promise<boolean> {
+  /** In an active research wave, only the affected researcher waits. */
+  private async holdOnlySessions(p: LoopProject, details?: ReadonlyMap<string, string>): Promise<boolean> {
     if (p.status !== 'running' || !holdsOnlyItsSessions(p)) return false;
-    const reason = sessionHoldReason(p.attentionHold!.sessions, true);
+    const reason = sessionHoldReason(p.attentionHold!.sessions, true, details);
     p.attentionHold!.reason = reason;
     p.blockedReason = reason;
     await this.save(p);
@@ -2812,7 +2874,7 @@ export class ResearchLoopEngine {
       }
       const tabs = (p.researcherTabs ??= {});
       const tab = h.researcherId ? { get: () => tabs[h.researcherId!], set: (id: number) => (tabs[h.researcherId!] = id) } : undefined;
-      const r = await this.probe(p, h.session, url, tab, { quotaUsable: !!h.researcherId });
+      const r = await this.probe(p, h.session, url, tab, { quotaUsable: !!h.researcherId, watching: h.kind === 'provider_confirmation' });
       // A provider confirmation or stopped reply (Milestone 03) holds until the page no longer shows it.
       const still = !r.problem && r.inspection && (h.kind === 'provider_confirmation' || h.kind === 'interrupted') ? replyHold(r.inspection, { label: who, session: h.session, ...(h.researcherId && { researcherId: h.researcherId }) }) : undefined;
       const problem = r.problem ?? (still?.action === 'hold' ? still.attention.message : undefined);
@@ -2846,7 +2908,7 @@ export class ResearchLoopEngine {
   private async unblockAll(p: LoopProject, released: ReadonlySet<string>): Promise<void> {
     const detail = (await this.d.repo.detail(p.id))!;
     for (const t of detail.turns) {
-      if (challengeHeld(p, t) || (t.state !== 'blocked' && !(t.state === 'submitted' && released.has(attentionKey(t))))) continue;
+      if (sessionHeld(p, t) || (t.state !== 'blocked' && !(t.state === 'submitted' && released.has(attentionKey(t))))) continue;
       t.state = t.submittedAt ? 'submitted' : 'pending';
       if (t.state === 'submitted') t.deadline = this.now() + this.timeoutFor(p, t);
       delete t.error;

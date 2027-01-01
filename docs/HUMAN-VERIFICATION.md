@@ -49,6 +49,8 @@ Delegated helpers never ask the owner. A helper that meets a challenge ends, and
 
 A session on a challenge is held by the existing attention hold (#66). The dashboard says it *needs human verification (CAPTCHA)*, and other research projects keep running.
 
+During an active wave in a linked pool, a Gemini or Perplexity session that needs the owner can wait while other eligible sessions continue. Only resolved human-verification holds can resume automatically under the existing preference. Sign-in, account or conversation changes, and provider approval prompts require an explicit owner recheck. Required research still has to clear the independent delivery gate before the next wave.
+
 Within one loop, a check on a researcher during research holds **only that session**. Nothing is read from or typed into its page by the loop's steps, and the other researchers finish their work. The next wave waits: once only held sessions are left, the loop changes to *needs you*. In exact mode with sequential dispatch, a prompt that is not sent yet keeps its place, so later prompts wait behind it.
 
 These still pause the whole loop:

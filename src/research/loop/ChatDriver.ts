@@ -5,7 +5,7 @@ import { checkDomain } from '../../security/policy/SecurityPolicy';
 import type { ChatConfirmResult, ChatInsertResult, ChatInspection, ChatPlatformId, ChatSubmitResult } from '../../shared/types/messages';
 import type { DomainPolicySettings } from '../../shared/types/settings';
 import { AgentError } from '../../shared/types/results';
-import { sameConversation } from './identity';
+import { conversationIdentity, sameConversation } from './identity';
 import { canFocusHumanAttention, pageAttention } from './sessionAttention';
 
 /** Optional wait for a hydrated composer during preflight only. No page actions. */
@@ -32,15 +32,15 @@ export interface ChatDriver {
    * challenge holds to the owner's Resume.
    */
   peek?(tabId: number, url: string, platform: ChatPlatformId): Promise<ChatInspection | undefined>;
-  insert(tabId: number, platform: ChatPlatformId, text: string): Promise<ChatInsertResult>;
-  submit(tabId: number, platform: ChatPlatformId, expected: string): Promise<ChatSubmitResult>;
+  insert(tabId: number, platform: ChatPlatformId, text: string, expectedUrl?: string, signal?: AbortSignal): Promise<ChatInsertResult>;
+  submit(tabId: number, platform: ChatPlatformId, expected: string, expectedUrl?: string, signal?: AbortSignal): Promise<ChatSubmitResult>;
   /**
    * Milestone 03 (#33), optional: presses the single affirmative answer of the
    * provider confirmation the page shows, only if it is still exactly
    * `expectedText`. Only the owner's `auto_exact` policy calls it; drivers
    * without it never answer (the loop holds for the owner).
    */
-  confirm?(tabId: number, platform: ChatPlatformId, expectedText: string): Promise<ChatConfirmResult>;
+  confirm?(tabId: number, platform: ChatPlatformId, expectedText: string, expectedUrl?: string, signal?: AbortSignal): Promise<ChatConfirmResult>;
   /** Brings the tab to the front for the user (Open conversation). */
   show(url: string, knownTabId?: number): Promise<number>;
 }
@@ -85,11 +85,17 @@ export class BrowserChatDriver implements ChatDriver, NewChatOpener {
       if (t && sameConversation(t.url, url)) return t.id;
       if (t?.url) {
         const attention = pageAttention({ url: t.url }, url, 'session');
-        if (attention && canFocusHumanAttention(url, t.url, attention.kind)) throw this.redirectError(t.id, t.url, url);
+        if (attention && (attention.kind === 'wrong_account' || canFocusHumanAttention(url, t.url, attention.kind))) {
+          throw this.redirectError(t.id, t.url, url);
+        }
       }
     }
-    const existing = (await this.d.tabs.list()).find((t) => sameConversation(t.url, url));
-    if (existing) return existing.id;
+    const matches = (await this.d.tabs.list()).filter((t) => sameConversation(t.url, url));
+    const platform = conversationIdentity(url)?.platform;
+    if (matches.length > 1 && (platform === 'gemini' || platform === 'perplexity')) {
+      throw new AgentError('INVALID_STATE', '[PROVIDER_TAB_AMBIGUOUS] More than one tab shows the assigned conversation. Close duplicate tabs or associate the intended tab, then resume.');
+    }
+    if (matches[0]) return matches[0].id;
     const opened = await this.d.tabs.open(url, false, { makeWorking: false });
     const loaded = await this.d.navigation.waitForLoad(opened.id, this.d.loadTimeoutMs ?? 45_000);
     if (!sameConversation(loaded.url, url)) throw this.redirectError(opened.id, loaded.url, url);
@@ -142,15 +148,29 @@ export class BrowserChatDriver implements ChatDriver, NewChatOpener {
     return t && sameConversation(t.url, url) ? this.inspect(tabId, platform) : undefined;
   }
 
-  insert(tabId: number, platform: ChatPlatformId, text: string) {
-    return this.d.content.request(tabId, { type: 'chatInsert', platform, text }, 20_000);
+  private async checkWriteTab(tabId: number, platform: ChatPlatformId, expectedUrl: string): Promise<void> {
+    const tab = await this.d.tabs.get(tabId);
+    if (conversationIdentity(expectedUrl)?.platform !== platform || !sameConversation(tab.url, expectedUrl)) {
+      throw new AgentError('INVALID_STATE', '[PROVIDER_THREAD_CHANGED] The assigned conversation is no longer open. Reopen it before retrying.');
+    }
+    await this.allowed(tab.url);
   }
 
-  submit(tabId: number, platform: ChatPlatformId, expected: string) {
-    return this.d.content.request(tabId, { type: 'chatSubmit', platform, expected }, 15_000);
+  async insert(tabId: number, platform: ChatPlatformId, text: string, expectedUrl?: string, signal?: AbortSignal) {
+    if (expectedUrl !== undefined) await this.checkWriteTab(tabId, platform, expectedUrl);
+    signal?.throwIfAborted();
+    return this.d.content.request(tabId, { type: 'chatInsert', platform, text, ...(expectedUrl !== undefined && { expectedUrl }) }, 20_000);
   }
 
-  confirm(tabId: number, platform: ChatPlatformId, expectedText: string) {
-    return this.d.content.request(tabId, { type: 'chatConfirm', platform, expectedText }, 15_000);
+  async submit(tabId: number, platform: ChatPlatformId, expected: string, expectedUrl?: string, signal?: AbortSignal) {
+    if (expectedUrl !== undefined) await this.checkWriteTab(tabId, platform, expectedUrl);
+    signal?.throwIfAborted();
+    return this.d.content.request(tabId, { type: 'chatSubmit', platform, expected, ...(expectedUrl !== undefined && { expectedUrl }) }, 15_000);
+  }
+
+  async confirm(tabId: number, platform: ChatPlatformId, expectedText: string, expectedUrl?: string, signal?: AbortSignal) {
+    if (expectedUrl !== undefined) await this.checkWriteTab(tabId, platform, expectedUrl);
+    signal?.throwIfAborted();
+    return this.d.content.request(tabId, { type: 'chatConfirm', platform, expectedText, ...(expectedUrl !== undefined && { expectedUrl }) }, 15_000);
   }
 }

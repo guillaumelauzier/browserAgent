@@ -61,7 +61,7 @@ export function geminiAccountIndex(raw: string | undefined): number | undefined 
   } catch {
     return undefined;
   }
-  if (u.protocol !== 'https:' || u.hostname.toLowerCase() !== GEMINI_HOST) return undefined;
+  if (u.protocol !== 'https:' || u.hostname.toLowerCase() !== GEMINI_HOST || u.port || u.username || u.password) return undefined;
   const m = u.pathname.match(/^\/u\/(\d{1,2})(?:\/|$)/);
   return m ? Number(m[1]) : 0;
 }
@@ -78,7 +78,8 @@ export function checkGeminiAccount(pageUrl: string, expected: ConversationExpect
     return `The configured conversation is on Google account ${configured}, but this researcher is bound to account ${expected.accountIndex}. Fix the registry entry.`;
   }
   const page = geminiAccountIndex(pageUrl);
-  if (page !== undefined && page !== configured && conversationIdentity(pageUrl)?.platform === 'gemini') {
+  if (page !== undefined && page !== configured && (conversationIdentity(pageUrl)?.platform === 'gemini' ||
+      /^\/(?:u\/\d{1,2}\/)?(?:app|gem)\/?$/.test(new URL(pageUrl).pathname))) {
     return `The page is signed in to Google account ${page}, not account ${configured} that this researcher is bound to.`;
   }
   return undefined;

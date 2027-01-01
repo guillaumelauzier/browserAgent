@@ -286,6 +286,30 @@ describe('tab binding (item 30): actions stay on the bound tab, never the focuse
     expect(b.port.setWorkingTab).not.toHaveBeenCalled();
   });
 
+  it('refuses ambiguous researcher tabs and preserves the bound URL through both worker guards', async () => {
+    const b = browser();
+    b.tabs[63] = { id: 63, url: PPLX };
+    const inner = new BrowserChatDriver({ tabs: b.port, navigation: b.navigation, content: b.content, getDomainPolicy: async () => DEFAULT_SETTINGS.domainPolicy });
+    const chat = stoppableChat(new LimitedChatDriver(inner, { actions: () => 1, inspections: () => 1 }), new AbortController().signal);
+    await expect(chat.open(PPLX)).rejects.toThrow(/PROVIDER_TAB_AMBIGUOUS/);
+    expect(await chat.open(PPLX, 42)).toBe(42);
+    await chat.insert(42, 'perplexity', 'Synthetic prompt', PPLX);
+    await chat.submit(42, 'perplexity', 'Synthetic prompt', PPLX);
+    expect(b.content.request).toHaveBeenNthCalledWith(1, 42, { type: 'chatInsert', platform: 'perplexity', text: 'Synthetic prompt', expectedUrl: PPLX }, 20_000);
+    expect(b.content.request).toHaveBeenNthCalledWith(2, 42, { type: 'chatSubmit', platform: 'perplexity', expected: 'Synthetic prompt', expectedUrl: PPLX }, 15_000);
+    expect(b.port.open).not.toHaveBeenCalled();
+  });
+
+  it('holds a bound Gemini account redirect without opening another account session', async () => {
+    const b = browser();
+    const gemini = 'https://gemini.google.com/u/2/app/fixture012345';
+    b.tabs[42]!.url = gemini.replace('/u/2/', '/u/1/');
+    const chat = new BrowserChatDriver({ tabs: b.port, navigation: b.navigation, content: b.content, getDomainPolicy: async () => DEFAULT_SETTINGS.domainPolicy });
+    await expect(chat.open(gemini, 42)).rejects.toMatchObject({ code: 'INVALID_STATE', details: { tabId: 42, expected: gemini } });
+    expect(b.port.list).not.toHaveBeenCalled();
+    expect(b.port.open).not.toHaveBeenCalled();
+  });
+
   it('keeps an already-bound tab on a legitimate sign-in redirect for the owner', async () => {
     const b = browser();
     const chat = new BrowserChatDriver({ tabs: b.port, navigation: b.navigation, content: b.content, getDomainPolicy: async () => DEFAULT_SETTINGS.domainPolicy });

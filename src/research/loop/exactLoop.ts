@@ -62,7 +62,7 @@ import { acknowledge, normalizePostedText, postedFingerprint, promptFingerprint,
 import { parseDriveFileId, sameConversation } from './identity';
 import { NEXT_MESSAGE } from './protocol';
 import { launchIntentProblem, fullWaveProblem } from './poolLaunch';
-import { challengeHeld } from './sessionAttention';
+import { sessionHeld } from './sessionAttention';
 import { dispatchOrder, extractExactPrompts, type ExactRosterEntry } from './exactExtract';
 import { attributeDeliveries, baselineFolders, exactFolderScopeProblem, checkOwnerPick, deliveryIdFromPrompt, type ExactDeliveryScope, type ExactOutstanding } from './exactDelivery';
 import { baselineFolder, type DriveReadPort } from '../orchestration/deliveryReceipt';
@@ -600,9 +600,9 @@ export class ExactLoop {
           continue;
         }
       }
-      // Held for a human-verification check (#157): its page is left alone. Until its prompt is sent and verified it keeps its
+      // Held for the owner: its page is left alone. Until its prompt is sent and verified it keeps its
       // place in the order (sequential); a sent but unverified prompt keeps every other one from being typed (`unchecked`).
-      if (challengeHeld(p, turn)) {
+      if (sessionHeld(p, turn)) {
         if (mode !== 'rolling' && !a.exact!.submitVerified) cursor = false;
         continue;
       }
@@ -698,7 +698,7 @@ export class ExactLoop {
         const ins = await this.h.chat.inspect(tabId, SESSION_PLATFORM[turn.session]);
         shown = ins.lastUserText;
         if (!sameConversation(ins.url, turn.url) || ins.blocker?.kind === 'login' || ins.blocker?.kind === 'captcha') break;
-        ok = !!turn.baseline && ins.userCount > turn.baseline.userCount && submittedMatches(ins.lastUserText, turn.text, ins.lastUserFingerprint);
+        ok = !!turn.baseline && ins.userCount === turn.baseline.userCount + 1 && submittedMatches(ins.lastUserText, turn.text, ins.lastUserFingerprint);
         if (ok || recheck) break;
         if (attempt < 3) await (this.h.wait ?? defaultWait)(250);
       }
@@ -841,7 +841,7 @@ export class ExactLoop {
       return false;
     }
     if (!sameConversation(ins.url, turn.url) || ins.blocker?.kind === 'login' || ins.blocker?.kind === 'captcha' || !ins.userCount || !submittedMatches(ins.lastUserText, turn.text, ins.lastUserFingerprint)) return false;
-    if (turn.baseline && ins.userCount <= turn.baseline.userCount) return false;
+    if (turn.baseline && ins.userCount !== turn.baseline.userCount + 1) return false;
     const now = this.h.now();
     recordAttempt(turn, 'found_in_history', now, 'exact mode: the newest user message is the prompt');
     acknowledge(turn, 'found_in_history', now);

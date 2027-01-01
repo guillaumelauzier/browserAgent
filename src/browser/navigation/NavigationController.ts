@@ -100,10 +100,13 @@ export class NavigationController implements NavigationPort {
         const urlChanged = t.url !== before.url || lastUrl !== before.url;
         if (t.status === 'complete' && (sawLoading || (!requireLoading && urlChanged))) return t;
         const notStarted = !sawLoading && !urlChanged && t.status === 'complete';
-        if (notStarted && Date.now() > startDeadline) {
+        // Classify both deadlines from one observation; a clock tick between
+        // checks must not turn a navigation that never started into a load timeout.
+        const now = Date.now();
+        if (notStarted && now >= startDeadline) {
           throw new AgentError('NAVIGATION_FAILED', 'Navigation did not start (no history entry, or it was blocked).', false, { url: t.url });
         }
-        if (Date.now() > deadline) {
+        if (now >= deadline) {
           throw new AgentError('TIMEOUT', `Page did not finish loading within ${timeoutMs} ms.`, true, { url: t.url });
         }
         await new Promise((r) => setTimeout(r, 100));
