@@ -214,3 +214,12 @@ The new panel request binds rows to the imported queue and an opaque worksheet k
     - the same consent (data stays local; no new permission);
     - `OCR_LANGS=eng+<lang> npm run eval:ocr` must show no wrong target for OCR alone or the resolver, and no loss of English recall beyond the calibration rule's 5 %.
 - Evidence: the #136 PR (base `e6658265`), `tests/integration/ocr-corpus.test.ts`, and the experiment procedure in OCR-CALIBRATION.md §7. The extra data was evaluated from a scratch folder and is not in the repository.
+
+### ADR-016 — Bind researcher page actions to an existing conversation
+
+- Status: **Proposed** for #33 and #34.
+- Context: an MV3 worker can observe the assigned Gemini or Perplexity tab, wait for a browser permit, and then send a message to the same tab after its conversation has changed.
+- Alternatives: use the tab ID alone; persist a new browser-session identifier; carry the existing authorized conversation identity with the transient action.
+- Decision: send an optional expected conversation URL with the local insert, submit and confirmation requests. The worker checks the actual tab and its domain policy. The content script independently checks the assigned conversation before any write and checks again during confirmation. Browser or worker interruption after a possible Send still requires reconciliation through the existing dispatch record.
+- Consequences: the request fields are additive, and existing coordinator calls keep their existing contract. No stored schema, permission, external transfer or verification authority changes. The worker retains the conversation URL only where it was already authorized for that session.
+- Evidence: the #33 and #34 provider session PR, `tests/unit/research-browser-limits.test.ts`, `tests/unit/research-provider-page.test.ts`, and the two-wave installed-extension fixture in `tests/e2e/research-pool-wave.spec.ts`.

@@ -1,6 +1,7 @@
 import { AgentError } from '../../../shared/types/results';
 import { BUILD_INFO } from '../../../shared/buildInfo';
-import { postedFingerprint } from '../../../research/loop/dispatch';
+import { normalizePostedText, postedFingerprint } from '../../../research/loop/dispatch';
+import { conversationIdentity, sameConversation } from '../../../research/loop/identity';
 import type { ChatConfirmResult, ChatInsertResult, ChatInspection, ChatSubmitResult } from '../../../shared/types/messages';
 import { sleep } from '../../../shared/util/timeout';
 import { accessibleName, collapse } from '../../dom/accessibility';
@@ -21,6 +22,7 @@ import {
   LIMIT_HINT_RE,
   LOGIN_NAME_RE,
   MAX_INSPECTED_REPLY_CHARS,
+  PPLX_QUOTA_RE,
   SEND_NAME_RE,
   START_RESEARCH_NAME_RE,
   STOP_NAME_RE,
@@ -36,6 +38,11 @@ const MAX_SEMANTIC_ANCESTORS = 8;
 const SPEAKER = 'h1.sr-only,h2.sr-only,h3.sr-only,h4.sr-only,h5.sr-only,h6.sr-only,[role="heading"].sr-only,[role="heading"][aria-label],:is(section,[role="group"],[role="region"],[role="listitem"])[aria-label],[data-message-role],[data-author-role]';
 const MESSAGE_EDITOR = 'aside, nav, [role="complementary"], [role="navigation"], [role="dialog"], dialog, textarea, input, [contenteditable="true"], iframe, [aria-busy="true"], [inert]';
 const CODE_CONTAINER = 'pre, [data-testid="code-block"] code, [role="code"][aria-multiline="true"]';
+const HIDDEN_PROVIDER_UI = '[hidden], [aria-hidden="true"], [inert]';
+const PROVIDER_CONTROL_EXCLUDED = `${HIDDEN_PROVIDER_UI}, nav, aside, [role="navigation"], [role="complementary"], dialog, [role="dialog"], [role="alertdialog"], [role="search"]`;
+const PROVIDER_SEND_NAME = /^(?:send(?: message| prompt| query)?|submit(?: message| prompt| query)?|envoyer|senden|absenden|enviar)$/i;
+
+const providerVisible = (el: Element) => !el.closest(HIDDEN_PROVIDER_UI) && isVisible(el);
 
 function speakerRole(el: Element): 'user' | 'assistant' | undefined {
   const role = el.getAttribute('data-message-role') ?? el.getAttribute('data-author-role');
@@ -78,6 +85,7 @@ const SETTLE_ARM_MAX_MS = 30 * 60_000;
 export class ChatPage {
   private readonly typer = new TypingController();
   private inserting = false;
+  private submittingResearcher = false;
   private readonly clicker = new ClickController();
   private lastMutation = Date.now();
   private observer: MutationObserver | null = null;
@@ -175,6 +183,13 @@ export class ChatPage {
    * Prefer the inner primary message when both describe the same turn.
    */
   private explicitMessages(p: ChatProfile, role: 'user' | 'assistant'): Element[] {
+    if (p.researcher) {
+      const selectors = [...(role === 'user' ? p.userMessages : p.assistantMessages), ...(p.turnMessages?.[role] ?? [])];
+      const opposite = role === 'user' ? p.assistantMessages : [...p.userMessages, ...(p.turnMessages?.user ?? [])];
+      const visible = Array.from(this.doc.querySelectorAll(selectors.join(','))).filter((el) =>
+        providerVisible(el) && !el.closest(TURN_EXCLUDED) && !el.parentElement?.closest(opposite.join(',')));
+      return visible.filter((el) => !visible.some((other) => other !== el && other.contains(el)));
+    }
     const primary = this.all(role === 'user' ? p.userMessages : p.assistantMessages);
     const alternate = p.turnMessages?.[role];
     if (!alternate) return primary;
@@ -466,16 +481,43 @@ export class ChatPage {
   }
 
   private composer(p: ChatProfile): Element | undefined {
+    if (p.researcher) {
+      const eligible = (el: Element) =>
+        providerVisible(el) && !el.closest(PROVIDER_CONTROL_EXCLUDED) && isEditable(el) && !isDisabled(el) &&
+        el.getAttribute('aria-readonly') !== 'true' && !sensitiveFieldKind(el) && !this.inMessage(el, p) && !inChallengeWidget(el);
+      const known = Array.from(this.doc.querySelectorAll(p.composer.join(','))).filter(eligible);
+      if (known.length) return known.length === 1 ? known[0] : undefined;
+      // Generic inputs only qualify inside a composer carrier with its own Send.
+      // Body-wide textboxes can be search, inline editors, or account forms.
+      const scoped = Array.from(this.doc.querySelectorAll('textarea,[role="textbox"][contenteditable="true"]'))
+        .filter((el) => eligible(el) && !!el.closest(p.researcher!.composerScope) &&
+          !!this.researcherSend(p, el));
+      return scoped.length === 1 ? scoped[0] : undefined;
+    }
     return this.first([...p.composer, '[role="textbox"][contenteditable="true"]', 'div[contenteditable="true"]', 'textarea'],
       (el) => isEditable(el) && !sensitiveFieldKind(el) && !this.inMessage(el, p) && !inChallengeWidget(el));
   }
 
-  private sendButton(p: ChatProfile): HTMLElement | undefined {
+  private researcherSend(p: ChatProfile, composer: Element): HTMLElement | undefined {
+    const scope = composer.closest(p.researcher!.composerScope) ?? this.doc;
+    const candidates = Array.from(scope.querySelectorAll<HTMLElement>(`${p.send.join(',')},button,[role="button"]`))
+      .filter((el) => providerVisible(el) && !el.closest(PROVIDER_CONTROL_EXCLUDED) &&
+        !this.inMessage(el, p) && !inChallengeWidget(el) &&
+        !STOP_NAME_RE.test(accessibleName(el)) && (el.matches(p.send.join(',')) || PROVIDER_SEND_NAME.test(accessibleName(el))));
+    return candidates.length === 1 ? candidates[0] : undefined;
+  }
+
+  private sendButton(p: ChatProfile, composer?: Element): HTMLElement | undefined {
+    if (p.researcher) return composer && this.researcherSend(p, composer);
     return (this.first(p.send, (el) => !this.inMessage(el, p) && !inChallengeWidget(el) && !STOP_NAME_RE.test(accessibleName(el))) as HTMLElement | undefined) ?? this.buttonNamed(SEND_NAME_RE, p);
   }
 
   private stopButton(p: ChatProfile): Element | undefined {
-    return this.first(p.stop, (el) => !this.inMessage(el, p)) ?? this.buttonNamed(STOP_NAME_RE, p);
+    const stop = this.first(p.stop, (el) => !this.inMessage(el, p) && !inChallengeWidget(el) &&
+      (!p.researcher || !el.closest(PROVIDER_CONTROL_EXCLUDED)));
+    if (stop || !p.researcher) return stop ?? this.buttonNamed(STOP_NAME_RE, p);
+    return this.first(['button, [role="button"]'], (el) => !el.closest(PROVIDER_CONTROL_EXCLUDED) &&
+      !this.inMessage(el, p) && !inChallengeWidget(el) && STOP_NAME_RE.test(accessibleName(el)));
   }
 
   /**
@@ -486,22 +528,36 @@ export class ChatPage {
    * even when it says "limit" (the engine cools usage limits down; a full
    * conversation needs a rollover, #31).
    */
-  private blocker(p: ChatProfile, composerFound: boolean): ChatInspection['blocker'] {
+  private blocker(p: ChatProfile, composerFound: boolean, lastUser?: Element): ChatInspection['blocker'] {
     const captcha = { kind: 'captcha' as const, message: 'Human verification required: the site is showing a verification check (CAPTCHA). Complete it yourself; BrowserAgent never interacts with it.' };
     // The shared detector (#157) adds Turnstile, reCAPTCHA and hCaptcha widgets and interstitial pages; invisible markers never count.
     if (detectChallenge(this.doc)?.blocking) return captcha;
-    if (!composerFound) {
+    if (!composerFound && !p.researcher) {
       const text = collapse(this.doc.body?.textContent);
       // Some short interstitials expose only the response field or a localized notice.
       if (text.length < 3_000 && (this.doc.querySelector('input[name="cf-turnstile-response"]') || CHALLENGE_TEXT_RE.test(text))) return captcha;
     }
+    if (p.researcher && !composerFound && !lastUser && this.first(['main p, main h1, body > p, body > h1, [role="alert"]'], (el) => {
+      const notice = collapse(el.textContent);
+      return providerVisible(el) && notice.length <= 180 && !this.inMessage(el, p) && CHALLENGE_TEXT_RE.test(notice) &&
+        collapse(this.doc.body?.textContent).length < 800;
+    })) return captcha;
     const signedOut = { kind: 'login' as const, message: 'You are signed out of this site. Sign in, then resume.' };
-    if (this.first(p.login)) return signedOut;
+    if (this.first(p.login, (el) => !p.researcher || (providerVisible(el) && !this.inMessage(el, p)))) return signedOut;
     if (!composerFound && this.buttonNamed(LOGIN_NAME_RE)) return signedOut;
-    const err = this.first(p.errors) ?? Array.from(this.doc.querySelectorAll('[role="alert"]')).find((e) => isVisible(e) && ALERT_HINT_RE.test(e.textContent ?? ''));
+    if (p.researcher && this.first(['[role="alert"], [role="alertdialog"]'], (el) =>
+      providerVisible(el) && !this.inMessage(el, p) &&
+      /^(?:your (?:sign-in|session) (?:has )?expired|please sign in (?:again|to continue))\b/i.test(collapse(el.textContent)))) return signedOut;
+    if (this.conflictingConversation(p)) {
+      return { kind: 'error', message: '[PROVIDER_THREAD_CONFLICT] The selected conversation disagrees with the tab address. Open the assigned conversation again.' };
+    }
+    const current = (el: Element) => !p.researcher || (providerVisible(el) && this.currentProviderSignal(p, el, lastUser));
+    const perplexityQuota = (text: string) => p === CHAT_PROFILES.perplexity && PPLX_QUOTA_RE.test(text);
+    const err = this.first(p.errors, current) ?? Array.from(this.doc.querySelectorAll('[role="alert"]')).find((e) =>
+      isVisible(e) && current(e) && (ALERT_HINT_RE.test(e.textContent ?? '') || perplexityQuota(collapse(e.textContent))));
     if (err) {
       const text = collapse(err.textContent).slice(0, 300) || 'The site shows an error.';
-      return { kind: !isDraftLengthNotice(text) && !findContextExhaustion(text) && LIMIT_HINT_RE.test(text) ? 'rate_limit' : 'error', message: text };
+      return { kind: !isDraftLengthNotice(text) && !findContextExhaustion(text) && (LIMIT_HINT_RE.test(text) || perplexityQuota(text)) ? 'rate_limit' : 'error', message: text };
     }
     return undefined;
   }
@@ -511,28 +567,46 @@ export class ChatPage {
    * as a plan waiting for approval even when the profile's markup changed;
    * it is reported, never clicked.
    */
-  private research(p: ChatProfile): ChatInspection['research'] {
+  private currentProviderSignal(p: ChatProfile, el: Element, lastUser?: Element): boolean {
+    if (el.closest(`${HIDDEN_PROVIDER_UI}, nav, aside, [role="navigation"], [role="complementary"], pre, code`)) return false;
+    const { userMessages, assistantMessages, turnMessages, turn } = p;
+    if (el.closest([...userMessages, ...(turnMessages?.user ?? [])].join(','))) return false;
+    const owner = el.closest([...assistantMessages, ...(turn ?? [])].join(','));
+    return !lastUser || !owner || owner.contains(lastUser) || precedes(lastUser, owner);
+  }
+
+  private conflictingConversation(p: ChatProfile): boolean {
+    const url = this.doc.location.href;
+    const location = conversationIdentity(url);
+    if (!p.researcher || !location) return false;
+    return Array.from(this.doc.querySelectorAll<HTMLAnchorElement>(p.researcher.selectedConversation)).some((el) =>
+      providerVisible(el) && conversationIdentity(el.href)?.platform === location.platform && !sameConversation(el.href, url));
+  }
+
+  private providerStreaming(p: ChatProfile, latest?: Element): boolean {
+    if (!p.researcher || !latest) return false;
+    const selector = p.researcher.streaming;
+    const scope = latest.closest(p.turn?.join(',') || 'main') ?? latest;
+    return !!scope.closest(selector) || [...scope.querySelectorAll(selector)].some((el) =>
+      providerVisible(el) && (!p.researcher!.replyExtras || !el.closest(p.researcher!.replyExtras)));
+  }
+
+  private research(p: ChatProfile, lastUser?: Element): ChatInspection['research'] {
     const r = p.research;
     const text = (el: Element) => collapse(el.textContent).slice(0, 500);
-    // Gemini keeps plan widgets in old replies. Require a later visible
-    // question AND response before treating one as historical. Standalone
-    // widgets and ambiguous/current plans still need the owner's attention.
-    const current = (el: Element) => {
-      const response = p === CHAT_PROFILES.gemini && el.closest('model-response');
-      if (!response) return true;
-      const after = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
-      const question = this.first(['user-query'], q => !response.contains(q) && after(response, q));
-      return !question || !this.first(['model-response'], m => !question.contains(m) && after(question, m));
-    };
-    const plan = (r && this.first(r.plan, current)) ??
-      this.first(['button, [role="button"]'], el => START_RESEARCH_NAME_RE.test(accessibleName(el)) && !inChallengeWidget(el) && current(el));
+    const current = (el: Element) => !p.researcher || (providerVisible(el) && this.currentProviderSignal(p, el, lastUser));
+    const running = r && this.first(r.running, current);
+    if (running) return { state: 'running', text: text(running) };
+    const done = r && this.first(r.done, current);
+    const plan = (r && this.first(r.plan, (el) => current(el) &&
+      (!done || el.getAttribute('data-state') === 'awaiting-approval' || [...el.querySelectorAll('button,[role="button"]')].some((button) =>
+        providerVisible(button) && !isDisabled(button) && START_RESEARCH_NAME_RE.test(accessibleName(button)))))) ??
+      this.first(['button, [role="button"]'], el => START_RESEARCH_NAME_RE.test(accessibleName(el)) && !inChallengeWidget(el) && current(el) &&
+        (!p.researcher || !isDisabled(el)));
     if (plan) {
       const card = plan.closest('model-response, [data-testid="answer"], deep-research-confirmation-widget, section') ?? plan;
       return { state: 'plan', text: text(card) };
     }
-    const running = r && this.first(r.running);
-    if (running) return { state: 'running', text: text(running) };
-    const done = r && this.first(r.done);
     if (done) return { state: 'done', text: text(done) };
     return undefined;
   }
@@ -544,9 +618,14 @@ export class ChatPage {
    */
   private userText(p: ChatProfile, el: Element): string {
     const textOf = (e: Element) => (e as HTMLElement).innerText ?? e.textContent ?? '';
+    if (p === CHAT_PROFILES.gemini) {
+      const body = el.querySelector('.query-text, [data-test-id="query-text"]') ?? el;
+      return providerVisible(body) && !body.querySelector('textarea,input,[contenteditable="true"]') &&
+        (body !== el || !el.querySelector('button,[role="button"]')) ? textOf(body) : '';
+    }
     if (p !== CHAT_PROFILES.perplexity) return textOf(el);
     const bubble = el.closest('[class~="group/user-bubble"]');
-    if (!bubble) return textOf(el);
+    if (!bubble) return el.querySelector('textarea,input,[contenteditable="true"]') ? '' : textOf(el);
     const edit = bubble.querySelectorAll('button[aria-label="Edit query"]');
     const copy = bubble.querySelectorAll('button[aria-label="Copy query"]');
     if (edit.length !== 1 || copy.length !== 1 || bubble.children.length !== 2) return '';
@@ -575,7 +654,7 @@ export class ChatPage {
     const p = CHAT_PROFILES[platform];
     const { users, assistants } = this.conversationMessages(p);
     const composer = this.composer(p);
-    const send = this.sendButton(p);
+    const send = this.sendButton(p, composer);
     const userTexts = users.map((u) => this.userText(p, u));
     const lastAssistant = assistants.at(-1);
     // Reply counts can change as older history loads while the latest question still waits.
@@ -588,7 +667,7 @@ export class ChatPage {
       title: this.doc.title,
       composer: { found: !!composer, length: composer ? composerText(composer).length : 0 },
       canSend: !!send && !isDisabled(send),
-      generating: !!this.stopButton(p),
+      generating: !!this.stopButton(p) || this.providerStreaming(p, latest),
       userCount: users.length,
       assistantCount: assistants.length,
       lastUserText: norm(userTexts.at(-1) ?? '').slice(0, 500),
@@ -597,13 +676,13 @@ export class ChatPage {
       lastAssistantText: lastText.slice(0, MAX_REPLY_CHARS),
       quietMs: Date.now() - this.lastMutation,
     };
-    const b = this.blocker(p, !!composer);
+    const b = this.blocker(p, !!composer, users.at(-1));
     if (b) out.blocker = b;
-    const research = this.research(p);
+    const research = this.research(p, users.at(-1));
     if (research) out.research = research;
     this.pageLabels(p, out);
     if (latest && root) {
-      this.latestSignals(p, latest, assistants, lastText, out);
+      this.latestSignals(p, latest, assistants, lastText, out, root);
       const blocks = codeBlocksOf(root);
       if (blocks.length) out.codeBlocks = blocks;
     }
@@ -648,7 +727,24 @@ export class ChatPage {
    * whole response element.
    */
   private replyText(p: ChatProfile, el: Element): string {
-    const textOf = (e: Element) => ((e as HTMLElement).innerText ?? e.textContent ?? '').trim();
+    const textOf = (e: Element) => {
+      const displayed = (e as HTMLElement).innerText;
+      if (!p.researcher) return (displayed ?? e.textContent ?? '').trim();
+      // Remove only auxiliary or hidden subtrees. Read from the live tree when
+      // possible so the browser preserves displayed paragraph/line formatting.
+      const noise = `${HIDDEN_PROVIDER_UI}${p.researcher.replyExtras ? `,${p.researcher.replyExtras}` : ''}`;
+      if (displayed !== undefined && !e.querySelector(noise)) return displayed.trim();
+      const originals = Array.from(e.querySelectorAll('*'));
+      const omitted = originals.map((child, i) => {
+        const style = this.doc.defaultView?.getComputedStyle(child);
+        return child.matches(noise) || style?.display === 'none' || style?.visibility === 'hidden' ? i : -1;
+      });
+      if (!omitted.some((i) => i >= 0)) return (displayed ?? e.textContent ?? '').trim();
+      const copy = e.cloneNode(true) as HTMLElement;
+      const clones = Array.from(copy.querySelectorAll('*'));
+      for (const i of omitted) if (i >= 0) clones[i]?.remove();
+      return composerText(copy).trim();
+    };
     for (const s of p.responseBody ?? []) {
       let parts: Element[];
       try {
@@ -656,7 +752,8 @@ export class ChatPage {
       } catch {
         continue;
       }
-      parts = parts.filter((e) => !parts.some((o) => o !== e && o.contains(e)));
+      parts = parts.filter((e) => (!p.researcher || (providerVisible(e) && !e.closest(p.researcher.replyExtras ?? HIDDEN_PROVIDER_UI))) &&
+        !parts.some((o) => o !== e && o.contains(e)));
       if (parts.length) return parts.map(textOf).filter(Boolean).join('\n\n');
     }
     return textOf(el);
@@ -686,7 +783,7 @@ export class ChatPage {
    * it in the page; anything before it belongs to an earlier reply and is
    * never read. Everything is bounded, links are https only.
    */
-  private latestSignals(p: ChatProfile, last: Element, assistants: Element[], lastText: string, out: ChatInspection): void {
+  private latestSignals(p: ChatProfile, last: Element, assistants: Element[], lastText: string, out: ChatInspection, root: Element): void {
     let scope: Element = last;
     for (const s of p.turn ?? []) {
       try {
@@ -699,7 +796,8 @@ export class ChatPage {
         /* invalid selector on this engine */
       }
     }
-    const attached = (el: Element) => scope.contains(el) || !!(last.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const attached = (el: Element) => scope.contains(el) || (!p.researcher || scope === last) && precedes(last, el) ||
+      (!!p.researcher && scope.parentElement === el.parentElement && precedes(scope, el));
     // Every selector of the list counts (a chip list mixes buttons and role="button"), in page order, outermost only.
     const found = (sels: string[] | undefined, ok: (el: Element) => boolean) => {
       const hits = new Set<Element>();
@@ -717,7 +815,8 @@ export class ChatPage {
     const suggestions = [...new Set(found(p.suggestions, attached).map((e) => (collapse(e.textContent) || accessibleName(e)).slice(0, BOUNDS.suggestionChars)).filter(Boolean))].slice(0, BOUNDS.suggestions);
     if (suggestions.length) out.suggestions = suggestions;
 
-    const links = httpsLinks(Array.from(last.querySelectorAll('a[href]')), (a) => collapse(a.textContent) || accessibleName(a), BOUNDS.linkTextChars).map(({ href, label }) => ({ href, text: label }));
+    const links = httpsLinks(Array.from(root.querySelectorAll('a[href]')).filter((a) =>
+      !p.researcher || (providerVisible(a) && !a.closest(p.researcher.replyExtras ?? HIDDEN_PROVIDER_UI))), (a) => collapse(a.textContent) || accessibleName(a), BOUNDS.linkTextChars).map(({ href, label }) => ({ href, text: label }));
     if (links.length) out.links = links;
     const sourceEls = found(p.sources, attached).map((e) => (e.matches('a[href]') ? e : e.querySelector('a[href]'))).filter((e): e is Element => !!e);
     const sources = httpsLinks(sourceEls, (a) => collapse(a.getAttribute('title')) || accessibleName(a) || collapse(a.textContent), BOUNDS.linkTextChars).map(({ href, label }) => ({ href, title: label }));
@@ -758,11 +857,13 @@ export class ChatPage {
    * ambiguous answer, never in a user message. Then watches for the request to
    * go away: `answered`, else `unclear`. `refused` means nothing was pressed.
    */
-  async confirm(platform: ChatPlatform, expectedText: string): Promise<ChatConfirmResult> {
+  async confirm(platform: ChatPlatform, expectedText: string, expectedUrl?: string): Promise<ChatConfirmResult> {
+    if (!this.matchesWriteBinding(platform, expectedUrl)) return { outcome: 'refused', reason: '[PROVIDER_THREAD_CHANGED] The assigned conversation is no longer open.' };
     const p = CHAT_PROFILES[platform];
     const ins = this.inspect(platform);
     if (ins.blocker) return { outcome: 'refused', reason: ins.blocker.message };
     if (ins.research?.state === 'plan') return { outcome: 'refused', reason: 'The research plan needs your approval.' };
+    if (ins.research?.state === 'running') return { outcome: 'refused', reason: 'The provider is still researching.' };
     const box = this.confirmBox;
     if (!ins.confirmation || ins.confirmation.via !== 'buttons' || !box) return { outcome: 'refused', reason: 'The page no longer shows a confirmation with answer buttons.' };
     if (norm(ins.confirmation.text) !== norm(expectedText)) return { outcome: 'refused', reason: 'The confirmation on the page is not the one that was checked.' };
@@ -782,6 +883,7 @@ export class ChatPage {
     this.clicker.click(button);
     const until = Date.now() + (this.opts.submitConfirmMs ?? 8_000);
     for (;;) {
+      if (!this.matchesWriteBinding(platform, expectedUrl)) return { outcome: 'unclear', option, reason: '[PROVIDER_THREAD_CHANGED] The tab changed after the answer was pressed.' };
       const now = this.inspect(platform);
       if (now.blocker) return { outcome: 'unclear', option, reason: now.blocker.message };
       if (!box.isConnected || !isVisible(box) || !now.confirmation || norm(now.confirmation.text) !== norm(expectedText)) return { outcome: 'answered', option };
@@ -791,18 +893,23 @@ export class ChatPage {
   }
 
   private writableComposer(p: ChatProfile): Element {
-    if (p.semanticActions) this.conversationMessages(p);
+    const messages = p.semanticActions || p.researcher ? this.conversationMessages(p) : undefined;
+    const lastUser = messages?.users.at(-1);
+    const lastAssistant = messages?.assistants.at(-1);
     const composer = this.composer(p);
-    const blocker = this.blocker(p, !!composer);
+    const blocker = this.blocker(p, !!composer, lastUser);
     if (blocker) throw new AgentError('INVALID_STATE', blocker.message);
-    const research = this.research(p);
+    const research = this.research(p, lastUser);
     if (research?.state === 'plan') {
       throw new AgentError('INVALID_STATE', 'A research plan needs your approval in this conversation.');
     }
-    if (research?.state === 'running' || this.stopButton(p)) {
+    if (research?.state === 'running' || this.stopButton(p) ||
+        (lastAssistant && (!lastUser || precedes(lastUser, lastAssistant)) && this.providerStreaming(p, lastAssistant))) {
       throw new AgentError('INVALID_STATE', 'This conversation is still generating a response. Wait for it to finish.');
     }
-    if (!composer) throw new AgentError('TARGET_NOT_FOUND', 'The message box was not found on this page.');
+    if (!composer) throw new AgentError('TARGET_NOT_FOUND', p.researcher
+      ? '[PROVIDER_COMPOSER_UNVERIFIED] A unique message box could not be verified. Close other editors or dialogs, then try again.'
+      : 'The message box was not found on this page.');
     if (p === CHAT_PROFILES.perplexity) {
       // The inline size warning can be plain text outside the editor. Look
       // only at nearby sibling banners, never at the prompt or chat history.
@@ -835,24 +942,38 @@ export class ChatPage {
   }
 
   /** Puts the whole text in the composer and reads it back. Nothing is sent. */
-  async insert(platform: ChatPlatform, text: string): Promise<ChatInsertResult> {
+  async insert(platform: ChatPlatform, text: string, expectedUrl?: string): Promise<ChatInsertResult> {
     // A worker timeout does not cancel the original content-side operation.
     if (this.inserting) throw new AgentError('INVALID_STATE', 'The previous edit is still being verified.');
     this.inserting = true;
     try {
-      return await this.prepareDraft(platform, text);
+      this.checkWriteBinding(platform, expectedUrl);
+      return await this.prepareDraft(platform, text, expectedUrl);
     } finally {
       this.inserting = false;
     }
   }
 
-  private async prepareDraft(platform: ChatPlatform, text: string): Promise<ChatInsertResult> {
+  private matchesWriteBinding(platform: ChatPlatform, expectedUrl?: string): boolean {
+    if (expectedUrl === undefined) return true;
+    const page = this.doc.location;
+    return conversationIdentity(expectedUrl)?.platform === platform && sameConversation(page.href, expectedUrl);
+  }
+
+  private checkWriteBinding(platform: ChatPlatform, expectedUrl?: string): void {
+    if (!this.matchesWriteBinding(platform, expectedUrl)) {
+      throw new AgentError('INVALID_STATE', '[PROVIDER_THREAD_CHANGED] The assigned conversation is no longer open. Reopen it before retrying.');
+    }
+  }
+
+  private async prepareDraft(platform: ChatPlatform, text: string, expectedUrl?: string): Promise<ChatInsertResult> {
     this.watch();
     const p = CHAT_PROFILES[platform];
     const composer = this.writableComposer(p);
     const expected = text.replace(/\r\n?/g, '\n').length;
     const url = this.doc.location?.href;
     const read = () => {
+      this.checkWriteBinding(platform, expectedUrl);
       if (this.doc.location?.href !== url) throw new AgentError('INVALID_STATE', 'The conversation changed while preparing the prompt.');
       return this.writableComposer(p);
     };
@@ -860,7 +981,6 @@ export class ChatPage {
     let method: ChatInsertResult['method'] = 'insertText';
     const researcher = platform === 'perplexity' || platform === 'gemini';
     const lexical = platform === 'perplexity' && composer.matches('[data-lexical-editor="true"][contenteditable="true"]');
-    const quill = platform === 'gemini' && composer.matches('.ql-editor[contenteditable="true"]');
     if (!matchesComposerText(current, text)) {
       if (researcher && composerText(current) !== '') {
         throw new AgentError('INVALID_STATE', 'A different or duplicated draft is already in the message box. Review it before retrying. It was left unchanged.');
@@ -904,7 +1024,7 @@ export class ChatPage {
     // Rich editors can replace the DOM after the input event even when Send is
     // already enabled. Sample again after that render, never retype a draft
     // that changes during the wait. The final submit still checks exact text.
-    if (lexical || quill || (isProseMirrorComposer(current) && matchesComposerText(current, text))) {
+    if (researcher || (isProseMirrorComposer(current) && matchesComposerText(current, text))) {
       await sleep(75);
       current = read();
     }
@@ -912,7 +1032,7 @@ export class ChatPage {
     // BEFORE the engine's final stop/lease checkpoint, never inside submit.
     const deadline = Date.now() + (this.opts.sendReadyMs ?? 2_000);
     while (matchesComposerText(current, text)) {
-      const send = this.sendButton(p);
+      const send = this.sendButton(p, current);
       if ((send && !isDisabled(send)) || Date.now() >= deadline) break;
       await sleep(50);
       current = read();
@@ -940,31 +1060,62 @@ export class ChatPage {
    * watches for the resulting user message. An emptied composer or a reply
    * indicator alone could follow a failed Send, so the outcome stays unclear.
    */
-  async submit(platform: ChatPlatform, expected: string): Promise<ChatSubmitResult> {
+  async submit(platform: ChatPlatform, expected: string, expectedUrl?: string): Promise<ChatSubmitResult> {
+    this.checkWriteBinding(platform, expectedUrl);
+    if (!CHAT_PROFILES[platform].researcher) return this.submitOnce(platform, expected);
+    if (this.submittingResearcher) return { sent: 'unclear', evidence: ['[PROVIDER_SEND_IN_FLIGHT] A previous Send is still being checked.'], userCount: 0 };
+    if (this.inserting) throw new AgentError('INVALID_STATE', '[PROVIDER_EDIT_IN_FLIGHT] Wait for the message box to finish updating.');
+    this.submittingResearcher = true;
+    try {
+      return await this.submitOnce(platform, expected, expectedUrl);
+    } finally {
+      this.submittingResearcher = false;
+    }
+  }
+
+  private async submitOnce(platform: ChatPlatform, expected: string, expectedUrl?: string): Promise<ChatSubmitResult> {
     const p = CHAT_PROFILES[platform];
+    this.watch();
     const composer = this.writableComposer(p);
     if (!expected || !matchesComposerText(composer, expected)) {
       // Lengths only: never report the prompt, draft or mismatched characters.
       throw new AgentError('INVALID_STATE', `The message box does not hold the exact prompt (read ${composerText(composer).length}, expected ${expected.replace(/\r\n?/g, '\n').length} characters). Nothing was sent.`);
     }
-    const send = this.sendButton(p);
+    const send = this.sendButton(p, composer);
     if (!send) throw new AgentError('TARGET_NOT_FOUND', 'The Send button was not found.');
     if (isDisabled(send)) throw new AgentError('TARGET_NOT_INTERACTABLE', 'The Send button is disabled.');
-    const before = this.conversationMessages(p).users.length;
-    this.clicker.click(send);
+    const old = this.conversationMessages(p).users;
+    const before = old.length;
+    const beforeText = old.at(-1) ? normalizePostedText(this.userText(p, old.at(-1)!)) : undefined;
+    const url = this.doc.location.href;
+    this.checkWriteBinding(platform, expectedUrl);
+    try {
+      this.clicker.click(send);
+    } catch (error) {
+      if (!p.researcher) throw error;
+      return { sent: 'unclear', evidence: ['[PROVIDER_SEND_INTERRUPTED] Check the conversation before trying Send again.'], userCount: before };
+    }
     const until = Date.now() + (this.opts.submitConfirmMs ?? 8_000);
     for (;;) {
       const { users } = this.conversationMessages(p);
-      const latest = users.at(-1) as HTMLElement | undefined;
-      const blocker = this.blocker(p, !!this.composer(p));
+      const latest = users.at(-1);
+      if (p.researcher && this.doc.location.href !== url) {
+        return { sent: 'unclear', evidence: ['[PROVIDER_THREAD_CHANGED] The tab changed after Send. Check the original conversation before retrying.'], userCount: before };
+      }
+      const blocker = this.blocker(p, !!this.composer(p), latest);
       if (blocker) return { sent: 'unclear', evidence: [blocker.message], userCount: users.length };
-      if (users.length > before && norm(latest ? this.userText(p, latest) : '') === norm(expected)) {
+      const previous = users.at(-2);
+      const matches = p.researcher
+        ? users.length === before + 1 && (previous ? normalizePostedText(this.userText(p, previous)) : undefined) === beforeText &&
+          normalizePostedText(latest ? this.userText(p, latest) : '') === normalizePostedText(expected)
+        : users.length > before && norm(latest ? this.userText(p, latest) : '') === norm(expected);
+      if (matches) {
         return { sent: 'verified', evidence: ['the prompt appeared as a new user message'], userCount: users.length };
       }
       if (Date.now() >= until) return { sent: 'unclear', evidence: ['Send was clicked but the prompt was not found in the conversation'], userCount: users.length };
       // The background tab's timers can be throttled. A rendered query should
       // wake the confirmation on DOM evidence, rather than waiting on polls.
-      if (platform === 'perplexity') await this.waitForSubmitMutation(until);
+      if (p.researcher) await this.waitForSubmitMutation(until);
       else await sleep(100);
     }
   }

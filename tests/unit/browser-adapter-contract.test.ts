@@ -22,7 +22,7 @@ const RECEIPT = { type: 'delivery_receipt', assignment_id: 'W-001-A1', agent_id:
 function mount(provider: typeof providers[number]) {
   document.title = 'Synthetic conversation';
   document.body.innerHTML = `<section id="history">${provider.user}${provider.reply}</section>
-    <div id="editor-v2" role="textbox" contenteditable="true"></div><button type="button" id="dispatch-v2">Send</button>`;
+    <form><div id="editor-v2" role="textbox" contenteditable="true"></div><button type="button" id="dispatch-v2">Send</button></form>`;
   const history = document.querySelector('#history')!;
   const editor = document.querySelector('#editor-v2')!;
   const page = new ChatPage(document, { submitConfirmMs: 250 });
@@ -77,7 +77,9 @@ describe.each(providers)('$name browser adapter contract', (p) => {
     const s = mount(p);
     const clicked = vi.fn(() => { s.editor.textContent = ''; });
     s.send.addEventListener('click', clicked);
-    await s.page.insert(p.name, PROMPT);
+    const insertion = s.page.insert(p.name, PROMPT);
+    await vi.advanceTimersByTimeAsync(100);
+    await insertion;
     const sending = s.page.submit(p.name, PROMPT);
     await vi.advanceTimersByTimeAsync(300);
     expect(await sending).toMatchObject({ sent: 'unclear', userCount: 1 });

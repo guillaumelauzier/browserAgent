@@ -41,8 +41,8 @@ const PATTERNS: Record<LoopPlatform, { re: RegExp; key: (m: RegExpMatchArray) =>
     { re: new RegExp(`^/session/(${ID})/?$`), key: (m) => `session:${m[1]}` },
   ],
   gemini: [
-    { re: new RegExp(`^(?:/u/(\\d{1,2}))?/app/(${ID})/?$`), key: (m) => `u${m[1] ?? '0'}:app:${m[2]}` },
-    { re: new RegExp(`^(?:/u/(\\d{1,2}))?/gem/(${ID})/(${ID})/?$`), key: (m) => `u${m[1] ?? '0'}:gem:${m[2]}/${m[3]}` },
+    { re: new RegExp(`^(?:/u/(\\d{1,2}))?/app/(${ID})/?$`), key: (m) => `u${Number(m[1] ?? 0)}:app:${m[2]}` },
+    { re: new RegExp(`^(?:/u/(\\d{1,2}))?/gem/(${ID})/(${ID})/?$`), key: (m) => `u${Number(m[1] ?? 0)}:gem:${m[2]}/${m[3]}` },
   ],
 };
 
@@ -63,7 +63,7 @@ export function conversationIdentity(raw: string | undefined): ConversationIdent
     const m = u.pathname.match(new RegExp(`^/mock-chat/(chatgpt|perplexity|gemini)/c/(${ID})$`));
     return m ? { platform: m[1] as LoopPlatform, key: `mock:${m[2]}` } : undefined;
   }
-  if (u.protocol !== 'https:') return undefined;
+  if (u.protocol !== 'https:' || u.port) return undefined;
   const host = u.hostname.toLowerCase();
   for (const platform of Object.keys(HOSTS) as LoopPlatform[]) {
     if (!HOSTS[platform].includes(host)) continue;

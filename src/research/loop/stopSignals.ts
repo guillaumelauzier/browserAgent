@@ -105,9 +105,12 @@ export function stoppableChat(chat: ChatDriver, signal: AbortSignal): ChatDriver
   return {
     open: (url, known) => untilStopped(signal, () => chat.open(url, known)),
     inspect: (tabId, platform, opts) => untilStopped(signal, () => chat.inspect(tabId, platform, opts?.readyUrl ? { ...opts, signal } : opts)),
-    insert: (tabId, platform, text) => untilStopped(signal, () => chat.insert(tabId, platform, text)),
-    submit: (tabId, platform, expected) => untilStopped(signal, () => chat.submit(tabId, platform, expected)),
-    ...(confirm && { confirm: (tabId, platform, expectedText) => untilStopped(signal, () => confirm.call(chat, tabId, platform, expectedText)) }),
+    insert: (tabId, platform, text, url) => untilStopped(signal, () =>
+      url === undefined ? chat.insert(tabId, platform, text) : chat.insert(tabId, platform, text, url, signal)),
+    submit: (tabId, platform, text, url) => untilStopped(signal, () =>
+      url === undefined ? chat.submit(tabId, platform, text) : chat.submit(tabId, platform, text, url, signal)),
+    ...(confirm && { confirm: (tabId: number, platform: Parameters<typeof confirm>[1], text: string, url?: string) => untilStopped(signal, () =>
+      url === undefined ? confirm.call(chat, tabId, platform, text) : confirm.call(chat, tabId, platform, text, url, signal)) }),
     show: (url, known) => chat.show(url, known),
   };
 }

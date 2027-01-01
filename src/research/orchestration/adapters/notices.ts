@@ -160,6 +160,8 @@ export function findErrorNotice(text: string): string | undefined {
 /* ------------------------------------------------------------------ */
 
 /** Usage-limit wording in English, French, German and Spanish. */
+export const PPLX_QUOTA_RE = /^(?:(?:you(?:'ve|’ve| have) )?used (?:all|up) (?:of )?your (?:\w+ ){0,3}(?:searches|queries|research(?:es)?)|(?:you have )?no (?:\w+ ){0,2}(?:searches|queries) (?:left|remaining))\b/i;
+
 export const QUOTA_RE = new RegExp(
   B +
     '(?:' +
