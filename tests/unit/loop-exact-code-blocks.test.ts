@@ -289,9 +289,9 @@ describe('accessible speaker transcript without legacy selectors (#435)', () => 
     return new ChatPage(document).inspect('chatgpt');
   };
   it('uses leading speaker labels independently in a transcript without toolbars', () => {
-    const question = '<section><h5 class="sr-only">You said:</h5><div>Wait for the latest answer</div></section>';
-    const earlier = '<section>' + speaker + '<div>Old result</div></section>';
-    const latest = '<section>' + speaker + '<div><h3>Gemini 01</h3>' + code + '</div></section>';
+    const question = '<section data-testid="conversation-turn-user"><h5 class="sr-only">You said:</h5><div>Wait for the latest answer</div></section>';
+    const earlier = '<section data-testid="conversation-turn-old">' + speaker + '<div>Old result</div></section>';
+    const latest = '<section data-testid="conversation-turn-current">' + speaker + '<div><h3>Gemini 01</h3>' + code + '</div></section>';
     expect(inspect(question + earlier + question + latest)).toMatchObject({ userCount: 2, assistantCount: 2, codeBlocks: [{ text: '  synthetic task  ' }] });
     expect(inspect(question + earlier + question)).toMatchObject({ userCount: 2, assistantCount: 1, lastAssistantText: '' });
     expect(inspect(question + earlier + question + latest + '<section>Unknown current turn</section>').lastAssistantText).toBe('');

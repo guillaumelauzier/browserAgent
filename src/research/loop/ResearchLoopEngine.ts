@@ -747,6 +747,7 @@ export class ResearchLoopEngine {
       const open = await this.blocking(p);
       if (open.length) throw new AgentError('INVALID_STATE', `Not yet: ${open.map((a) => `${SESSION_LABEL[a.agent]} (${a.researchId})`).join(', ')} still ${open.length === 1 ? 'has' : 'have'} no verified document.`);
       const round = p.currentRoundId ? await this.d.repo.getRound(p.currentRoundId) : undefined;
+      if (round?.state === 'reconciling' && p.blockedReason?.startsWith('[COORDINATOR_WAVE_ACK]')) throw new AgentError('INVALID_STATE', p.blockedReason);
       if (round?.state === 'reconciling') throw new AgentError('INVALID_STATE', `Wave ${round.researchId ?? ''} waits for the master register to record its verified documents. Fix the register, then resume to check it again.`);
       if (awaitingImportedDispatch(p, round)) throw new AgentError('INVALID_STATE', 'An approved reply is saved. Resume it before requesting another wave.');
       if (round && round.state !== 'completed') throw new AgentError('INVALID_STATE', 'The coordinator has already been asked; wait for its reply.');

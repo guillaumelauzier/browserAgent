@@ -329,8 +329,10 @@ function fromObject(o: Record<string, unknown>, ctx: DelegationContext, warnings
     const id = typeof a.research_id === 'string' && a.research_id.trim() ? a.research_id.trim() : researchId;
     if (!RESEARCH_ID.test(id)) return invalid(`Assignment ${n}: research_id is not a short id.`);
     if (used.has(id.toLowerCase())) return invalid(`Research id "${id}" was used by an earlier round. Use a new research id so earlier documents cannot be mistaken for new ones.`);
-    if (typeof a.prompt !== 'string' || !clean(a.prompt)) return invalid(`Assignment ${n} (${SESSION_LABEL[agent]}) has no prompt.`);
-    const prompt = clean(a.prompt);
+    if (typeof a.prompt !== 'string' || !a.prompt.trim()) return invalid(`Assignment ${n} (${SESSION_LABEL[agent]}) has no prompt.`);
+    const prompt = a.prompt;
+    // eslint-disable-next-line no-control-regex
+    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(prompt)) return invalid(`Assignment ${n}'s prompt contains unsupported control characters.`);
     if (prompt.length > PROTOCOL_LIMITS.maxPromptChars) return invalid(`Assignment ${n}'s prompt is longer than ${PROTOCOL_LIMITS.maxPromptChars} characters.`);
     const objective = str(a.objective, PROTOCOL_LIMITS.maxObjectiveChars) ?? prompt.split('\n')[0]!.slice(0, 200);
     let expectedFile = typeof a.expected_file === 'string' ? clean(a.expected_file) : '';
