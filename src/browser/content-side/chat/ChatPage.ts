@@ -199,6 +199,8 @@ export class ChatPage {
     if (!alternate) return primary;
     const turns = this.all(alternate).filter((turn) => eligible(turn) &&
       !turn.closest('[hidden], [aria-hidden="true"], aside, nav, [role="complementary"], [role="navigation"], [role="dialog"]') &&
+      !(coordinator && [...turn.querySelectorAll('[data-message-author-role]')].some(body =>
+        readable(body) && body.getAttribute('data-message-author-role') !== role && !body.closest('pre, code'))) &&
       // A quoted/example query inside a Perplexity answer is not a user turn.
       !(p === CHAT_PROFILES.perplexity && role === 'user' && p.assistantMessages.some(s => !!turn.closest(s))) &&
       !primary.some((message) => turn.contains(message) || message.contains(turn)));
@@ -1091,7 +1093,10 @@ export function codeBlocksOf(root: Element): NonNullable<ChatInspection['codeBlo
 }
 
 function visibleCodeContainers(root: Element): Element[] {
-  return [...root.querySelectorAll(CODE_CONTAINER)].filter(pre => !pre.parentElement?.closest(CODE_CONTAINER) && readable(pre));
+  return [...root.querySelectorAll(CODE_CONTAINER)].filter(pre => {
+    const body = pre.querySelector('code') ?? pre;
+    return !pre.parentElement?.closest(CODE_CONTAINER) && readable(pre) && readable(body);
+  });
 }
 
 /** Affirmative answer labels `confirm` may press: the whole label, short (EN/FR/DE/ES). Mirrors AFFIRMATIVE_OPTION_RE in research/loop/confirmationPolicy.ts. */
