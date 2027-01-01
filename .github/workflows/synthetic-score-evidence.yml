@@ -1,0 +1,96 @@
+name: Read full synthetic certification evidence
+on:
+  push:
+    branches: [verify/371-blind-evidence]
+    paths: ['.github/workflows/synthetic-score-evidence.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  evidence:
+    if: github.repository == 'guillaumelauzier/browserAgent'
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [52750828000, 53110110627]
+    name: ${{ matrix.run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SOURCE_RUN: ${{ matrix.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - name: Read the original privacy-scanned report
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --name full-synthetic-certification --dir "$RUNNER_TEMP/report"
+      - name: Scan and annotate the full-run results
+        run: |
+          node scripts/privacy-scan.mjs --dist "$RUNNER_TEMP/report"
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          const report = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'report', 'full-report.json'), 'utf8'));
+          if (report.schema !== 1 || report.stages.length !== 18 || report.syntheticOnly !== true || report.liveCertification !== 'not_run') {
+            throw new Error('Invalid full synthetic certification report');
+          }
+          const summary = {
+            run: process.env.SOURCE_RUN,
+            commit: report.commit,
+            status: report.status,
+            dirty: report.dirty,
+            total: report.stages.length,
+            passed: report.stages.filter((stage) => stage.status === 'passed').length,
+            failures: report.stages.filter((stage) => stage.status !== 'passed').map(({ id, status, exitCode }) => ({ id, status, exitCode })),
+            timing: Object.fromEntries(report.stages.map(({ id, durationMs }) => [id, durationMs])),
+          };
+          const annotate = (title, value) => console.log(`::notice title=${title}::${JSON.stringify(value).replaceAll('%', '%25')}`);
+          annotate('Certification summary', summary);
+          for (const { id, qaScore } of report.stages) {
+            if (qaScore) annotate('Certification QA aggregate', { id, ...qaScore });
+          }
+          JS
+      - name: Read the original CI logs on the runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run view "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --log > "$RUNNER_TEMP/full.log"
+      - name: Count incomplete cases by recorded cause
+        run: |
+          mkdir "$RUNNER_TEMP/coverage"
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          const log = readFileSync(join(process.env.RUNNER_TEMP, 'full.log'), 'utf8');
+          const groups = {};
+          let stage;
+          for (const line of log.split('\n')) {
+            const change = /certify: (qa-site-certification(?:-2)?) (running|passed|failed|blocked)\s*$/.exec(line);
+            if (change) stage = change[2] === 'running' ? change[1] : undefined;
+            const mark = '  NOT ENDED ';
+            const start = line.indexOf(mark);
+            if (start < 0 || !stage) continue;
+            const { project, check, status, note } = JSON.parse(line.slice(start + mark.length));
+            const key = JSON.stringify({ project, check, status, note: note?.slice(0, 180) });
+            const counts = groups[stage] ??= {};
+            counts[key] = (counts[key] ?? 0) + 1;
+          }
+          const coverage = Object.fromEntries(Object.entries(groups).map(([stage, counts]) => [stage, Object.entries(counts).map(([key, count]) => ({ ...JSON.parse(key), count }))]));
+          writeFileSync(join(process.env.RUNNER_TEMP, 'coverage', 'coverage.json'), JSON.stringify(coverage));
+          JS
+          node scripts/privacy-scan.mjs --dist "$RUNNER_TEMP/coverage"
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          const coverage = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'coverage', 'coverage.json'), 'utf8'));
+          for (const [stage, cases] of Object.entries(coverage)) {
+            for (const group of cases) {
+              const details = JSON.stringify({ stage, ...group }).replaceAll('%', '%25');
+              console.log(`::notice title=Incomplete QA case group::${details}`);
+            }
+          }
+          JS
