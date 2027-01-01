@@ -156,7 +156,7 @@ export interface ProposedConfig {
 }
 
 export interface LoopProject {
-  /** Explicit, bounded eight-agent launch; local-only, absent on ordinary Exact loops. */
+  /** Explicit, bounded pool launch; local-only, absent on ordinary Exact loops. */
   exactPoolLaunch?: PoolLaunchIntent;
   /** Local preference; opening tabs never authorizes sending messages. */
   autoOpenOnSave?: boolean;
