@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        run: [53120119241]
+        run: [53110110627, 53120119241]
     name: ${{ matrix.run }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -87,10 +87,23 @@ jobs:
           import { readFileSync } from 'node:fs';
           import { join } from 'node:path';
           const coverage = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'coverage', 'coverage.json'), 'utf8'));
+          const report = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'report', 'full-report.json'), 'utf8'));
+          const classify = (note = '') => {
+            if (note.includes('inside "Menu"')) return 'responsive menu closed';
+            if (note.includes('owner has to allow changes')) return 'potential write requires approval';
+            if (/read-back checks already/.test(note)) return 'readback assertion held before action';
+            return 'other recorded cause';
+          };
           for (const [stage, cases] of Object.entries(coverage)) {
-            for (const group of cases) {
-              const details = JSON.stringify({ stage, ...group }).replaceAll('%', '%25');
-              console.log(`::notice title=Incomplete QA case group::${details}`);
+            const groups = {};
+            for (const { project, status, note, count } of cases) {
+              const key = JSON.stringify({ project, status, reason: classify(note) });
+              groups[key] = (groups[key] ?? 0) + count;
             }
+            const observed = cases.reduce((total, { count }) => total + count, 0);
+            const expected = report.stages.find(({ id }) => id === stage)?.qaScore?.runs.notEnded ?? null;
+            const details = JSON.stringify({ stage, observed, expected, groups: Object.entries(groups).map(([key, count]) => ({ ...JSON.parse(key), count })) });
+            console.log(`::notice title=Incomplete QA coverage::${details}`);
+            if (expected !== null && observed !== expected) throw new Error('The CI logs do not account for every incomplete case');
           }
           JS
