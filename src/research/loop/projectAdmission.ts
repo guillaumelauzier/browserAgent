@@ -65,7 +65,7 @@ export interface AdmissionCandidate {
   status: LoopStatus;
   currentRoundId?: string;
   createdAt: number;
-  /** Every unfinished assignment of the current wave waits for the owner (see ResearchLoopEngine.waitsForOwner). */
+  /** All unfinished work in the current wave is held for an owner decision or a known cooldown. */
   waitsForOwner?: boolean;
 }
 
