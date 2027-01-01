@@ -1834,7 +1834,7 @@ export class ExecutionOrchestrator {
         if (phase === 'planning') st.planningMs += ms;
         else st.inferenceMs += ms;
         const settled: ModelCallRecord = {
-          at: t0,
+          at: requestAt,
           call,
           purpose: purpose.label,
           ms,
@@ -1853,6 +1853,7 @@ export class ExecutionOrchestrator {
         if (!settleCallRecord(m, call, settled)) appendCallRecord(m, settled);
       };
       let res;
+      const requestAt = this.now();
       try {
         res = await inner.complete({
           ...req,
@@ -1870,6 +1871,7 @@ export class ExecutionOrchestrator {
           ...(budgetRetry && { reasoning: 'off' as const }),
         });
       } catch (e) {
+        const ms = Math.max(0, this.now() - requestAt);
         name = await namePromise;
         m.model.failures++;
         const timeout = e instanceof AgentError ? (e.details?.timeout as TimeoutDetails | undefined) : undefined;
@@ -1880,7 +1882,7 @@ export class ExecutionOrchestrator {
         perf.providerRetries += attempts?.retries ?? 0;
         // A pause or stop cancels the request: aborted, not failed (#245).
         const aborted = h.pause || h.stop || (e instanceof AgentError && (e.details as { cancelled?: boolean } | undefined)?.cancelled === true);
-        record(Math.max(0, this.now() - t0), {
+        record(ms, {
           error: e instanceof AgentError ? e.code : 'ERROR',
           outcome: aborted ? 'aborted' : timeout ? 'timeout' : 'error',
           ...(timeout && { limit: timeout.limit }),
@@ -1888,7 +1890,7 @@ export class ExecutionOrchestrator {
         });
         throw e;
       }
-      const ms = Math.max(0, this.now() - t0);
+      const ms = Math.max(0, this.now() - requestAt);
       name = await namePromise;
       const usage = res.usage;
       if (usage) {

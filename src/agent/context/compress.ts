@@ -20,7 +20,11 @@ const CHARS_PER_TOKEN = 3.5;
 
 /** Conservative token estimate: ceil(chars / 3.5). */
 export function estimateTokens(text: string): number {
-  return Math.ceil(text.length / CHARS_PER_TOKEN);
+  return estimateTokensForLength(text.length);
+}
+
+export function estimateTokensForLength(chars: number): number {
+  return Math.ceil(chars / CHARS_PER_TOKEN);
 }
 
 /** Largest number of characters whose estimate stays within `tokens`. */

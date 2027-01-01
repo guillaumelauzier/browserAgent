@@ -15,8 +15,8 @@
  *
  * Pure and deterministic; inputs are never mutated.
  */
-import type { ChatMessage, ContentPart, ToolDefinition } from '../types';
-import { compressText, estimateTokens } from './compress';
+import type { ChatMessage, ToolDefinition } from '../types';
+import { compressText, estimateTokens, estimateTokensForLength } from './compress';
 import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from './ContextManager';
 
 /** Tokens counted per message for the chat template's role markers. */
@@ -32,15 +32,26 @@ function escape(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-const textOf = (c: ChatMessage['content']): string => (typeof c === 'string' ? c : (c ?? []).map((p) => (p.type === 'text' ? p.text : '')).join('\n'));
-const imagesOf = (c: ChatMessage['content']): number => (Array.isArray(c) ? c.filter((p) => p.type === 'image_url').length : 0);
 
 /** Conservative estimate of a request's prompt tokens: every message's text and tool calls, the tool definitions and images. */
 export function estimatePromptTokens(messages: readonly ChatMessage[], tools: readonly ToolDefinition[] = []): number {
   let n = tools.length ? estimateTokens(JSON.stringify(tools)) : 0;
   for (const m of messages) {
-    n += MESSAGE_OVERHEAD_TOKENS + estimateTokens(textOf(m.content)) + imagesOf(m.content) * IMAGE_TOKENS;
-    if (m.toolCalls?.length) n += estimateTokens(m.toolCalls.map((c) => `${c.name}${c.arguments}`).join(''));
+    const content = m.content;
+    n += MESSAGE_OVERHEAD_TOKENS;
+    if (typeof content === 'string') n += estimateTokens(content);
+    else if (content?.length) {
+      let chars = content.length - 1; // separators between content parts
+      for (const part of content) {
+        if (part.type === 'text') chars += part.text.length;
+        else if (part.type === 'image_url') n += IMAGE_TOKENS;
+      }
+      n += estimateTokensForLength(chars);
+    }
+    if (m.toolCalls?.length) {
+      const chars = m.toolCalls.reduce((sum, call) => sum + call.name.length + call.arguments.length, 0);
+      n += estimateTokensForLength(chars);
+    }
   }
   return n;
 }
@@ -64,7 +75,7 @@ interface Slot {
   msg: number;
   part: number;
   block: number;
-  chars: number;
+  body: string;
 }
 
 function slotsOf(messages: readonly ChatMessage[]): Slot[] {
@@ -74,7 +85,7 @@ function slotsOf(messages: readonly ChatMessage[]): Slot[] {
     const texts: [number, string][] = typeof m.content === 'string' ? [[-1, m.content]] : (m.content ?? []).flatMap((p, i): [number, string][] => (p.type === 'text' ? [[i, p.text]] : []));
     for (const [part, text] of texts) {
       let block = 0;
-      for (const match of text.matchAll(BLOCK)) out.push({ msg, part, block: block++, chars: match[1]!.length });
+      for (const match of text.matchAll(BLOCK)) out.push({ msg, part, block: block++, body: match[1]! });
     }
   });
   return out;
@@ -87,12 +98,6 @@ function rewrite(text: string, bodies: ReadonlyMap<number, string>): string {
     const next = bodies.get(i++);
     return next === undefined ? whole : `${UNTRUSTED_OPEN}\n${next}\n${UNTRUSTED_CLOSE}`;
   });
-}
-
-function bodyAt(text: string, block: number): string {
-  let i = 0;
-  for (const m of text.matchAll(BLOCK)) if (i++ === block) return m[1]!;
-  return '';
 }
 
 /**
@@ -110,16 +115,15 @@ export function fitToContext(messages: readonly ChatMessage[], tools: readonly T
   let keptChars = 0;
   const done = new Set<string>();
   // A few passes: each takes the largest remaining blocks down by the overflow (estimates round per block).
+  let fittedTokens = estimatedTokens;
   for (let pass = 0; pass < 4; pass++) {
-    let overflow = estimatePromptTokens(current, tools) - budgetTokens;
+    let overflow = fittedTokens - budgetTokens;
     if (overflow <= 0) break;
-    const slots = slotsOf(current).sort((a, b) => b.chars - a.chars);
+    const slots = slotsOf(current).sort((a, b) => b.body.length - a.body.length);
     const edits = new Map<string, Map<number, string>>(); // "msg:part" -> block -> new body
     for (const s of slots) {
       if (overflow <= 0) break;
-      const content = current[s.msg]!.content;
-      const text = s.part < 0 ? (content as string) : ((content as ContentPart[])[s.part] as { text: string }).text;
-      const body = bodyAt(text, s.block);
+      const body = s.body;
       const tokens = estimateTokens(body);
       const target = Math.max(MIN_BLOCK_TOKENS, tokens - overflow - 16);
       if (target >= tokens) continue;
@@ -151,7 +155,7 @@ export function fitToContext(messages: readonly ChatMessage[], tools: readonly T
       });
       return changed ? { ...m, content: parts } : m;
     });
+    fittedTokens = estimatePromptTokens(current, tools);
   }
-  const fittedTokens = estimatePromptTokens(current, tools);
   return { messages: current, estimatedTokens, fittedTokens, budgetTokens, fits: fittedTokens <= budgetTokens, originalChars, keptChars };
 }

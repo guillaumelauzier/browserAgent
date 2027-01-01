@@ -149,7 +149,17 @@ describe('#245 telemetry consistency benchmark (synthetic)', () => {
   it('B. sequential task through the orchestrator: plan approval wait, reasoning-budget retry, correction round; read mid-request like the panel', async () => {
     let now = 1_000_000;
     const clock = () => now;
-    const repo = new MemoryTaskRepository();
+    const checkpoints = new Set<number>();
+    const repo = new class extends MemoryTaskRepository {
+      override async put(task: TaskRecord) {
+        const call = task.stage?.call;
+        if (call !== undefined && !checkpoints.has(call)) {
+          checkpoints.add(call);
+          now += 250; // task checkpoint before the request can start
+        }
+        await super.put(task);
+      }
+    }();
     const deletes = Array.from({ length: 3 }, (_, i) => el({ ref: `e${i + 2}`, role: 'button', name: 'Delete', tag: 'button' }));
     const snapshot = (): PageSnapshot => ({ url: START, title: 'Synthetic list', documentId: 'd', viewport: { width: 1, height: 1, scrollX: 0, scrollY: 0, scrollHeight: 1, scrollWidth: 1 }, elements: deletes, truncated: 0, frames: [], headings: [] });
     const midFlight: { stored?: TaskRecord; at?: number } = {};
@@ -244,6 +254,8 @@ describe('#245 telemetry consistency benchmark (synthetic)', () => {
     expect(s.timing.wallMs - s.timing.activeMs).toBe(7_000);
     expect(s.timing.modelCumulativeMs).toBeLessThanOrEqual(s.timing.activeMs);
     expect(s.timing.activeMs).toBe(s.timing.modelWindowMs + s.timing.browserMs + s.timing.unattributedMs);
+    expect(checkpoints.size).toBe(5);
+    expect(s.timing.unattributedMs).toBeGreaterThanOrEqual(1_250);
     // Server time: 70 % generation, 20 % prompt processing of each answered request (16 s answered).
     expect(s.generation).toEqual({ ms: 0.7 * 15_000, basis: 'server' });
     expect(s.promptEvalMs).toBe(0.2 * 15_000);
