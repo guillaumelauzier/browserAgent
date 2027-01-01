@@ -54,7 +54,14 @@ test.afterAll(() => {
   server.close();
 });
 
-test('a journey sees refused requests, dialogs without focus and closed menus', async ({ send: ask }) => {
+test.afterEach(async ({}, info) => {
+  if (!process.env.GITHUB_ACTIONS || info.status === info.expectedStatus) return;
+  const progress = info.annotations.filter((a) => a.type === 'synthetic-probe').map((a) => a.description);
+  const line = /qa-journey-probe\.spec\.ts:(\d+):\d+/.exec(info.error?.stack ?? '')?.[1] ?? '1';
+  console.log(`::warning file=tests/e2e/qa-journey-probe.spec.ts,line=${line},title=Synthetic journey probe::${progress.join(', ') || 'No probe case started'}`);
+});
+
+test('a journey sees refused requests, dialogs without focus and closed menus', async ({ send: ask }, info) => {
   test.setTimeout(120_000);
   await ask({ type: 'updateSettings', patch: { executionMode: 'autonomous' } });
   const must = async <T>(msg: Record<string, unknown>): Promise<T> => {
@@ -74,6 +81,8 @@ test('a journey sees refused requests, dialogs without focus and closed menus', 
   let n = 0;
   const run = async (page: string, over: Partial<JourneyStep> = {}, readBack?: JourneyDefinition['goal']['readBack']) => {
     const id = `probe-${++n}`;
+    const progress = { type: 'synthetic-probe', description: `${id} (${page}): started` };
+    info.annotations.push(progress);
     const saved = await must<{ ok: boolean; problems?: unknown }>({
       type: 'qaJourneySave', projectId,
       json: JSON.stringify({
@@ -91,6 +100,7 @@ test('a journey sees refused requests, dialogs without focus and closed menus', 
       end = s.running ? undefined : s.last;
       return end?.name;
     }, { timeout: 30_000, intervals: [100] }).toBe(`Book on ${id}`);
+    progress.description = `${id} (${page}): ${end!.outcome}`;
     if (process.env.GITHUB_STEP_SUMMARY) {
       // These are synthetic case labels and runner outcome enums, not page data or test errors.
       appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- Journey probe ${id} (${page}): ${end!.outcome}\n`);
