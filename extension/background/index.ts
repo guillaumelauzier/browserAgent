@@ -145,13 +145,17 @@ import { IndexedDbBaselines } from '../../src/qa/visual/baselines';
 import { PictureReview } from '../../src/qa/visual/PictureReview';
 import { IndexedDbRecoveryRepository, openRecoveryDatabase } from '../../src/recovery';
 
+import { chromeInbox, inboxMessage } from '../../src/mcp/chromeInbox';
+import { inboxErrorMessage } from '../../src/mcp/inbox';
+
 const log = createLogger('background');
 
 // #44: private configuration lives in local extension storage; content scripts (inside web pages) must not read it.
-void restrictStorageToTrustedContexts({ local: chrome.storage.local, session: chrome.storage.session }).then((results) => {
+const storageRestrictions = restrictStorageToTrustedContexts({ local: chrome.storage.local, session: chrome.storage.session }).then((results) => {
   for (const r of results) if (!r.restricted && r.area === 'session') log.warn('could not restrict session storage to trusted contexts', { reason: r.reason });
   // Some Chrome versions refuse this for storage.local; say so (no data, no reason text) instead of failing silently.
   if (results.some((r) => r.area === 'local' && !r.restricted)) log.warn('could not restrict local storage to trusted contexts');
+  return results;
 });
 
 let dbPromise: Promise<IDBDatabase> | null = null;
@@ -1136,6 +1140,16 @@ chrome.runtime.onConnect.addListener((port) => {
   port.onMessage.addListener(() => undefined);
 });
 
+const inbox = chromeInbox({
+  projects, tabs, settings: () => settings.get(),
+  trusted: storageRestrictions.then((results) => results.some((r) => r.area === 'session' && r.restricted)),
+});
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (change.url !== undefined || change.status === 'loading') void inbox.invalidateTab(tabId).catch(() => undefined);
+});
+chrome.tabs.onRemoved.addListener((tabId) => void inbox.invalidateTab(tabId).catch(() => undefined));
+chrome.tabs.onReplaced.addListener((_added, removed) => void inbox.invalidateTab(removed).catch(() => undefined));
+
 chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   // A research chat page's reply settled (#174): a dataless nudge that only steps the loop sooner.
   if (loopSettleWake.handle(msg, sender)) return undefined;
@@ -1143,6 +1157,16 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   // which run inside web pages and could be influenced by them.
   // The same pure check as the event port (#44/#46 audit M1), so the gate is unit-tested in one place.
   if (!isExtensionPageSender(sender, chrome.runtime.id, chrome.runtime.getURL(''))) return undefined;
+  if (inboxMessage(msg)) {
+    if (sender.url !== chrome.runtime.getURL('sidepanel/index.html')) return undefined;
+    void inbox.handle(msg.command).then(
+      (data) => sendResponse({ ok: true, data }),
+      (error: unknown) => sendResponse({ ok: false, error: {
+        code: 'INVALID_STATE', retryable: false, message: inboxErrorMessage(error),
+      } }),
+    );
+    return true;
+  }
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
   routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: `${E2E_ORIGIN}/mock-google/oauth2/tokeninfo` }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, profiles: verificationProfiles, recoveryAccount: async () => { await google.getToken([SCOPES.driveFile], false); return google.currentAccountId([SCOPES.driveFile]); }, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, connections: crmConnections, sheets: crmSheets, readProfile: url => readSelectedProfile(tabs, url, async u => checkDomain(u, (await settings.get()).domainPolicy).allowed) }, memory: { store: memoryStore }, qa: { store: qaReportStore, loadPrivateAddresses: () => researchSessions.list() }, qaIssues: { publisher: qaIssuePublisher, targets: qaRepositories, tokens: githubTokens }, qaRetests, qaJourneys, qaPictures, projects, capabilities: capabilityRuns, diagnostics, verification: humanVerification, build: BUILD_INFO, candidate: { service: candidate }, applicationSheet: { service: statusSheet, audit: (e) => audit.append(e) } }).then(sendResponse);
