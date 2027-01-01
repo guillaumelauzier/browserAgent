@@ -153,12 +153,16 @@ describe('#279: a read after a click-started navigation reports the new page', (
     expect(timed.metrics!.actionApprovalMs).toBe(200);
   });
 
-  it('an action that starts no navigation adds nothing to browser time, however the clock ticks', async () => {
-    // Every clock read is 1 ms later: any interval measured around the check would show up.
+  it('counts the snapshot and click, with no navigation wait for a click that does not navigate', async () => {
+    // Every clock read is 1 ms later: one snapshot observation costs 1 ms.
+    // Time measured around the check for navigation would incorrectly add another interval.
     let tick = 0;
-    const t = await setup(new Model(), { stale: 0, loading: 0, noNavigation: true, timed: { durationMs: 250, approvalWaitMs: 200 } }, () => ++tick).run(OWNER);
+    const { run, b } = setup(new Model(), { stale: 0, loading: 0, noNavigation: true, timed: { durationMs: 250, approvalWaitMs: 200 } }, () => ++tick);
+    const t = await run(OWNER);
     expect(t.status).toBe('completed');
-    expect(t.metrics!.stages!.browserMs).toBe(50);
+    expect(b.actions.filter((a) => a.type === 'snapshot')).toHaveLength(1);
+    expect(t.metrics!.stages!.browserMs).toBe(50 + 1);
+    expect(t.metrics!.actionApprovalMs).toBe(200);
   });
 
   it('a navigation that never finishes is not reported as the new page: the click is unverified and the owner is asked', async () => {
