@@ -7,6 +7,7 @@ import { detectDelimiter, parseCsv } from '../../integrations/table/csv';
 import { fold } from '../locale';
 import { normalizeListing, type ImportMethod, type JobListing, type Market, type RawField, type RawListing } from '../listing';
 import { sourceOf, type JobSource } from './contract';
+import { jobSourceLocales, sourceMarketMismatch } from './index';
 
 export const MAX_IMPORT_CHARS = 2_000_000;
 export const MAX_IMPORT_LISTINGS = 200;
@@ -170,7 +171,12 @@ export function importListings(input: ImportInput): ImportResult {
     const own = sourceOf(f.url, [source]) ? f.url : undefined;
     const fields = f.url && !own && !f.fields.applyUrl ? { ...f.fields, applyUrl: f.url } : f.fields;
     const url = own ?? (got.found.length === 1 ? input.url : undefined);
-    result.listings.push(normalizeListing({ sourceId: source.id, market, locale: input.locale ?? source.locale, method: got.method, retrievedAt: input.retrievedAt, ...(url && { url }), fields, ...(f.description && { description: f.description }) }));
+    if (url && sourceMarketMismatch(source, market, url)) {
+      result.rejected.push({ at: i + 1, reason: 'The listing address belongs to another market. Change the market and import it again.' });
+      return;
+    }
+    const locale = input.locale ?? jobSourceLocales(source, market, url)[0] ?? source.locale;
+    result.listings.push(normalizeListing({ sourceId: source.id, market, locale, method: got.method, retrievedAt: input.retrievedAt, ...(url && { url }), fields, ...(f.description && { description: f.description }) }));
   });
   return result;
 }

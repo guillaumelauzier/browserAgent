@@ -132,7 +132,7 @@ describe('permission decision', () => {
     const last = Date.UTC(2026, 11, 1) + 180 * 86_400_000;
     expect(code(ask(), [grant()], last)).toBe('allowed');
     expect(code(ask(), [grant()], last + 1)).toBe('review_expired');
-    for (const reviewedOn of ['2027-01-01', '', 'soon', '2026-13-40', '2026']) expect(code(ask(), [grant({ reviewedOn })])).toBe('review_expired');
+    for (const reviewedOn of ['2027-01-01', '', 'soon', '2026-13-40', '2026-11-31', '2026']) expect(code(ask(), [grant({ reviewedOn })])).toBe('review_expired');
   });
 
   it('a revocation wins over any other entry for the same action', () => {
@@ -146,6 +146,9 @@ describe('permission decision', () => {
   it('an agent reading (pending owner review) or an entry without evidence enables nothing', () => {
     expect(code(ask(), [grant({ reviewer: 'pending_owner_review' })])).toBe('not_reviewed');
     expect(code(ask(), [grant({ evidenceUrl: '' })])).toBe('not_reviewed');
+    for (const evidenceUrl of ['https://', 'https://user:pw@example.test/terms', 'http://example.test/terms']) {
+      expect(code(ask(), [grant({ evidenceUrl })])).toBe('not_reviewed');
+    }
   });
 
   it('refuses unregistered pairs and unknown actions', () => {

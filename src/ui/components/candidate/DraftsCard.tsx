@@ -32,7 +32,7 @@ function DraftBody({ draft, language, view }: { draft: DraftView; language: Draf
   );
 }
 
-export function DraftCard({ view, run, job }: { view: CandidateView; run: Run; job?: Pick<DraftInput, 'role' | 'employer' | 'listing'> }) {
+export function DraftCard({ view, run, job }: { view: CandidateView; run: Run; job?: Partial<DraftInput> }) {
   const profileId = view.profile.id;
   const [input, setInput] = useState<DraftInput>({ ...EMPTY, ...job });
   const [preview, setPreview] = useState<DraftPreview | null>(null);
@@ -84,7 +84,7 @@ export function DraftCard({ view, run, job }: { view: CandidateView; run: Run; j
       <Field label="Job listing (optional)" hint="Used only to order your facts and to ask questions. It is not saved and never changes a fact or a permission.">
         <TextArea rows={4} value={input.listing} onChange={(e) => set({ listing: e.target.value })} />
       </Field>
-      {view.attachments.map((a) => (
+      {view.attachments.filter((a) => a.status === 'current').map((a) => (
         <label key={a.id} className="check-inline">
           <input type="checkbox" checked={input.attachmentIds.includes(a.id)} onChange={(e) => set({ attachmentIds: e.target.checked ? [...input.attachmentIds, a.id] : input.attachmentIds.filter((x) => x !== a.id) })} />
           Goes with {FILE_LABEL[a.kind]}: {a.name}, version {a.version}
@@ -140,7 +140,7 @@ export function DraftCard({ view, run, job }: { view: CandidateView; run: Run; j
   );
 }
 
-export function SavedDrafts({ view, run }: { view: CandidateView; run: Run }) {
+export function SavedDrafts({ view, run, onEdit }: { view: CandidateView; run: Run; onEdit?: (draft: Partial<DraftInput>) => void }) {
   const profileId = view.profile.id;
   if (!view.drafts.length) return null;
   return (
@@ -152,6 +152,10 @@ export function SavedDrafts({ view, run }: { view: CandidateView; run: Run }) {
           </summary>
           <div className="stack">
             <DraftBody draft={d} language={d.language} view={view} />
+            {onEdit && <Button size="sm" onClick={() => onEdit({
+              kind: d.kind, language: d.language, role: d.role, employer: d.employer,
+              attachmentIds: d.attachments.filter((saved) => view.attachments.some((file) => file.id === saved.attachmentId && file.sha256 === saved.sha256 && file.status === 'current')).map((file) => file.attachmentId),
+            })}>Rebuild as an editable draft</Button>}
             <div className="row wrap">
               <ConfirmedExportButton disabled={!d.ready} onExport={() => void run(() => request({ type: 'candidateDraftExport', profileId, id: d.id }).then((r) => saveFile(r.name, r.text, 'text/plain')))}>
                 Download text

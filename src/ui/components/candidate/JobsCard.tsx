@@ -2,15 +2,15 @@ import { useMemo, useState } from 'react';
 import { localDay } from '../../../candidate/facts';
 import type { CandidateView } from '../../../candidate/service';
 import { DRAFT_LANGUAGES, type DraftInput, type DraftLanguage } from '../../../candidate/types';
-import { MARKET_LABEL } from '../../../integrations/jobs/registry';
+import { findJobSource, MARKET_LABEL } from '../../../integrations/jobs/registry';
 import { manualHandoff } from '../../../jobsearch/application/draft';
 import { jobKeys, type DuplicateDecision } from '../../../jobsearch/duplicates';
 import { MARKETS, type JobListing, type Market } from '../../../jobsearch/listing';
-import type { JobMatch, RequirementStatus } from '../../../jobsearch/match';
+import type { JobMatch, JobPreferences, RequirementStatus } from '../../../jobsearch/match';
 import { buildShortlist, type RankedJob } from '../../../jobsearch/shortlist';
-import { JOB_SOURCES } from '../../../jobsearch/sources';
+import { JOB_SOURCES, jobSourceLocales } from '../../../jobsearch/sources';
 import { importListings, MAX_IMPORT_CHARS, MAX_IMPORT_LISTINGS } from '../../../jobsearch/sources/importer';
-import { Badge, Button, Card, Field, Select, TextArea } from '../primitives';
+import { Badge, Button, Card, Field, Input, Select, TextArea } from '../primitives';
 import { formAnswers, matchFacts, type AnswerProblem } from './jobFacts';
 import type { JobToApply } from './FormFillCard';
 import { factLabel, LANGUAGE_LABEL, PROBLEM_TEXT } from './labels';
@@ -63,6 +63,11 @@ function Job({ job, fact, onDraft, onApply }: { job: RankedJob; fact: (id: strin
         {job.group.conflicts.map((c) => (
           <div key={c.field} className="muted">The sources disagree on {c.field}: {c.values.join(' / ')}</div>
         ))}
+        <p className="muted">{job.group.provenance.map((p) => `${MARKET_LABEL[p.market]} · ${JOB_SOURCES.find((source) => source.id === p.sourceId)?.name ?? p.sourceId} · ${p.locale}`).join(' / ')}</p>
+        {l.applyUrl && <p>Application address published by the listing <span className="muted">{l.applyUrl}</span></p>}
+        {l.salary && <p>Published compensation <span className="muted">{l.salary.raw}</span></p>}
+        {job.match.preferences.length > 0 && <ul aria-label="Search preferences">{job.match.preferences.map((preference) =>
+          <li key={preference.preference}>{preference.preference} · {preference.status.replace('_', ' ')} · {preference.note}</li>)}</ul>}
         {l.deadline.dates[0] && <div className="muted">Apply by {l.deadline.dates.join(' or ')}</div>}
         <div className="row wrap">
           <Button size="sm" onClick={() => onDraft(forDraft(l))}>Use for a draft</Button>
@@ -78,12 +83,28 @@ export function JobsCard({ view, applied, onDraft, onApply }: { view: CandidateV
   const [market, setMarket] = useState<Market>('europe');
   const [sourceId, setSourceId] = useState(sourcesFor('europe')[0]!.id);
   const [text, setText] = useState('');
+  const [listingUrl, setListingUrl] = useState('');
+  const [locale, setLocale] = useState('');
+  const [location, setLocation] = useState('');
+  const [remote, setRemote] = useState<NonNullable<JobPreferences['remote']>[number] | ''>('');
+  const [excludedEmployer, setExcludedEmployer] = useState('');
+  const [salary, setSalary] = useState('');
+  const [currency, setCurrency] = useState('EUR');
   const [listings, setListings] = useState<JobListing[]>([]);
   const [decisions, setDecisions] = useState<DuplicateDecision[]>([]);
   const [notes, setNotes] = useState<string[]>([]);
   const today = localDay(Date.now());
   const facts = useMemo(() => matchFacts(view), [view]);
-  const result = useMemo(() => buildShortlist({ listings, facts, preferences: {}, today, duplicates: decisions, ...(applied && { applied }) }), [listings, facts, today, decisions, applied]);
+  const source = sourcesFor(market).find((s) => s.id === sourceId) ?? sourcesFor(market)[0]!;
+  const locales = jobSourceLocales(source, market);
+  const registered = findJobSource(market, source.id as Parameters<typeof findJobSource>[1]);
+  const preferences = useMemo<JobPreferences>(() => ({
+    ...(location.trim() && { locations: [location.trim()] }),
+    ...(remote && { remote: [remote] }),
+    ...(excludedEmployer.trim() && { excludeEmployers: [excludedEmployer.trim()] }),
+    ...(Number.isFinite(Number(salary)) && Number(salary) > 0 && { minSalary: { amount: Number(salary), currency, period: 'year' } }),
+  }), [location, remote, excludedEmployer, salary, currency]);
+  const result = useMemo(() => buildShortlist({ listings, facts, preferences, today, duplicates: decisions, ...(applied && { applied }) }), [listings, facts, preferences, today, decisions, applied]);
   const fact = (id: string) => factLabel(view.facts.find((f) => f.id === id));
   const title = (id: string) => {
     const l = listings.find((x) => x.id === id);
@@ -91,14 +112,14 @@ export function JobsCard({ view, applied, onDraft, onApply }: { view: CandidateV
   };
 
   const read = (content: string) => {
-    const source = JOB_SOURCES.find((s) => s.id === sourceId)!;
-    const r = importListings({ source, market, content, retrievedAt: today });
+    const r = importListings({ source, market, content, retrievedAt: today, ...(locale && { locale }), ...(listingUrl.trim() && { url: listingUrl.trim() }) });
     setNotes([...r.rejected.map((x) => (r.listings.length || r.rejected.length > 1 ? `Entry ${x.at}: ${x.reason}` : x.reason)), ...(r.truncated ? [`Only the first ${MAX_IMPORT_LISTINGS} jobs were read.`] : [])]);
     if (!r.listings.length) return;
     // Reading the same entry again replaces it.
     const fresh = new Map(r.listings.map((l) => [l.id, l]));
     setListings((old) => [...old.filter((l) => !fresh.has(l.id)), ...fresh.values()]);
     setText('');
+    setListingUrl('');
   };
   const readFile = async (f: File) => {
     if (f.size > MAX_IMPORT_CHARS * 4) return setNotes(['The file is too large.']);
@@ -107,13 +128,16 @@ export function JobsCard({ view, applied, onDraft, onApply }: { view: CandidateV
 
   return (
     <Card title="Jobs">
-      <div className="muted small">Search the site yourself, then bring the jobs here. They are compared with your verified facts on this device. Nothing is opened, saved or sent, and closing this page forgets them.</div>
+      <div className="muted small">Bring a vacancy or file you are allowed to use. BrowserAgent compares the listings with verified facts on this device. Your shortlist lasts until this page closes.</div>
       <Field label="Market">
         <Select
           value={market}
           onChange={(e) => {
             const next = e.target.value as Market;
             setMarket(next);
+            setLocale('');
+            setListingUrl('');
+            setCurrency(({ europe: 'EUR', switzerland: 'CHF', canada: 'CAD', uae: 'AED' } as const)[next]);
             if (!sourcesFor(next).some((s) => s.id === sourceId)) setSourceId(sourcesFor(next)[0]!.id);
           }}
         >
@@ -123,11 +147,25 @@ export function JobsCard({ view, applied, onDraft, onApply }: { view: CandidateV
         </Select>
       </Field>
       <Field label="Found on">
-        <Select value={sourceId} onChange={(e) => setSourceId(e.target.value)}>
+        <Select value={source.id} onChange={(e) => { setSourceId(e.target.value); setLocale(''); setListingUrl(''); }}>
           {sourcesFor(market).map((s) => (
             <option key={s.id} value={s.id}>{s.name}</option>
           ))}
         </Select>
+      </Field>
+      <p className="small muted">
+        {registered?.provider === 'linkedin' ? 'Search and apply on LinkedIn yourself. Bring a copied vacancy or a file you may use.'
+          : registered ? 'Search this source yourself. Review any employer application handoff separately.'
+            : 'This source has no tested site integration. Bring a permitted copy of the vacancy.'}
+      </p>
+      <Field label="Listing language and region">
+        <Select value={locale} onChange={(e) => setLocale(e.target.value)}>
+          <option value="">From the source address or market</option>
+          {locales.map((item) => <option key={item} value={item}>{item}</option>)}
+        </Select>
+      </Field>
+      <Field label="Source listing address (optional)">
+        <Input value={listingUrl} onChange={(e) => setListingUrl(e.target.value)} />
       </Field>
       <Field label="Job text">
         <TextArea rows={4} value={text} onChange={(e) => setText(e.target.value)} />
@@ -145,6 +183,18 @@ export function JobsCard({ view, applied, onDraft, onApply }: { view: CandidateV
           }}
         />
       </Field>
+      <details>
+        <summary>Ranking preferences</summary>
+        <Field label="Preferred location"><Input value={location} onChange={(e) => setLocation(e.target.value)} /></Field>
+        <Field label="Work arrangement"><Select value={remote} onChange={(e) => setRemote(e.target.value as typeof remote)}>
+          <option value="">Any</option><option value="remote">Remote</option><option value="hybrid">Hybrid</option><option value="onsite">On site</option>
+        </Select></Field>
+        <Field label="Exclude employer"><Input value={excludedEmployer} onChange={(e) => setExcludedEmployer(e.target.value)} /></Field>
+        <Field label="Minimum annual compensation"><Input type="number" min={0} value={salary} onChange={(e) => setSalary(e.target.value)} /></Field>
+        <Field label="Compensation currency"><Select value={currency} onChange={(e) => setCurrency(e.target.value)}>
+          {['EUR', 'GBP', 'CHF', 'CAD', 'AED', 'USD'].map((code) => <option key={code}>{code}</option>)}
+        </Select></Field>
+      </details>
       {notes.length > 0 && (
         <div className="result-error small" role="alert">
           {notes.slice(0, 5).map((n, i) => <div key={i}>{n}</div>)}
