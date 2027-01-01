@@ -163,6 +163,22 @@ describe('coordinator rollover (#31)', () => {
     expect((await s.registry.get(s.project.id))!.coordinator.active.conversationUrl).toBe(chatgptUrl('p-coord-other'));
   });
 
+  it('recovery releases an obsolete freeze when another successor is already active', async () => {
+    const s = await setup();
+    const m = s.mgr();
+    const i = await m.begin(s.project.id, 'context_exhausted', { pending: PENDING, waves: WAVES });
+    await m.captureConversation(i.id, NEW);
+    const p = (await s.registry.get(s.project.id))!;
+    p.coordinator.archived.push({ ...p.coordinator.active, state: 'archived', archivedAt: T0 });
+    const other = chatgptUrl('fixture-successor-other');
+    p.coordinator.active = { generation: 2, conversationUrl: other, state: 'active', activatedAt: T0 };
+    await s.registry.save(p, p.revision);
+    const restarted = s.mgr();
+    expect(await restarted.recover()).toEqual([expect.objectContaining({ id: i.id, state: 'rolled_back' })]);
+    expect(await restarted.isFrozen(s.project.id)).toBe(false);
+    expect((await invariants(s)).coordinator.active.conversationUrl).toBe(other);
+  });
+
   const steps: ((m: RolloverManager, i: RolloverIntent) => Promise<unknown>)[] = [
     (m, i) => m.captureConversation(i.id, NEW),
     (m, i) => m.prepareHandoff(i.id, 'MASTER'),
