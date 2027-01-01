@@ -65,7 +65,7 @@ export interface WorkflowRunnerDeps {
   definitions: WorkflowDefinitionRepository;
   runs: WorkflowRunRepository;
   /** Runs one action through the controller; `domainProfiles` (phase 5.4) are applied by the security policy. */
-  executeAction: (action: BrowserAction, opts?: { domainProfiles?: readonly DomainProfile[]; observation?: { scope: string } }) => Promise<ActionResult>;
+  executeAction: (action: BrowserAction, opts?: { domainProfiles?: readonly DomainProfile[]; signal?: AbortSignal; observation?: { scope: string } }) => Promise<ActionResult>;
   /** #346: page checks of one run share the observation the page holds for it, once checked. Absent or false: a scan per read. */
   pageObservation?: boolean;
   tasks: WorkflowTaskPort;
@@ -85,6 +85,7 @@ interface Handle {
   pause: boolean;
   stop: boolean;
   done: Promise<void>;
+  controller: AbortController;
 }
 
 interface RunState {
@@ -198,6 +199,7 @@ export class WorkflowRunner {
     const h = this.handles.get(runId);
     if (!h) throw new AgentError('INVALID_STATE', 'This run is not running.', false);
     h.pause = true;
+    h.controller.abort();
     const run = await this.mustGet(runId);
     if (run.agentTaskId) await this.d.tasks.pause(run.agentTaskId).catch(() => undefined);
     await h.done;
@@ -219,7 +221,11 @@ export class WorkflowRunner {
     if (this.admitting) await this.admitting.catch(() => undefined);
     const h = this.handles.get(runId);
     const run = await this.mustGet(runId);
-    if (h) h.stop = true; // before stopping the agent task, so its end is read as the run's stop
+    if (h) {
+      // Signal before stopping the agent task, so its end is read as the run's stop.
+      h.stop = true;
+      h.controller.abort();
+    }
     if (run.agentTaskId) await this.d.tasks.stop(run.agentTaskId).catch(() => undefined);
     if (h) {
       await h.done;
@@ -352,7 +358,7 @@ export class WorkflowRunner {
   }
 
   private launch(runId: string): void {
-    const h: Handle = { pause: false, stop: false, done: Promise.resolve() };
+    const h: Handle = { pause: false, stop: false, done: Promise.resolve(), controller: new AbortController() };
     this.handles.set(runId, h);
     h.done = this.execute(runId, h).finally(() => this.handles.delete(runId));
     void h.done.then(async () => {
@@ -370,6 +376,7 @@ export class WorkflowRunner {
       if (!def) throw new AgentError('NOT_FOUND', `The definition this run uses (${run.workflowId} version ${run.workflowVersion}) is gone.`, false);
       st = { run, cps: await this.d.runs.checkpoints(runId), def, h, mark: this.now() };
       await this.walk(st, def.steps, [], [], { ...run.inputs });
+      await this.checkSignals(st);
       const done: WorkflowRun = { ...st.run, status: 'completed', updatedAt: this.now(), log: [...st.run.log] };
       delete done.error;
       this.addLog(done, '', 'info', `Completed: ${done.stats?.steps ?? 0} step(s), ${done.stats?.actions ?? 0} browser action(s), ${done.stats?.agentTasks ?? 0} agent task(s).`);
@@ -565,7 +572,7 @@ export class WorkflowRunner {
       const before = await this.baseline(st, expect);
       await this.countStep(st);
       await this.commit(st, beginStep(st.run, st.cps, { ...ref, idempotent: step.idempotent, baseline: Object.fromEntries(before) }, this.now()));
-      const result = await this.d.executeAction(action, profiles).catch((): ActionResult => ({
+      const result = await this.d.executeAction(action, { ...profiles, signal: st.h.controller.signal }).catch((): ActionResult => ({
         action, success: false, timestamp: this.now(), durationMs: 0, verification: { status: 'not_applicable', evidence: [] },
         error: { code: 'INTERNAL', message: 'The browser connection ended before reporting the outcome.', retryable: false },
       }));
@@ -610,6 +617,7 @@ export class WorkflowRunner {
         throw new Interrupt();
       }
       await this.commit(st, finishStep(st.run, st.cps, ref, { ok: false, error: { code: code ?? 'UNVERIFIED', message: why } }, this.now()));
+      await this.checkSignals(st);
       const rule = step.retry;
       if (rule && step.idempotent && code && rule.retryOn.includes(code) && attempt < rule.maxAttempts) {
         this.addLog(st.run, step.id, 'info', `Retrying (attempt ${attempt + 1} of ${rule.maxAttempts}) after ${code}.`);

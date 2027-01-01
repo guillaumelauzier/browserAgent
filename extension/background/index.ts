@@ -1035,8 +1035,8 @@ const jobs = new TableJobRunner({
     resume: async (id) => (await workflowRecovery, workflowRunner.resume(id)),
     remove: async (id) => (await workflowRecovery, workflowRunner.remove(id)),
     // As for an agent task: a step waiting for approval is not performed, instead of holding up Pause or Stop.
-    pause: async (id) => (await workflowRecovery, approvals.cancelAll(), workflowRunner.pause(id)),
-    stop: async (id) => (await workflowRecovery, approvals.cancelAll(), workflowRunner.stop(id)),
+    pause: async (id) => (await workflowRecovery, workflowRunner.pause(id)),
+    stop: async (id) => (await workflowRecovery, workflowRunner.stop(id)),
   },
   tabUrl: async (tabId) => (await tabs.get(tabId).catch(() => undefined))?.url,
   getSettings: () => settings.get(),

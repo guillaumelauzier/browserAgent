@@ -9,6 +9,23 @@ afterEach(() => vi.useRealTimers());
 const req = { action: { type: 'click' as const, target: { name: 'Delete' } }, summary: 'Click Delete', reasons: ['x'] };
 
 describe('ApprovalManager', () => {
+  it('cancels only the approval associated with a stopped workflow action', async () => {
+    const manager = new ApprovalManager();
+    const controller = new AbortController();
+    const input = { action: { type: 'closeTab' } as const, summary: 'Synthetic action', reasons: ['Owner approval'] };
+    const workflow = manager.request(input, 1000, controller.signal);
+    const other = manager.request(input, 1000);
+    controller.abort();
+    expect(await workflow.outcome).toEqual({ approved: false, reason: 'cancelled' });
+    expect(manager.list().map((request) => request.id)).toEqual([other.id]);
+    expect(manager.resolve(workflow.id, true)).toBe(false);
+    expect(manager.resolve(other.id, true)).toBe(true);
+    expect(await other.outcome).toEqual({ approved: true, reason: 'approved' });
+    const preCancelled = manager.request(input, 1000, controller.signal);
+    expect(await preCancelled.outcome).toEqual({ approved: false, reason: 'cancelled' });
+    expect(manager.list()).toEqual([]);
+  });
+
   it('resolves approve/reject and emits events', async () => {
     const m = new ApprovalManager();
     const events: string[] = [];
