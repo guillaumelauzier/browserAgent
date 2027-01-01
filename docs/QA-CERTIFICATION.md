@@ -6,6 +6,8 @@ Status: NOT CERTIFIED. **On five sites whose problems the developers had not see
 
 The original second-set journeys, answer key and score thresholds remain unchanged. Two additional, explicitly non-blind journeys in `tests/e2e/qa-certify/journeys-2-regressions.json` exercise appointment persistence (the chosen slot must become disabled on a fresh page) and direct course-details dialog focus (without depending on unrelated search). The runner now understands the disabled state in strict element checks. The score mapping adds only the specific observable failure rules from these supplemental journeys; findings on control revisions remain false alarms. No score is claimed until the installed-extension run completes and the evidence is reviewed. This is a known-defect regression repeat, not a new independent or live certification.
 
+Run [52750828000](https://github.com/guillaumelauzier/browserAgent/actions/runs/52750828000) on `ba12d402` detected 4/5 critical blockers, 21/22 objective defects and 32/32 correct definite findings; 17/18 stages passed. The appointment check remained uncertain because the live DOM inspector omitted the enabled control's `disabled` field. The follow-up emits an explicit boolean for every observed control, preserving uncertainty when a legacy/incomplete snapshot lacks the field. Added unit and installed-Chromium regression tests for enabled, disabled and missing evidence, including transparent radios and a fresh page read. The full certification result for the fix is pending.
+
 ## Unseen sites
 
 This is the number to go by. One run of the extension as on `main` at `2ecc4cd8`, 2026-12-28.
