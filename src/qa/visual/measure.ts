@@ -284,6 +284,7 @@ export async function measurePage(doc: Document, options: MeasureOptions): Promi
   const elements: ElementFact[] = [];
   const sources: Element[] = [];
   const texts: { el: Element; fact: ElementFact; lines: Rect[] }[] = [];
+  const details = new Map<Element, { visible: boolean; clipped: NonNullable<ElementFact['clip']>[] }>();
   let truncated = 0;
   for (const el of all) {
     const tag = el.tagName.toLowerCase();
@@ -367,7 +368,17 @@ export async function measurePage(doc: Document, options: MeasureOptions): Promi
     if (lines.length && !hiddenFromAll && !fact.behindModal && Number(css(el).opacity) > 0.3 && textClip) {
       const v = textClip.visible;
       texts.push({ el, fact, lines: lines.map(toRect).filter((l) => l.y < v.y + v.height && l.y + l.height > v.y && l.x < v.x + v.width && l.x + l.width > v.x) });
+      const list = fact.kind === 'text' && !fact.placed && el.closest('dt,dd')?.closest('dl');
+      if (list) {
+        const group = details.get(list) ?? { visible: false, clipped: [] };
+        if (v.width > 0 && v.height >= fact.lineHeight! * 0.7) group.visible = true;
+        if (fact.clip?.whole && !fact.clip.hint && v.height === 0) group.clipped.push(fact.clip);
+        details.set(list, group);
+      }
     }
+  }
+  for (const { visible, clipped } of details.values()) {
+    if (visible) for (const clip of clipped) clip.hint = 'visible-details';
   }
 
   // Texts drawn over each other. A text covered by an opaque box is not mixed, only hidden by it.

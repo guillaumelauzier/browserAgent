@@ -15,14 +15,13 @@ const text = (contains: string): JourneyCheck => ({ kind: 'text', contains });
 const read = (id: string, page: string, check: JourneyCheck, locale?: string): JourneyStep => ({
   id, action: { type: 'navigate', url: url(page, locale) }, effect: 'view', expect: [check],
 });
-const choose = (id: string, selector: string): JourneyStep => ({
-  id, action: { type: 'check', target: { selector }, checked: true }, effect: 'view',
-  expect: [{ kind: 'element', target: { selector }, checked: true }],
+const choose = (id: string, name: string): JourneyStep => ({
+  id, action: { type: 'check', target: { role: 'radio', name, exact: true }, checked: true }, effect: 'view',
+  expect: [{ kind: 'element', target: { role: 'radio', name }, checked: true }],
 });
-const select = (id: string, selector: string, value: string): JourneyStep => ({
-  id, action: { type: 'select', target: { selector }, value }, effect: 'view',
-  expect: [{ kind: 'element', target: { selector }, value }],
-});
+const pickupSelection: JourneyCheck = {
+  kind: 'element', target: { role: 'combobox', name: 'Collection point' }, value: 'greenhouse',
+};
 const submit = (id: string, name: string, acknowledgement: string): JourneyStep => ({
   id, action: { type: 'click', target: { role: 'button', name, exact: true } }, effect: 'mutates', expect: [text(acknowledgement)],
 });
@@ -74,10 +73,10 @@ test('known holdout: a success message cannot stand in for a saved Cedar room re
   await checkPair(context, send, 'cedar-library', {
     schemaVersion: 1, id: 'known-cedar-persistence', name: 'Cedar room persistence', version: 1, budgetMs: 45_000, start: url('rooms'),
     steps: [
-      choose('choose-room', '[name="room"][value="maple"]'),
+      choose('choose-room', 'Maple Room Four seats · group study'),
       // The unnamed combobox is a separate seeded defect. This persistence
       // probe names it by a reviewed selector and keeps the separate name audit.
-      select('choose-time', '#room-time', '14:00'),
+      { id: 'choose-time', action: { type: 'select', target: { selector: '#room-time' }, value: '14:00' }, effect: 'view' },
       submit('reserve', 'Reserve room', 'Room reserved. Confirmation CDR-206.'),
     ],
     goal: { description: 'Read the persisted room and time.', checks: [text('Room reserved. Confirmation CDR-206.')], readBack: { via: { url: url('reservation') }, checks: [text('CDR-206'), text('Maple Room'), text('14:00')] } },
@@ -88,18 +87,19 @@ test('known holdout: the Meadow collection point remains after changing a differ
   test.setTimeout(180_000);
   await checkPair(context, send, 'meadow-market', {
     schemaVersion: 1, id: 'known-meadow-cross-field-persistence', name: 'Meadow collection point persistence', version: 1, budgetMs: 55_000, role: MEMBER, start: url('box'),
+    preconditions: [text('Member session')],
     steps: [
-      choose('choose-small', '[name="box"][value="small"]'),
+      choose('choose-small', 'Small Harvest Box For 1–2 people'),
       submit('reserve-small', 'Reserve box', 'Your box is reserved.'),
       read('pickup', 'pickup', text('Small Harvest Box')),
-      select('pick-greenhouse', '#pickup-point', 'greenhouse'),
+      { id: 'pick-greenhouse', action: { type: 'select', target: { role: 'combobox', name: 'Collection point', exact: true }, value: 'greenhouse' }, effect: 'view', expect: [pickupSelection] },
       submit('save-location', 'Save collection point', 'Collection point saved.'),
-      { id: 'verify-first-save', action: { type: 'reload' }, effect: 'view', expect: [{ kind: 'element', target: { selector: '#pickup-point' }, value: 'greenhouse' }] },
+      { id: 'verify-first-save', action: { type: 'reload' }, effect: 'view', expect: [pickupSelection] },
       read('boxes', 'box', text('Produce boxes')),
-      choose('choose-family', '[name="box"][value="family"]'),
+      choose('choose-family', 'Family Harvest Box For 3–4 people'),
       submit('reserve-family', 'Reserve box', 'Your box is reserved.'),
     ],
-    goal: { description: 'The changed box keeps the previously saved pickup point.', checks: [text('Your box is reserved.')], readBack: { via: { url: url('pickup') }, checks: [text('Family Harvest Box'), { kind: 'element', target: { selector: '#pickup-point' }, value: 'greenhouse' }] } },
+    goal: { description: 'The changed box keeps the previously saved pickup point.', checks: [text('Your box is reserved.')], readBack: { via: { url: url('pickup') }, checks: [text('Family Harvest Box'), pickupSelection] } },
   }, { control: 'm2x8', seeded: 'v7t4' }, ['/app/en/reserve-box', '/app/en/update-pickup', '/app/en/reserve-box'], 'read-back');
 });
 
