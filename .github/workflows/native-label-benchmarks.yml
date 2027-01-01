@@ -1,0 +1,53 @@
+name: Existing synthetic suites with native label fix
+on:
+  push:
+    branches: [verify/484-known-qa-suites]
+    paths: ['.github/workflows/native-label-benchmarks.yml']
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    if: github.repository == 'guillaumelauzier/browserAgent'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - script: 'certify:qa'
+            report: qa-certification/report.json
+          - script: 'certify:qa:2'
+            report: qa-certification-2/report.json
+    name: ${{ matrix.script }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+        timeout-minutes: 5
+      - run: npx playwright install --with-deps chromium
+        timeout-minutes: 12
+      - name: Run the existing suite and validate its unmodified score
+        env:
+          SUITE: ${{ matrix.script }}
+          QA_REPORT: ${{ matrix.report }}
+        run: |
+          result=0
+          xvfb-run -a npm run "$SUITE" > "$RUNNER_TEMP/qa.log" 2>&1 || result=$?
+          mkdir "$RUNNER_TEMP/score"
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          import { summarizeQaScore } from './scripts/certify-all.mjs';
+          const score = summarizeQaScore(JSON.parse(readFileSync(process.env.QA_REPORT, 'utf8')));
+          if (!score) throw new Error('Invalid benchmark score');
+          writeFileSync(join(process.env.RUNNER_TEMP, 'score', 'summary.json'), JSON.stringify(score));
+          JS
+          node scripts/privacy-scan.mjs --dist "$RUNNER_TEMP/score"
+          printf '::notice title=Verified benchmark score::%s\n' "$(cat "$RUNNER_TEMP/score/summary.json")"
+          test "$result" -eq 0
+          node -e 'if (!require(process.argv[1]).holds) process.exit(1)' "$RUNNER_TEMP/score/summary.json"
