@@ -50,8 +50,85 @@ async function host(panel: Page, refuse: string[] = []): Promise<void> {
   );
 }
 
+const runAt = (panel: Page, definition: JourneyDefinition, baseUrl: string, tabId: number, minimize = false): Promise<JourneyReport> =>
+  panel.evaluate((i) => (globalThis as unknown as { __runner: import('../../src/qa/journeys').JourneyRunner }).__runner.run(i), { definition, baseUrl, tabId, minimize });
+
 const run = (panel: Page, definition: JourneyDefinition, site: string, tabId: number, minimize = false): Promise<JourneyReport> =>
-  panel.evaluate((i) => (globalThis as unknown as { __runner: import('../../src/qa/journeys').JourneyRunner }).__runner.run(i), { definition, baseUrl: `${origin}/qa-journeys/${site}`, tabId, minimize });
+  runAt(panel, definition, `${origin}/qa-journeys/${site}`, tabId, minimize);
+
+for (const site of ['tool-locker', 'studio-calendar'] as const) {
+  test(`${site}: a confirmation proves persistence only when the server record changes`, async ({ context, panel, send, openFixture }) => {
+    test.setTimeout(90_000);
+    await send({ type: 'updateSettings', patch: { executionMode: 'autonomous' } });
+    await host(panel);
+    const { tabId } = await openFixture('/index.html');
+    const locker = site === 'tool-locker';
+    const slot = locker ? { role: 'radio', name: 'Locker 7' } : { role: 'button', name: 'Studio 4' };
+    const confirm = { kind: 'text' as const, contains: 'Reservation confirmed' };
+    const definition: JourneyDefinition = {
+      schemaVersion: 1, id: site, name: site, version: 1, start: '{{baseUrl}}/reserve', budgetMs: 30_000,
+      steps: [{ id: 'reserve', effect: 'mutates', action: { type: 'click', target: { role: 'button', name: 'Reserve' } }, expect: [confirm] }],
+      goal: {
+        description: 'The reservation is stored.', checks: [confirm], budgetMs: 3_000,
+        readBack: {
+          via: locker ? 'reload' : { url: '{{baseUrl}}/calendar' },
+          checks: [{ kind: 'element', target: slot, disabled: true }],
+        },
+      },
+    };
+
+    for (const shouldStore of [true, false]) {
+      const base = `${origin}/qa-readback/${site}/${shouldStore ? 'control' : 'seeded'}`;
+      let stored = false;
+      let writes = 0;
+      // The response and banner are identical in both variants. Only the server record differs.
+      await context.route(`${base}/**`, async (route) => {
+        const path = new URL(route.request().url()).pathname;
+        if (path.endsWith('/commit') && route.request().method() === 'POST') {
+          writes++;
+          stored = shouldStore;
+          await route.fulfill({ json: { confirmed: true } });
+          return;
+        }
+        const slotMarkup = locker
+          ? `<label style="position:relative">Locker 7<input type="radio" style="position:absolute;inset:0;opacity:0" ${stored ? 'disabled' : ''}></label>`
+          : `<div role="button" aria-disabled="${stored}" tabindex="0">Studio 4</div>`;
+        const reservation = `<button id="reserve">Reserve</button><output id="message"></output>
+          <script>document.getElementById('reserve').onclick = async () => {
+            await fetch('commit', { method: 'POST' });
+            document.getElementById('message').textContent = 'Reservation confirmed';
+          };</script>`;
+        const body = path.endsWith('/embedded') ? slotMarkup
+          : path.endsWith('/calendar') ? '<iframe title="Studio availability" src="embedded"></iframe>'
+          : locker ? `<div id="availability"></div>
+            <script>document.getElementById('availability').attachShadow({ mode: 'open' }).innerHTML = ${JSON.stringify(slotMarkup)};</script>${reservation}`
+          : reservation;
+        await route.fulfill({ contentType: 'text/html; charset=utf-8', headers: { 'cache-control': 'no-store' }, body: `<!doctype html><html lang="en"><title>Booking test</title><body>${body}</body></html>` });
+      });
+
+      const running = runAt(panel, definition, base, tabId);
+      let approvalId: string | undefined;
+      await expect.poll(async () => {
+        const pending = await send<{ id: string }[]>({ type: 'getPendingApprovals' });
+        approvalId = pending.ok ? pending.data[0]?.id : undefined;
+        return approvalId;
+      }, { timeout: 15_000 }).toBeDefined();
+      expect(writes).toBe(0);
+      expect(await send({ type: 'resolveApproval', id: approvalId!, approved: true })).toMatchObject({ ok: true, data: true });
+      const report = await running;
+      if (shouldStore) {
+        expect(report, report.summary).toMatchObject({ outcome: 'pass' });
+      } else {
+        expect(report, report.summary).toMatchObject({
+          outcome: 'fail',
+          failed: { phase: 'read_back', actual: expect.stringContaining('is enabled') },
+        });
+      }
+      expect(writes).toBe(1);
+      expect(stored).toBe(shouldStore);
+    }
+  });
+}
 
 test.describe('QA journeys (real extension, synthetic site)', () => {
   test.beforeEach(async ({ send }) => {

@@ -43,5 +43,6 @@ Record for each step: date, commit, expected vs observed, and any selector or wo
 - Whether Perplexity shows confirmations as buttons, a dialog or plain text is unknown. A plain-text request is never answered automatically (the extension never types "yes"); answering it stays with the owner.
 - The parser reads English, French, German and Spanish wording; other languages parse as `unknown` and hold.
 - The folder can be matched by Drive link or labelled ID, or by the folder name the owner typed into the policy; Drive access stays read-only, so the extension cannot look folder names up.
+- For a finished synthetic research reply, compare a receipt that matches the assignment and verified document with a receipt that names a different assignment, researcher, wave or file. The conflicting receipt supplies no document pointer. Check that the independent Drive read still controls delivery and the next wave.
 - Mode/model drift warnings come from the provider-neutral label-drift module of the Gemini PR (#210), not from this PR; this PR only supplies the Perplexity selectors.
 - No Playwright end-to-end run covers the confirmation card; it is covered by jsdom (content side) and engine integration tests.

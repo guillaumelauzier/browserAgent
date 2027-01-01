@@ -95,10 +95,11 @@ function poolProject(convId, pid) {
 function poolCoordinatorReply(text, convId) {
   if (text.includes('research loop setup')) return () => 'Setup.\n' + json({ type: 'research_config', project: 'E2E Pool Research', description: 'A synthetic pool wave' });
   if (text.includes('"verified_receipts"')) {
-    (state.pendingReceipts ??= []).push({ ...JSON.parse(text.slice(text.indexOf('```json') + 7, text.lastIndexOf('```'))), projectCell: text.match(/has a project_id column, write (\S+) in it/)?.[1], convId });
+    const receipt = JSON.parse(text.slice(text.indexOf('```json') + 7, text.lastIndexOf('```')));
+    (state.pendingReceipts ??= []).push({ ...receipt, projectCell: text.match(/has a project_id column, write (\S+) in it/)?.[1], convId });
     return () => {
       if (!state.scenario.pool.holdRegister) integrateReceipts();
-      return 'The register is updated.';
+      return json({ type: 'coordinator_receipts_ack', project_id: receipt.project_id, wave_id: receipt.wave_id, status: 'integrated' });
     };
   }
   const nonce = text.match(/\[bia nonce (n-[a-z0-9]+)\]/)?.[1];
@@ -289,6 +290,7 @@ const LAYOUT = {
 /** `id` null: the new-chat page, which gets its /c/ address with the first message (as ChatGPT assigns one). */
 function page(platform, id) {
   const L = LAYOUT[platform];
+  const accessible = platform === 'chatgpt' && state.scenario.coordinatorLayout === 'accessible';
   // Model a provider SPA whose accessible editor is temporarily hidden while
   // the thread hydrates. Synthetic, no real provider identifiers.
   const composerDelay = platform === 'perplexity' ? Number(state.scenario.perplexityComposerDelayMs ?? 0) : 0;
@@ -297,9 +299,10 @@ function page(platform, id) {
 <style>body{font:14px system-ui;margin:16px}.msg{white-space:pre-wrap;border:1px solid #ccc;margin:6px 0;padding:6px}
 [data-message-author-role=user] .msg,[data-testid=user-query],user-query{display:block;background:#eef}model-response{display:block}
 #prompt-textarea,.ql-editor,#ask-input{display:block;min-height:40px;width:90%;border:1px solid #888;padding:4px;white-space:pre-wrap}</style></head>
-<body><h3>Mock ${platform} ${id ? `conversation ${id}` : 'new chat'} (test fixture)</h3><div id="thread"></div><div id="composer"${composerDelay > 0 ? ' style="visibility:hidden"' : ''}>${composer}</div>
+<body><h3>Mock ${platform} ${id ? `conversation ${id}` : 'new chat'} (test fixture)</h3><main><div id="thread"></div><div id="composer"${composerDelay > 0 ? ' style="visibility:hidden"' : ''}>${composer}</div></main>
 <script>
 const PLATFORM=${JSON.stringify(platform)};let ID=${JSON.stringify(id)};
+const ACCESSIBLE=${accessible};
 if(${composerDelay}>0)setTimeout(()=>document.getElementById('composer').style.visibility='visible',${composerDelay});
 const esc=(s)=>s.replace(/[&<>]/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;'})[c]);
 const T={user:${L.user.toString()},assistant:${L.assistant.toString()}};
@@ -310,7 +313,9 @@ let last='',sending=false;
 const CONFIRM=(t)=>'<div data-testid="confirmation-request"><p>'+t+'</p> <button type="button" data-answer="Yes">Yes</button> <button type="button" data-answer="No">No</button></div>';
 document.getElementById('thread').addEventListener('click',async(e)=>{const a=e.target.closest('[data-answer]')?.dataset.answer;if(a)render(await (await fetch('/mock-chat-api/'+PLATFORM+'/'+ID+'?answer='+a,{method:'POST'})).json());});
 function render(s){const k=JSON.stringify(s);if(k===last)return;last=k;
- let ai=0;document.getElementById('thread').innerHTML=s.messages.map((m)=>m.role==='user'?T.user(esc(m.text)):T.assistant(m.confirm?CONFIRM(esc(m.text)):esc(m.text),ai++)).join('');
+ let ai=0;document.getElementById('thread').innerHTML=s.messages.map((m,i)=>ACCESSIBLE
+ ? '<section data-testid="conversation-turn-'+i+'"><h5 class="sr-only" style="position:absolute;width:1px;height:1px;overflow:hidden">'+(m.role==='user'?'You said:':'ChatGPT said:')+'</h5><div class="msg">'+esc(m.text)+'</div></section>'
+ : m.role==='user'?T.user(esc(m.text)):T.assistant(m.confirm?CONFIRM(esc(m.text)):esc(m.text),ai++)).join('');
  stopBtn.hidden=!s.generating;sendBtn.hidden=s.generating;}
 async function poll(){if(sending||!ID)return;try{const r=await fetch('/mock-chat-api/'+PLATFORM+'/'+ID);if(!sending)render(await r.json());}catch{}}
 function draftText(){

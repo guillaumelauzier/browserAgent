@@ -91,7 +91,8 @@ export async function pool(o: PoolOptions = {}) {
     }
     if (text.includes('verified_receipts')) {
       if (o.integrate !== false) integrate(text);
-      return { text: 'Register updated.', polls: 1 };
+      const { project_id, wave_id } = JSON.parse(text.slice(text.indexOf('```json') + 7, text.lastIndexOf('```')));
+      return { text: JSON.stringify({ type: 'coordinator_receipts_ack', project_id, wave_id, status: 'integrated' }), polls: 1 };
     }
     return { text: 'Noted.', polls: 1 };
   };

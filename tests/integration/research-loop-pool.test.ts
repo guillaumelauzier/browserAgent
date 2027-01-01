@@ -12,6 +12,23 @@ import { SHEET_ID, chatgptUrl, geminiUrl, perplexityUrl } from '../orchestration
 import { pool } from './poolHarness';
 
 describe('research loop with a researcher pool (opt-in)', () => {
+  it('holds a valid assignment envelope after the latest coordinator prompt was edited', async () => {
+    const s = await pool();
+    const coordinator = s.world.conv(s.coord);
+    const respond = coordinator.respond;
+    coordinator.respond = (text, c) => {
+      const answer = respond(text, c);
+      if (text.includes('[bia nonce ')) c.messages.at(-1)!.text += '\nOwner edit after Send';
+      return answer;
+    };
+    await s.engine.linkRegistry(s.id, s.rp.id);
+    await s.engine.start(s.id);
+    const held = await s.until(x => x.status === 'awaiting_user');
+    expect(held.blockedReason).toMatch(/COORDINATOR_REPLY_UNBOUND/);
+    expect((await s.engine.view(s.id)).assignments).toHaveLength(0);
+    expect(s.nexts).toHaveLength(1);
+  });
+
   it('runs a full wave: nonce "Next", pool dispatch under leases, receipts, register gate', async () => {
     const s = await pool();
     await s.engine.linkRegistry(s.id, s.rp.id);
@@ -76,6 +93,36 @@ describe('research loop with a researcher pool (opt-in)', () => {
     const rounds = (await s.repo.detail(s.id))!.rounds;
     expect(rounds.at(-1)!.state).toBe('completed');
     expect(rounds.at(-1)!.wave?.gate?.open).toBe(true);
+  });
+
+  it('holds a wrong-wave acknowledgement despite a correct register and rereads the edited reply after restart', async () => {
+    const s = await pool({ waves: 2 });
+    const conv = s.world.conv(s.coord);
+    const respond = conv.respond;
+    let correct = '';
+    conv.respond = (text, c) => {
+      const reply = respond(text, c);
+      if (!reply || !text.includes('verified_receipts') || correct) return reply;
+      correct = reply.text;
+      return { ...reply, text: correct.replace('W-001', 'W-999') };
+    };
+    await s.engine.linkRegistry(s.id, s.rp.id);
+    await s.engine.start(s.id);
+    const held = await s.until(x => x.status === 'awaiting_user' && x.phase === 'reconciling');
+    expect(held.blockedReason).toMatch(/COORDINATOR_WAVE_ACK/);
+    expect(s.sheet.values.length).toBeGreaterThan(1);
+    expect(s.nexts).toHaveLength(1);
+    await expect(s.engine.requestNext(s.id)).rejects.toThrow();
+    conv.messages.at(-1)!.text = correct;
+    conv.lastChange = s.clock.now();
+    s.restart();
+    await s.engine.resume(s.id);
+    await s.until(x => x.phase === 'ready');
+    expect(s.world.userTexts(s.coord).filter(text => text.includes('verified_receipts'))).toHaveLength(1);
+    await s.engine.requestNext(s.id);
+    await s.until(x => x.phase === 'ready');
+    expect(s.nexts).toHaveLength(2);
+    expect(s.world.userTexts(s.coord).filter(text => text.includes('verified_receipts'))).toHaveLength(2);
   });
 
   it('never types into a conversation whose lease was taken over; sends once it is free again', async () => {

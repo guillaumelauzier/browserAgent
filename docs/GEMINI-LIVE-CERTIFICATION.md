@@ -71,6 +71,7 @@ Record each step as **pass**, **fail** or **not run**.
     2. The loop extracts the receipt from the reply.
     3. The independent Drive check verifies the file in the test folder.
     4. A file Gemini created outside the test folder is reported as being in the wrong folder, not accepted. The extension's Drive access is read-only, so it cannot move the file.
+    5. Using a synthetic reply, compare a receipt with matching file ID and document link with one whose assignment or file fields disagree. A conflicting receipt supplies no document pointer. The independent check may still discover the actual authorized document in the test folder.
 15. **Confirmation.** If Gemini asks to confirm an operation (a dialog or a yes/no question), the loop holds with "asks for confirmation", and nothing is answered automatically.
 16. **Conversation title.** The title is read for display only. It is not written to evidence or GitHub.
 

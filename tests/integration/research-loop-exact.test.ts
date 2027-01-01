@@ -114,13 +114,14 @@ describe('exact loop: full wave', () => {
     });
     await expect(h.engine.verifyNow(h.id)).rejects.toThrow(/cannot be read \(permission denied\)/);
     list.mockRestore();
-    // A separately configured submission folder outside the root is part of the dispatch read too.
-    const outside = h.drive.folder('fixtureOutside', 'fixtureElsewhere');
+    // A separately configured submission folder outside the root cannot be listed.
+    const elsewhere = h.drive.folder('fixtureElsewhere');
+    const outside = h.drive.folder('fixtureOutside', elsewhere);
     h.deps.exactScope = async () => ({ ...h.folders, [h.rp.researchers[0]!.id]: outside });
     h.restart();
     const asked = vi.spyOn(h.drive, 'listFolder');
-    await h.engine.verifyNow(h.id);
-    expect(asked.mock.calls.map(([id]) => id)).toContain(outside);
+    await expect(h.engine.verifyNow(h.id)).rejects.toThrow(/outside the authorized project folder/);
+    expect(asked.mock.calls.map(([id]) => id)).not.toContain(outside);
     expect(h.typed()).toEqual([]);
   });
 

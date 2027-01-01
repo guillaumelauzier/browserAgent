@@ -175,7 +175,7 @@ export async function recoverExactDelivery(ports: RecoveryPorts, input: {
     }
     if (!await authorized() || !await validDestination(ports, scope, folder)) return held('Recovery authorization changed; nothing was written.');
     await input.persist(intent);
-    if (!await authorized()) return held('Recovery authorization changed after recording intent; nothing was written.');
+    if (!await validDestination(ports, scope, folder) || !await authorized()) return held('Recovery authorization or destination changed after recording intent; nothing was written.');
     const result = intent.operation === 'move'
       ? await ports.write.moveFileWithinProject(intent.fileId, scope.rootFolderId, folder, version!)
       : await ports.write.uploadMarkdown({ id: intent.fileId, name: id + '.md', parents: [folder], asDoc: false, appProperties: { biaDelivery: id } }, markdown!);

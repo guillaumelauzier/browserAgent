@@ -255,6 +255,112 @@ describe('running a journey', () => {
     }
   });
 
+  it('does not verify a reload using a record that was already present before the write', async () => {
+    const { app, run } = setup();
+    app.server.push('Sample');
+    app.bug.silentSave = true;
+    app.bug.staleMessage = true;
+    const report = await run(journey({ teardown: undefined, resettable: undefined }));
+    expect(report).toMatchObject({
+      outcome: 'uncertain',
+      failed: { phase: 'read_back', actual: expect.stringContaining('already held before the last possible write') },
+    });
+    expect(app.server).toEqual(['Sample']);
+    expect(app.log.filter((line) => line === 'click Save')).toHaveLength(1);
+  });
+
+  it('distinguishes a typed draft from a stored form value on reload', async () => {
+    for (const shouldStore of [true, false]) {
+      const session = setup({
+        executeAction: async (action) => {
+          const result = await session.app.execute(action);
+          if (action.type === 'reload') session.app.title = session.app.server[0] ?? '';
+          return result;
+        },
+      });
+      if (!shouldStore) session.app.bug.falseSave = true;
+      const def = journey({
+        goal: {
+          description: 'The new title is stored.',
+          checks: [{ kind: 'element', target: { role: 'textbox', name: 'Title' }, value: '{{title}}' }],
+          readBack: { via: 'reload' },
+        },
+      });
+      const report = await session.run(def);
+      expect(report.outcome).toBe(shouldStore ? 'pass' : 'fail');
+      if (!shouldStore) expect(report.failed?.phase).toBe('read_back');
+    }
+  });
+
+  it('does not count a form value that was already stored before editing', async () => {
+    const session = setup({
+      executeAction: async (action) => {
+        const result = await session.app.execute(action);
+        if (action.type === 'navigate' || action.type === 'reload') session.app.title = session.app.server[0] ?? '';
+        return result;
+      },
+    });
+    session.app.server.push('Sample');
+    session.app.bug.staleMessage = true;
+    session.app.bug.silentSave = true;
+    const report = await session.run(journey({
+      goal: {
+        description: 'The new title is stored.',
+        checks: [{ kind: 'element', target: { role: 'textbox', name: 'Title' }, value: '{{title}}' }],
+        readBack: { via: 'reload' },
+      },
+    }));
+    expect(report).toMatchObject({
+      outcome: 'uncertain',
+      failed: { phase: 'read_back', actual: expect.stringContaining('already held before editing') },
+    });
+  });
+
+  it('does not certify a reload the browser could not confirm', async () => {
+    const { app, run } = setup({
+      executeAction: (action) => action.type === 'reload'
+        ? Promise.resolve({
+          action, success: true, verification: { status: 'failed', evidence: [] }, timestamp: 0, durationMs: 0,
+        })
+        : app.execute(action),
+    });
+    app.bug.falseSave = true;
+    expect(await run()).toMatchObject({
+      outcome: 'uncertain',
+      failed: { phase: 'read_back', expected: 'a confirmed fresh page load for read-back' },
+    });
+    expect(app.log.filter((line) => line === 'click Save')).toHaveLength(1);
+  });
+
+  it('discards a read-back snapshot that describes an earlier page', async () => {
+    let readBackStarted = false;
+    const session = setup({
+      executeAction: async (action) => {
+        const result = await session.app.execute(action);
+        if (action.type === 'reload') readBackStarted = true;
+        if (action.type === 'snapshot' && readBackStarted) {
+          return { ...result, result: { ...(result.result as PageSnapshot), url: `${BASE}/previous-page` } };
+        }
+        return result;
+      },
+    });
+    expect(await session.run()).toMatchObject({ outcome: 'uncertain', failed: { phase: 'read_back' } });
+  });
+
+  it('accepts a text reading whose URL has the same page inspection redaction as the tab', async () => {
+    const visit = setup({
+      executeAction: async (action) => {
+        const result = await visit.app.execute(action);
+        if (action.type === 'inspectPage' && visit.app.url?.includes('?state=')) {
+          return { ...result, result: { ...(result.result as object), url: `${BASE}/notes` } };
+        }
+        return result;
+      },
+    });
+    const report = await visit.run(journey({ start: '{{baseUrl}}/notes?state=synthetic-fixture' }));
+    expect(report.outcome).toBe('pass');
+  });
+
   it('a submit that lands twice fails on the count the page shows', async () => {
     const { app, run } = setup();
     app.bug.duplicate = true;

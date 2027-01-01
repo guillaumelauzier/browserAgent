@@ -461,6 +461,65 @@ describe('7. after Disconnect nothing signs in again until Connect (owner decisi
     expect(w.records.filter((r) => r.api === 'oauth')).toEqual([]);
   });
 
+  it('a delayed lookup cannot launch an old OAuth client after it has been replaced', async () => {
+    const gate = deferred<void>();
+    const started = deferred<void>();
+    const first = 'FixtureOld.apps.googleusercontent.com';
+    const second = 'FixtureNew.apps.googleusercontent.com';
+    const local = new Area();
+    await local.set({ 'google.clientId': first });
+    const read = local.get.bind(local);
+    let hold = true;
+    local.get = async (key) => {
+      const result = await read(key);
+      if (key === 'google.clientId' && hold) {
+        hold = false;
+        started.resolve();
+        await gate.promise;
+      }
+      return result;
+    };
+    const seen: string[] = [];
+    const identity = identityApi({ launchWebAuthFlow: async ({ url }) => {
+      seen.push(new URL(url).searchParams.get('client_id')!);
+      return undefined;
+    } });
+    const auth = new GoogleAuth({ identity, session: new Area(), local });
+    const stale = errorOf(auth.connect([SCOPES.driveReadonly]));
+    await started.promise;
+    await auth.setClientId(second);
+    gate.resolve();
+    expect(await stale).toMatchObject({ code: 'AUTH_REQUIRED', details: { kind: 'connection_changed' } });
+    expect(seen).toEqual([]);
+    await expect(auth.connect([SCOPES.driveReadonly])).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+    expect(seen).toEqual([second]);
+  });
+
+  it('Disconnect wins if a successful Connect was still finishing its storage write', async () => {
+    const w = world();
+    await w.auth.disconnect();
+    const connectedWrite = deferred<void>();
+    const release = deferred<void>();
+    const save = w.local.set.bind(w.local);
+    w.local.set = async (items) => {
+      if (items[DISCONNECTED_KEY] === false) {
+        connectedWrite.resolve();
+        await release.promise;
+      }
+      await save(items);
+    };
+    const connect = errorOf(w.auth.connect([SCOPES.driveReadonly]));
+    await connectedWrite.promise;
+    const disconnect = w.auth.disconnect();
+    await w.auth.isDisconnected();
+    release.resolve();
+    expect(await connect).toMatchObject({ code: 'AUTH_REQUIRED', details: { kind: 'connection_changed' } });
+    await disconnect;
+    expect(w.local.data[DISCONNECTED_KEY]).toBe(true);
+    const restarted = new GoogleAuth({ identity: identityApi(), session: w.session, local: w.local, strategy: w.strategy });
+    await expect(restarted.getToken([SCOPES.driveReadonly])).rejects.toMatchObject({ code: 'AUTH_REQUIRED', details: { kind: 'disconnected' } });
+  });
+
   it('the web flow is never launched (not even prompt=none) while disconnected', async () => {
     let launched = 0;
     const identity = identityApi({ launchWebAuthFlow: async () => (launched++, undefined) });

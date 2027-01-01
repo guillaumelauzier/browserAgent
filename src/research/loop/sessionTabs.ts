@@ -275,6 +275,7 @@ export class SessionTabService {
   }
 
   async status(projectId?: string): Promise<SessionTabStatus[]> {
+    await this.reconcile();
     const s = await this.load();
     return Object.values(s.associations)
       .filter((a) => !projectId || a.projectId === projectId)
@@ -653,9 +654,9 @@ export class SessionTabService {
   private async reconcileLocked(): Promise<void> {
     const [s, projects] = await Promise.all([this.load(), this.d.listProjects()]);
     let changed = false;
-    let openTabs: { id: number; url: string }[] | undefined;
-    // undefined when the tab list cannot be read: then no association is judged stale.
-    let liveIds: Set<number> | undefined | null = null;
+    let tabSnapshot: Promise<Map<number, string> | undefined> | undefined;
+    const readTabs = () => tabSnapshot ??= this.d.tabs.list().then((tabs) => new Map(tabs.map((t) => [t.id, t.url])), () => undefined);
+    const noticed: Parameters<NonNullable<SessionTabServiceDeps['onAttention']>>[] = [];
     for (const [key, a] of Object.entries(s.associations)) {
       const session = projects.find((p) => p.id === a.projectId)?.sessions.find((x) => x.sessionId === a.sessionId);
       if (!session) {
@@ -666,13 +667,31 @@ export class SessionTabService {
       const ref = conversationRef(session.url);
       if (ref === a.ref) {
         if (a.tabId === undefined) continue;
-        // The remembered tab is gone without an onRemoved event (a browser restart, or the service
-        // worker was asleep): the session is missing, so the dashboard and the start gate never count
-        // a tab that does not exist. Restore (or an owner open) brings it back.
-        if (liveIds === null) liveIds = await this.d.tabs.list().then((l) => new Set(l.map((t) => t.id)), () => undefined);
-        if (!liveIds || liveIds.has(a.tabId)) continue;
-        const next: SessionTabAssociation = { ...a, owned: false, state: a.state === 'needs_attention' ? a.state : 'missing', updatedAt: this.now() };
+        const live = await readTabs();
+        if (!live) continue;
+        const url = live.get(a.tabId);
+        if (url !== undefined && sameConversation(url, session.url)) continue;
+        // A tab ID can survive a missed navigation event or be reused after
+        // Chrome restarts. A different page cannot inherit that ownership.
+        const blocker = url && blockerFromUrl(url);
+        if (blocker && a.state === 'needs_attention' && a.attention === blocker) continue;
+        const next: SessionTabAssociation = {
+          ...a, owned: false, state: a.state === 'needs_attention' ? a.state : 'missing', updatedAt: this.now(),
+        };
         delete next.tabId;
+        if (a.state !== 'needs_attention') {
+          const replacements = [...live].filter(([, candidate]) => sameConversation(candidate, session.url));
+          const replacement = replacements.length === 1 ? replacements[0] : undefined;
+          const claimed = replacement && Object.values(s.associations).some((other) => other !== a && other.tabId === replacement[0]);
+          if (replacement && !claimed) {
+            next.tabId = replacement[0];
+            next.state = 'open';
+          } else if (url !== undefined) {
+            next.state = 'needs_attention';
+            next.attention = blocker || 'unexpected_navigation';
+            noticed.push([a.projectId, a.sessionId, next.attention]);
+          }
+        }
         s.associations[key] = next;
         changed = true;
         continue;
@@ -689,14 +708,13 @@ export class SessionTabService {
       const previous: PreviousSessionTab[] = [...(a.previous ?? [])];
       if (a.tabId !== undefined) previous.push({ ref: a.ref, tabId: a.tabId, owned: a.owned, ...(a.generation !== undefined && { generation: a.generation }) });
       // A tab already showing the new conversation (typically the one the owner created it in) is adopted, never owned.
-      openTabs ??= (await this.d.tabs.list().catch(() => [])).map((t) => ({ id: t.id, url: t.url }));
-      const matches = openTabs.filter((t) => sameConversation(t.url, session.url));
+      const matches = [...(await readTabs() ?? [])].filter(([, url]) => sameConversation(url, session.url));
       const adopt = matches.length === 1 ? matches[0] : undefined;
       s.associations[key] = {
         projectId: a.projectId,
         sessionId: a.sessionId,
         ref,
-        ...(adopt && { tabId: adopt.id }),
+        ...(adopt && { tabId: adopt[0] }),
         owned: false,
         state: adopt ? 'open' : 'missing',
         generation: session.generation,
@@ -705,6 +723,7 @@ export class SessionTabService {
       };
     }
     if (changed) await this.write(s);
+    this.notifyAttention(noticed);
   }
 
   /** chrome.tabs.onRemoved: the session's tab is gone. */
@@ -768,15 +787,19 @@ export class SessionTabService {
         if (became) noticed.push([a.projectId, a.sessionId, attention, configured && a.ref === conversationRef(configured) ? { tabId, url } : undefined]);
       }
       if (changed) await this.write(s);
-      // After the state is stored: a running loop pauses before it types into this session (#66).
-      for (const notice of noticed) {
-        try {
-          this.d.onAttention?.(...notice);
-        } catch {
-          /* the loop re-checks the page before typing anyway */
-        }
-      }
+      this.notifyAttention(noticed);
     });
+  }
+
+  private notifyAttention(noticed: Parameters<NonNullable<SessionTabServiceDeps['onAttention']>>[]): void {
+    // Notify only after the new state is stored; send paths also inspect before typing.
+    for (const notice of noticed) {
+      try {
+        this.d.onAttention?.(...notice);
+      } catch {
+        /* the loop re-checks the page before typing anyway */
+      }
+    }
   }
 
   /* ----------------------------- tab control centre ----------------------------- */

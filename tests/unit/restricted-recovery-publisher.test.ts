@@ -145,6 +145,27 @@ describe('restricted recovery publisher (#326)', () => {
     assert.equal(f.writes.length, 0);
   });
 
+  it('holds a recorded recovery if the destination moves before the write', async () => {
+    const f = fixture(), b = await f.batch('fixture-project-a', 1);
+    const x = f.input(b, 0);
+    const target = b.scope.submissionFolders[b.outstanding[0]!.researcherId]!;
+    const result = await recoverExactDelivery(f.ports, {
+      ...x,
+      persist: async (intent) => {
+        await x.persist(intent);
+        f.set('fixture-unrelated', 'Unrelated', [], FOLDER_MIME);
+        f.files.get(target)!.parents = ['fixture-unrelated'];
+      },
+    });
+    assert.equal(result.status, 'held');
+    assert.match(result.message, /destination changed after recording intent/);
+    assert.equal(f.intents.size, 1);
+    assert.deepEqual(f.writes, []);
+    f.files.get(target)!.parents = [b.scope.rootFolderId];
+    assert.equal((await recoverExactDelivery(f.ports, f.input(b, 0))).status, 'held');
+    assert.deepEqual(f.writes, []);
+  });
+
   it('ends the step without writing when the loop is stopped or its lease is lost at any check before the write', async () => {
     for (const failing of [1, 2, 3]) {
       const f = fixture(), b = await f.batch('fixture-project-a', 1);

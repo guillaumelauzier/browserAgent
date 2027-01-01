@@ -1,6 +1,7 @@
 import { expect, FIXTURE, test } from './fixtures';
 import type { PageSnapshot } from '../../src/shared/types/results';
 import type { ElementTarget } from '../../src/shared/types/actions';
+import { evaluate } from '../../src/qa/journeys/checks';
 
 /**
  * #371: two kinds of page the second set of test sites showed the extension could not use. Real Chromium only: jsdom
@@ -50,10 +51,34 @@ test.describe('controls a page hides from a simple reader', () => {
     expect(await page.title()).toBe('searched');
   });
 
+  test('QA readback distinguishes an enabled radio from a disabled one and from missing evidence', async ({ exec, openFixture }) => {
+    const { page, tabId } = await openFixture('/hidden-controls.html');
+    const read = async () => {
+      const result = await exec({ type: 'snapshot', tabId });
+      expect(result.success).toBe(true);
+      return result.result as PageSnapshot;
+    };
+    const check = { kind: 'element' as const, target: { role: 'radio', name: '10:00' }, disabled: true };
+    const initial = await read();
+    expect(evaluate([check], { snapshot: initial })).toMatchObject({ state: 'unmet', actual: expect.stringContaining('enabled') });
+    const incomplete = { ...initial, elements: initial.elements.map((el) => {
+      if (el.role !== 'radio' || el.name !== '10:00') return el;
+      const copy = { ...el };
+      delete copy.disabled;
+      return copy;
+    }) };
+    expect(evaluate([check], { snapshot: incomplete }).state).toBe('unknown');
+    await page.locator('input[value="10"]').evaluate((el) => { (el as HTMLInputElement).disabled = true; });
+    expect(evaluate([check], { snapshot: await read() }).state).toBe('met');
+    await page.reload();
+    expect(evaluate([check], { snapshot: await read() }).state).toBe('unmet');
+  });
+
   test('a radio button or checkbox drawn by its label can be used; what nobody can see still cannot', async ({ exec, openFixture }) => {
     const { page, tabId } = await openFixture('/hidden-controls.html');
     const listed = ((await exec({ type: 'snapshot', tabId })).result as PageSnapshot).elements;
-    expect(listed.find((e) => e.role === 'radio' && e.name === '10:00')).toMatchObject({ visible: true, checked: false });
+    expect(listed.find((e) => e.role === 'radio' && e.name === '10:00')).toMatchObject({ visible: true, checked: false, disabled: false });
+    expect(listed.find((e) => e.role === 'radio' && e.name === '11:00')).toMatchObject({ visible: true, disabled: true });
     const news = listed.find((e) => e.role === 'checkbox' && e.name === 'Newsletter')!;
     expect(news.box.width).toBeGreaterThan(0);
     for (const name of ['Unseen terms', 'Unlabelled trap', 'Faded offer', 'Transparent button']) expect(listed.map((e) => e.name)).not.toContain(name);

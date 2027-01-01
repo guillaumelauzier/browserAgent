@@ -78,6 +78,8 @@ export interface ExactReplyInput {
   text: string;
   /** Code blocks read from the page, when the page reported them: preferred over fences parsed from `text`. */
   blocks?: readonly ExactCodeBlock[];
+  /** Registry project already selected by the owner, when the loop is linked. */
+  projectId?: string;
 }
 
 export type ExactSource = 'json' | 'code_block' | 'section' | 'numbered';
@@ -165,8 +167,10 @@ function providerOnly(line: string, roster: readonly ExactRosterEntry[]): ExactP
 /** Resolves a reference string from a structured assignment ("Perplexity 01", "gemini", an ID or a label). */
 function resolveField(ref: string, roster: readonly ExactRosterEntry[], provider?: string): Ref[] {
   const t = ref.trim();
-  const exact = roster.find((r) => r.id === t) ?? roster.find((r) => r.label.trim().toLowerCase() === t.toLowerCase());
+  const exact = roster.find((r) => r.id === t);
   if (exact) return [{ key: exact.id, written: t, entry: exact }];
+  const labels = roster.filter((r) => r.label.trim().toLowerCase() === t.toLowerCase());
+  if (labels.length) return labels.map(entry => ({ key: entry.id, written: t, entry }));
   const refs = refsIn(t, roster);
   if (refs.length) return refs;
   // A provider alone names its researcher only when the project has exactly one for that provider.
@@ -234,7 +238,8 @@ export function splitFences(md: string): Segment[] {
 
 const LIST_KEYS = ['assignments', 'prompts', 'research_assignments', 'tasks'];
 const PROMPT_KEYS = ['prompt', 'research_prompt', 'text', 'instructions'];
-const WHO_KEYS = ['researcher', 'researcher_session', 'session', 'researcher_id', 'agent_id', 'assignee', 'target', 'to', 'agent'];
+const ID_KEYS = ['researcher_id', 'agent_id', 'researcherId', 'agentId'];
+const WHO_KEYS = [...ID_KEYS, 'researcher', 'researcher_session', 'session', 'assignee', 'target', 'to', 'agent'];
 
 const isAssignmentList = (v: unknown) => isRecord(v) && LIST_KEYS.some((k) => Array.isArray(v[k]));
 
@@ -248,7 +253,13 @@ export function extractExactPrompts(input: ExactReplyInput, roster: readonly Exa
   const json = structured(text, blocks, input.blocks?.length ? 'page' : 'text');
   if (json.length > 1) return { format: 'none', prompts: [], warnings, error: `The reply contains ${json.length} structured assignment lists; it is not clear which one to use.` };
   if (json.length === 1) {
-    const prompts = fromJson(json[0]!, roster, warnings);
+    if (input.projectId !== undefined && 'project_id' in json[0]! && json[0]!.project_id !== input.projectId) {
+      return { format: 'json', prompts: [], warnings, error: 'The structured reply names a different project. Check the reply in the saved coordinator conversation.' };
+    }
+    const lists = LIST_KEYS.map(k => json[0]![k]).filter(Array.isArray) as unknown[][];
+    if (lists.length !== 1) return { format: 'json', prompts: [], warnings, error: 'The structured reply contains more than one assignment list.' };
+    if (lists[0]!.length > EXACT_LIMITS.maxPrompts) return { format: 'json', prompts: [], warnings, error: `The reply holds ${lists[0]!.length} prompts; at most ${EXACT_LIMITS.maxPrompts} are read from one reply.` };
+    const prompts = fromJson(lists[0]!, roster, warnings);
     if (blocks.length > 1) warnings.push('Structured JSON assignments were found: the other code blocks in the reply were not read as prompts.');
     return finish('json', prompts, warnings, roster);
   }
@@ -285,8 +296,7 @@ function structured(text: string, blocks: Segment[], from: 'page' | 'text'): Rec
   return jsonCandidates(text.trim(), isAssignmentList);
 }
 
-function fromJson(o: Record<string, unknown>, roster: readonly ExactRosterEntry[], warnings: string[]): ExtractedPrompt[] {
-  const list = (LIST_KEYS.map((k) => o[k]).find(Array.isArray) ?? []) as unknown[];
+function fromJson(list: readonly unknown[], roster: readonly ExactRosterEntry[], warnings: string[]): ExtractedPrompt[] {
   return list.map((item, index) => {
     if (!isRecord(item)) return { index, text: '', source: 'json' as const, problem: 'This structured assignment is not an object.' };
     const pk = PROMPT_KEYS.find((k) => typeof item[k] === 'string');
@@ -295,13 +305,28 @@ function fromJson(o: Record<string, unknown>, roster: readonly ExactRosterEntry[
     const provider = typeof item.provider === 'string' ? item.provider : undefined;
     const base: ExtractedPrompt = { index, text: prompt, source: 'json' };
     if (!pk) return { ...base, problem: 'This structured assignment has no prompt text.' };
+    if (PROMPT_KEYS.some(key => typeof item[key] === 'string' && item[key] !== prompt)) return { ...base, problem: 'This structured assignment gives conflicting prompt text.' };
+    if (provider && !/^(?:perplexity|gemini)$/i.test(provider)) return { ...base, problem: 'The assignment names an unsupported provider.' };
+    const ids = ID_KEYS.filter(key => key in item);
+    if (ids.length) {
+      const entry = roster.find(r => r.id === item[ids[0]!]);
+      if (!entry || ids.some(key => item[key] !== entry.id)) return { ...base, problem: 'The assignment must name one exact researcher ID from this project.' };
+      if (provider && entry.provider !== provider.toLowerCase()) return { ...base, problem: 'The researcher ID and provider disagree.' };
+      const aliases = WHO_KEYS.filter(key => !ID_KEYS.includes(key) && typeof item[key] === 'string');
+      if (aliases.some(key => {
+        const refs = resolveField(item[key] as string, roster, provider);
+        return refs.length !== 1 || refs[0]?.entry?.id !== entry.id;
+      })) return { ...base, problem: 'The researcher ID and other assignment references disagree.' };
+      return { ...base, identifier: entry.id, researcherId: entry.id };
+    }
     if (!wk) {
       // `{ "provider": "gemini", "session": 3 }`-style numbers.
       const n = [item.session, item.researcher, item.number, item.index].find((v) => typeof v === 'number');
       if (provider && typeof n === 'number') return mapRefs(base, resolveField(String(n), roster, provider));
       return { ...base, problem: 'This structured assignment does not name a researcher.' };
     }
-    const who = (item[wk] as string).slice(0, EXACT_LIMITS.maxIdentifierChars);
+    const who = item[wk] as string;
+    if (who.length > EXACT_LIMITS.maxIdentifierChars) return { ...base, problem: 'The assignment researcher reference is too long.' };
     const refs = resolveField(who, roster, provider);
     if (refs.length === 1 && provider && refs[0]!.entry && refs[0]!.entry.provider !== provider.toLowerCase() && /^(perplexity|gemini)$/i.test(provider)) {
       warnings.push(`Assignment ${index + 1} names ${who} but provider "${provider}".`);

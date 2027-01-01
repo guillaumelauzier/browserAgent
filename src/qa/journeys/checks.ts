@@ -100,12 +100,8 @@ function one(c: JourneyCheck, view: JourneyView, before: ReadonlyMap<string, num
   const r = evaluateChecks([c], view, before);
   if (r.ok) return { state: 'met' };
   const actual = clean(r.failed.replace(`expected ${describeCheck(c)}, but `, ''));
-  let unknown = false;
-  if (c.kind === 'url') unknown = view.url === undefined;
-  else if (c.kind === 'title') unknown = view.snapshot === undefined && view.title === undefined;
-  else if (!view.snapshot || (c.added !== undefined && !before.has(JSON.stringify(c.target)))) unknown = true;
-  // Elements left out of the snapshot: none found, or not countable, proves nothing. Seeing one that must be absent does.
-  else if (view.snapshot.truncated) unknown = c.absent ? matching(view.snapshot, c.target).length === 0 : c.count !== undefined || c.added !== undefined || matching(view.snapshot, c.target).length === 0;
+  const unknown = r.unknown || (c.kind === 'url' && view.url === undefined)
+    || (c.kind === 'title' && view.snapshot === undefined && view.title === undefined);
   return { state: unknown ? 'unknown' : 'unmet', expected, actual };
 }
 

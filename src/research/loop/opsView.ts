@@ -4,7 +4,8 @@
  * after a restart and never depends on transient UI state.
  */
 import { capability } from './capabilities';
-import { deriveResearchers, type ResearcherOverview } from './overview';
+import type { RegistryProject } from '../orchestration/registry';
+import { deriveResearchers, type OverviewContext, type ResearcherOverview } from './overview';
 import { LOOP_AGENTS, SESSION_LABEL, type AssignmentStatus, type CapabilityKind, type CapabilityState, type ChatTurn, type LoopProjectDetail, type LoopSessionKey, type LoopStatus } from './types';
 
 export type SessionOpsState = 'disabled' | 'idle' | 'sending' | 'waiting_reply' | 'needs_user' | 'blocked' | 'cooldown';
@@ -53,11 +54,12 @@ export interface OpsView {
 
 const NEEDS_USER: readonly ChatTurn['state'][] = ['uncertain', 'failed', 'timed_out'];
 
-export function deriveOps(d: LoopProjectDetail, now: number, staleAfterMs = 10 * 60_000): OpsView {
+export function deriveOps(d: LoopProjectDetail, now: number, staleAfterMs = 10 * 60_000, pool?: RegistryProject, context?: OverviewContext): OpsView {
   const p = d.project;
   const round = d.rounds.find((r) => r.id === p.currentRoundId);
   const current = round ? d.assignments.filter((a) => a.roundId === round.id) : [];
-  const sessions: SessionOps[] = (['coordinator', ...LOOP_AGENTS] as LoopSessionKey[]).map((session) => {
+  const keys: LoopSessionKey[] = p.orchestration ? ['coordinator'] : ['coordinator', ...LOOP_AGENTS];
+  const sessions: SessionOps[] = keys.map((session) => {
     const caps: SessionOps['capabilities'] = {};
     for (const k of ['drive_publish', 'session_access', 'quota', 'ui'] as CapabilityKind[]) {
       const c = capability(p, session, k);
@@ -96,11 +98,11 @@ export function deriveOps(d: LoopProjectDetail, now: number, staleAfterMs = 10 *
   const lastActivityAt = Math.max(p.updatedAt, ...d.turns.map((t) => t.updatedAt), ...d.events.map((e) => e.at));
 
   return {
-    coordinatorGeneration: 1,
+    coordinatorGeneration: pool?.coordinator.active.generation ?? p.coordinatorGeneration ?? 1,
     status: p.status,
     mode: p.autoContinue ? { kind: 'continuous', ...(p.autoContinueLimit !== undefined && { limit: p.autoContinueLimit }), started: p.autoRoundsStarted ?? 0 } : { kind: 'one_wave', started: p.autoRoundsStarted ?? 0 },
     sessions,
-    researchers: deriveResearchers(d, now),
+    researchers: deriveResearchers(d, now, pool, context),
     ...(round && {
       wave: {
         seq: round.seq,

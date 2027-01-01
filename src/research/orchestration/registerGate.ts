@@ -26,6 +26,7 @@
  */
 import type { DriveFileMeta } from '../../integrations/google-drive/DriveClient';
 import { AgentError, toActionError } from '../../shared/types/results';
+import { isRecord, jsonCandidates } from '../delegation';
 import { EVIDENCE_ID_RE } from './assignmentProtocol';
 import { recheckReceipt, walkAncestry, RECEIPT_LIMITS, type DeliveryReceipt, type DriveReadPort } from './deliveryReceipt';
 import type { RegistryDriveMapping } from './registry';
@@ -142,7 +143,10 @@ export function parseRegister(values: readonly (readonly string[])[]): ParsedReg
  * file names, links, fingerprints or document text), so nothing private
  * leaves beyond the opaque Drive file IDs the coordinator must record.
  */
-export function receiptsMessage(projectId: string, waveId: string, receipts: readonly DeliveryReceipt[]): string {
+const RECEIPT_ACK = 'coordinator_receipts_ack';
+const RECEIPT_ACK_INSTRUCTION = 'Reply with this exact acknowledgement JSON after updating the register:';
+
+export function receiptsMessage(projectId: string, waveId: string, receipts: readonly DeliveryReceipt[], opts?: { requireAcknowledgement?: boolean }): string {
   const payload = {
     type: 'verified_receipts',
     project_id: projectId,
@@ -152,10 +156,25 @@ export function receiptsMessage(projectId: string, waveId: string, receipts: rea
   return [
     `Verified deliveries for wave ${waveId}: each document below was checked independently in Google Drive.`,
     `Integrate exactly these evidence IDs into the master register (columns: ${REGISTER_COLUMNS.join(', ')}), one row per evidence ID${REGISTER_OPTIONAL_COLUMNS.map((c) => `; if the register has a ${c} column, write ${projectId} in it on every row`).join('')}, appending only — do not delete or rewrite earlier rows. Do not add rows for anything not listed. Reply when the register is updated; "Next" stays blocked until it is verified.`,
+    ...(opts?.requireAcknowledgement ? [`${RECEIPT_ACK_INSTRUCTION} ${JSON.stringify({ type: RECEIPT_ACK, project_id: projectId, wave_id: waveId, status: 'integrated' })}`] : []),
     '```json',
     JSON.stringify(payload, null, 2),
     '```',
   ].join('\n');
+}
+
+/** Old persisted receipt prompts did not request an acknowledgement and still use the independent register gate. */
+export function receiptAcknowledgementProblem(turn: { text: string; reply?: string; replyBlocks?: readonly { text: string }[] }, projectId: string, waveId: string): boolean {
+  if (!turn.text.includes(RECEIPT_ACK_INSTRUCTION)) return false;
+  const isAck = (value: unknown) => isRecord(value) && value.type === RECEIPT_ACK;
+  const text = turn.reply ?? '';
+  if (text.length > 10_000 || turn.replyBlocks?.some(block => block.text.length > 10_000)) return true;
+  const inBody = jsonCandidates(text.trim(), isAck);
+  // The rendered block and text normally mirror one another. Within either
+  // source a second object is ambiguous even if it is byte-for-byte identical.
+  const inBlocks = turn.replyBlocks?.flatMap(block => jsonCandidates(block.text.trim(), isAck)) ?? [];
+  if (inBody.length > 1 || inBlocks.length > 1 || (!inBody.length && !inBlocks.length)) return true;
+  return [...inBody, ...inBlocks].some(ack => ack.project_id !== projectId || ack.wave_id !== waveId || ack.status !== 'integrated');
 }
 
 export interface RegisterGateInput {

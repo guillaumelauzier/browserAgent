@@ -6,18 +6,16 @@
  */
 import type { ChatPlatformId } from '../../../shared/types/messages';
 import type { CapabilityRecord } from '../../loop/types';
-import { parseDeliveryReport, type DeliveryReportV2 } from '../assignmentProtocol';
+import { readBoundDeliveryReport, type DeliveryReportBinding, type DeliveryReportV2 } from '../assignmentProtocol';
 import { platformName } from './common';
 import type { AdapterState } from './types';
 
 /** Researcher replies above this length are not searched for a receipt. */
 export const MAX_RECEIPT_REPLY_CHARS = 500_000;
 
-export interface ReceiptExpectation {
-  assignmentId: string;
+export interface ReceiptExpectation extends DeliveryReportBinding {
   /** The stable researcher ID the assignment was dispatched to. */
   agentId: string;
-  waveId?: string;
 }
 
 export type ReceiptResult =
@@ -32,11 +30,9 @@ export type ReceiptResult =
 export function extractReceipt(reply: string, expect: ReceiptExpectation): ReceiptResult {
   if (!reply?.trim()) return { kind: 'none', reason: 'The reply is empty.' };
   if (reply.length > MAX_RECEIPT_REPLY_CHARS) return { kind: 'rejected', reason: 'The reply is too long to search for a receipt.' };
-  const report = parseDeliveryReport(reply, expect.assignmentId);
-  if (!report) return { kind: 'none', reason: `The reply has no delivery receipt for assignment ${expect.assignmentId}.` };
-  if (report.agentId && report.agentId !== expect.agentId) return { kind: 'rejected', reason: `The receipt for ${expect.assignmentId} names another researcher.` };
-  if (expect.waveId && report.waveId && report.waveId.toLowerCase() !== expect.waveId.toLowerCase()) return { kind: 'rejected', reason: `The receipt for ${expect.assignmentId} names another wave.` };
-  return { kind: 'receipt', report };
+  const result = readBoundDeliveryReport(reply, expect);
+  if (result.kind === 'receipt' || result.kind === 'rejected') return result;
+  return { kind: 'none', reason: 'The reply has no receipt for the assigned research.' };
 }
 
 /** "Cannot access Drive" in a researcher reply (also read by ../deliveryBlockers.ts). */
