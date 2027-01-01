@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { detectLocalProvider, probeProvider } from '../../src/agent/providers/localProviders';
+import { clearInstalledModelsCache, detectLocalProvider, installedOllamaModels, probeProvider } from '../../src/agent/providers/localProviders';
 import { testProvider } from '../../src/agent/providers/providerFactory';
 
 /** A fake local server: maps "METHOD path" to a JSON reply; unknown paths 404. Records every call. */
@@ -29,6 +29,26 @@ describe('local provider detection (M8)', () => {
 
 describe('local provider probe (M8)', () => {
   const ollamaUrl = 'http://localhost:11434/v1';
+
+  it('shares an installed-model lookup and prevents an invalidated response from overwriting the next one', async () => {
+    clearInstalledModelsCache();
+    let resolveOld!: (res: Response) => void;
+    const old = new Promise<Response>((resolve) => { resolveOld = resolve; });
+    let queries = 0;
+    const fetchOld = () => { queries++; return old; };
+    const initial = installedOllamaModels(ollamaUrl, fetchOld);
+    const concurrent = installedOllamaModels(ollamaUrl, fetchOld);
+    expect(queries).toBe(1);
+    clearInstalledModelsCache();
+    const fresh = server({ 'GET /api/tags': { body: { models: [{ name: 'fresh:latest' }] } } });
+    expect(await installedOllamaModels(ollamaUrl, fresh.fetchFn)).toEqual(new Set(['fresh:latest']));
+    resolveOld(new Response(JSON.stringify({ models: [{ name: 'old:latest' }] })));
+    expect(await initial).toEqual(new Set(['old:latest']));
+    expect(await concurrent).toEqual(new Set(['old:latest']));
+    expect(await installedOllamaModels(ollamaUrl, fresh.fetchFn)).toEqual(new Set(['fresh:latest']));
+    expect(fresh.calls).toEqual(['GET /api/tags']);
+    clearInstalledModelsCache();
+  });
 
   it('Ollama: model installed with tools and its context length', async () => {
     const s = server({

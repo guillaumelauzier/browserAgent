@@ -195,6 +195,26 @@ function fakeBuild(fail: Record<string, unknown> = {}) {
 }
 
 describe('withModelRouting', () => {
+  it('skips discovery when the configured model serves the requested phase', async () => {
+    const { build, seen } = fakeBuild();
+    let discoveries = 0;
+    const p = withModelRouting(cfg, build, { settings: () => ({ enabled: true, profile: 'balanced', qualification: ALL_PASS }), installed: async () => (discoveries++, ALL) });
+    await p.complete({ messages: [], route: ctx('plan', { complexity: 'complex' }) });
+    expect(seen.map((s) => s.model)).toEqual(['qwen3:8b']);
+    expect(discoveries).toBe(0);
+  });
+
+  it('cancels a request waiting on discovery without sending a prompt', async () => {
+    const { build, seen } = fakeBuild();
+    const stop = new AbortController();
+    const p = withModelRouting(cfg, build, {
+      settings: () => ({ enabled: true, profile: 'balanced', qualification: ALL_PASS }),
+      installed: async () => { stop.abort(); return new Promise(() => {}); },
+    });
+    await expect(p.complete({ messages: [], route: ctx('decide'), signal: stop.signal })).rejects.toMatchObject({ details: { cancelled: true } });
+    expect(seen).toEqual([]);
+  });
+
   it('a request without route, or with routing off, goes to the configured model and never asks for the installed set', async () => {
     const { build, seen } = fakeBuild();
     let asked = 0;
@@ -220,7 +240,9 @@ describe('withModelRouting', () => {
     const { build, seen } = fakeBuild({ 'qwen3:4b': new AgentError('MODEL_ERROR', 'Model provider returned HTTP 500.', true, { status: 500, reason: 'http' }) });
     const chosen: RouteChoice[] = [];
     const p = withModelRouting(cfg, build, { settings: () => ({ enabled: true, profile: 'balanced', qualification: ALL_PASS }), installed: async () => ALL });
-    expect((await p.complete({ messages: [], route: ctx('decide'), onRouted: (c) => chosen.push(c) })).message.content).toBe('qwen3:8b');
+    expect(await p.complete({ messages: [], route: ctx('decide'), onRouted: (c) => chosen.push(c) })).toMatchObject({
+      message: { content: 'qwen3:8b' }, attempts: { retries: 1, timeouts: 0 },
+    });
     expect(chosen.map((c) => [c.model, c.rationale])).toEqual([
       ['qwen3:4b', 'role_model'],
       ['qwen3:8b', 'load_failed'],

@@ -394,10 +394,12 @@ export async function listLocalModels(baseUrl: string, fetchFn: ProbeFetch = (u,
 export const INSTALLED_MODELS_TTL_MS = 60_000;
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 const installedCache = new Map<string, { at: number; models: ReadonlySet<string> }>();
+const installedRequests = new Map<string, Promise<ReadonlySet<string> | undefined>>();
 
 /** Tests only. */
 export function clearInstalledModelsCache(): void {
   installedCache.clear();
+  installedRequests.clear();
 }
 
 /**
@@ -412,9 +414,18 @@ export async function installedOllamaModels(baseUrl: string, fetchFn: ProbeFetch
   const now = options.now ?? Date.now();
   const hit = installedCache.get(local.origin);
   if (hit && now - hit.at < (options.ttlMs ?? INSTALLED_MODELS_TTL_MS)) return hit.models;
-  const tags = await getJson(fetchFn, `${local.origin}/api/tags`, options.timeoutMs ?? 2_000);
-  if (failed(tags) || tags.status >= 400 || !isObj(tags.body) || !Array.isArray(tags.body.models)) return undefined;
-  const models = new Set(tags.body.models.filter(isObj).flatMap((m) => (typeof m.name === 'string' ? [m.name] : typeof m.model === 'string' ? [m.model] : [])));
-  installedCache.set(local.origin, { at: now, models });
-  return models;
+  const pending = installedRequests.get(local.origin);
+  if (pending) return pending;
+  const request = getJson(fetchFn, `${local.origin}/api/tags`, options.timeoutMs ?? 2_000).then((tags) => {
+    if (failed(tags) || tags.status >= 400 || !isObj(tags.body) || !Array.isArray(tags.body.models)) return undefined;
+    const models = new Set(tags.body.models.filter(isObj).flatMap((m) => (typeof m.name === 'string' ? [m.name] : typeof m.model === 'string' ? [m.model] : [])));
+    if (installedRequests.get(local.origin) === request) installedCache.set(local.origin, { at: now, models });
+    return models;
+  });
+  installedRequests.set(local.origin, request);
+  try {
+    return await request;
+  } finally {
+    if (installedRequests.get(local.origin) === request) installedRequests.delete(local.origin);
+  }
 }

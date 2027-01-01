@@ -24,6 +24,7 @@
  */
 import type { ModelProviderConfig } from '../types';
 import { detectLocalProvider } from './localProviders';
+import { untilAborted } from './OpenAICompatibleProvider';
 import { keepAliveValue, type NativeRuntime } from './OllamaNativeProvider';
 
 /** Hosts a warm-up may reach, as `URL.hostname` spells them (PERF-23's loopback list). */
@@ -46,6 +47,7 @@ export const WARM_UP_DEBOUNCE_MS = 30_000;
 const EXPIRY_MARGIN_MS = 60_000;
 /** Loading a large model from disk can take a while. */
 const WARM_UP_TIMEOUT_MS = 120_000;
+const STATUS_TIMEOUT_MS = 2_000;
 
 export type WarmUpReason =
   | 'disabled'
@@ -80,7 +82,7 @@ const sameModel = (a: string, b: string) => a === b || a === `${b}:latest` || b 
 
 export class ModelWarmUp {
   private lastAttempt = new Map<string, number>();
-  private lastLoaded = new Map<string, number>();
+  private residentUntil = new Map<string, number>();
   private inFlight?: Promise<WarmUpOutcome>;
 
   constructor(private readonly d: WarmUpDeps) {}
@@ -109,13 +111,14 @@ export class ModelWarmUp {
     const t = now();
     const last = this.lastAttempt.get(key);
     if (last !== undefined && t - last < WARM_UP_DEBOUNCE_MS) return { sent: false, reason: 'debounced' };
-    const loadedAt = this.lastLoaded.get(key);
-    if (loadedAt !== undefined && t - loadedAt < profile.keepAliveMinutes * 60_000 - EXPIRY_MARGIN_MS) return { sent: false, reason: 'already_loaded' };
+    const residentUntil = this.residentUntil.get(key);
+    if (residentUntil !== undefined && residentUntil - t > EXPIRY_MARGIN_MS) return { sent: false, reason: 'already_loaded' };
     this.lastAttempt.set(key, t);
     const fetchFn = this.d.fetchFn ?? ((u, i) => fetch(u, i));
 
-    if (await this.loadedWithContext(fetchFn, local.origin, config.model, profile.numCtx, t)) {
-      this.lastLoaded.set(key, t);
+    const expires = await this.loadedWithContext(fetchFn, local.origin, config.model, profile.numCtx);
+    if (expires !== undefined && expires - now() > EXPIRY_MARGIN_MS) {
+      this.residentUntil.set(key, expires);
       return { sent: false, reason: 'already_loaded' };
     }
     const ctrl = new AbortController();
@@ -123,17 +126,17 @@ export class ModelWarmUp {
     try {
       // Fixed body: no messages, so nothing from a page or the user can be in it.
       const body = { model: config.model, messages: [] as never[], keep_alive: keepAliveValue(profile.keepAliveMinutes), options: { num_ctx: profile.numCtx }, stream: false };
-      const res = await fetchFn(`${local.origin}/api/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), redirect: 'manual', signal: ctrl.signal });
-      const text = await res.text().catch(() => '');
-      if (!res.ok) return { sent: true, reason: 'http_error' };
-      let json: unknown;
-      try {
-        json = JSON.parse(text);
-      } catch {
+      const res = await untilAborted(fetchFn(`${local.origin}/api/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), redirect: 'manual', signal: ctrl.signal }), ctrl.signal);
+      if (!res.ok) {
+        void res.body?.cancel().catch(() => undefined);
         return { sent: true, reason: 'http_error' };
       }
-      this.lastLoaded.set(key, now());
-      const load = isObj(json) && typeof json.load_duration === 'number' && json.load_duration >= 0 ? json.load_duration / 1e6 : undefined;
+      const json: unknown = await untilAborted(res.json(), ctrl.signal);
+      if (!isObj(json) || json.done !== true || json.done_reason !== 'load' || typeof json.model !== 'string' || !sameModel(json.model, config.model)) {
+        return { sent: true, reason: 'failed' };
+      }
+      this.residentUntil.set(key, now() + profile.keepAliveMinutes * 60_000);
+      const load = typeof json.load_duration === 'number' && json.load_duration >= 0 ? json.load_duration / 1e6 : undefined;
       return { sent: true, reason: 'loaded', ...(load !== undefined && { loadMs: load }) };
     } catch {
       return { sent: true, reason: 'failed' };
@@ -142,20 +145,25 @@ export class ModelWarmUp {
     }
   }
 
-  /** `/api/ps`: the model is loaded with this context and stays loaded for more than a minute. */
-  private async loadedWithContext(fetchFn: NonNullable<WarmUpDeps['fetchFn']>, origin: string, model: string, numCtx: number, t: number): Promise<boolean> {
+  /** Server-reported expiry for a model resident in the requested context. */
+  private async loadedWithContext(fetchFn: NonNullable<WarmUpDeps['fetchFn']>, origin: string, model: string, numCtx: number): Promise<number | undefined> {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), STATUS_TIMEOUT_MS);
     try {
-      const res = await fetchFn(`${origin}/api/ps`, { method: 'GET', redirect: 'manual' });
-      if (!res.ok) return false;
-      const body = (await res.json()) as unknown;
-      if (!isObj(body) || !Array.isArray(body.models)) return false;
-      const m = body.models.find((x) => isObj(x) && (sameModel(String(x.name ?? ''), model) || sameModel(String(x.model ?? ''), model)));
-      if (!isObj(m)) return false;
-      if (typeof m.context_length === 'number' && m.context_length !== numCtx) return false;
-      const expires = typeof m.expires_at === 'string' ? Date.parse(m.expires_at) : Number.NaN;
-      return Number.isFinite(expires) && expires - t > EXPIRY_MARGIN_MS;
-    } catch {
-      return false;
+      const res = await untilAborted(fetchFn(`${origin}/api/ps`, { method: 'GET', redirect: 'manual', signal: ctrl.signal }), ctrl.signal);
+      if (!res.ok) {
+        void res.body?.cancel().catch(() => undefined);
+        return;
+      }
+      const body: unknown = await untilAborted(res.json(), ctrl.signal);
+      if (!isObj(body) || !Array.isArray(body.models)) return;
+      const match = body.models.find((m) => isObj(m) && m.context_length === numCtx &&
+        (sameModel(String(m.name ?? ''), model) || sameModel(String(m.model ?? ''), model)));
+      if (!isObj(match) || typeof match.expires_at !== 'string') return;
+      const expires = Date.parse(match.expires_at);
+      return Number.isFinite(expires) ? expires : undefined;
+    } finally {
+      clearTimeout(timer);
     }
   }
 }

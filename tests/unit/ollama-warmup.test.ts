@@ -2,19 +2,19 @@
  * Warm-up on panel open (#174 PERF-16): a fake fetch records every request.
  * Mock results only: no Ollama runs here.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ModelWarmUp, WARM_UP_DEBOUNCE_MS, isLoopbackUrl, type WarmUpDeps } from '../../src/agent/providers/warmUp';
 import { PROFILE_DEFAULTS, resolveProfile } from '../../src/agent/perf/profiles';
 
 const CANARY = 'SYNTHETIC-PAGE-CANARY-0000';
 
-function setup(o: { baseUrl?: string; model?: string; profile?: Partial<ReturnType<typeof resolveProfile>>; ps?: unknown; chatStatus?: number } = {}) {
+function setup(o: { baseUrl?: string; model?: string; profile?: Partial<ReturnType<typeof resolveProfile>>; ps?: unknown; chatStatus?: number; chat?: unknown } = {}) {
   const sent: { url: string; init: RequestInit; body?: unknown }[] = [];
   let t = 1_000_000;
   const fetchFn: NonNullable<WarmUpDeps['fetchFn']> = async (url, init) => {
     sent.push({ url, init, ...(init.body !== undefined && { body: JSON.parse(String(init.body)) as unknown }) });
     if (url.endsWith('/api/ps')) return new Response(JSON.stringify(o.ps ?? { models: [] }), { headers: { 'content-type': 'application/json' } });
-    return new Response(JSON.stringify({ model: 'qwen3:8b', message: { role: 'assistant', content: '' }, done: true, done_reason: 'load', load_duration: 3_500_000_000 }), { status: o.chatStatus ?? 200, headers: { 'content-type': 'application/json' } });
+    return new Response(JSON.stringify(o.chat ?? { model: 'qwen3:8b', message: { role: 'assistant', content: '' }, done: true, done_reason: 'load', load_duration: 3_500_000_000 }), { status: o.chatStatus ?? 200, headers: { 'content-type': 'application/json' } });
   };
   const w = new ModelWarmUp({
     getConfig: async () => ({ baseUrl: o.baseUrl ?? 'http://127.0.0.1:11434/v1', model: o.model ?? 'qwen3:8b' }),
@@ -90,6 +90,37 @@ describe('model warm-up on panel open (PERF-16)', () => {
         throw new TypeError('connection refused');
       },
     });
-    expect(await w.onPanelOpen()).toEqual({ sent: true, reason: 'failed' });
+    expect(await w.onPanelOpen()).toEqual({ sent: false, reason: 'failed' });
+  });
+
+  it('uses the observed expiry and never caches an unconfirmed load', async () => {
+    const observed = setup({ ps: { models: [{ name: 'qwen3:8b', context_length: 8192, expires_at: new Date(1_120_000).toISOString() }] } });
+    expect((await observed.w.onPanelOpen()).reason).toBe('already_loaded');
+    observed.advance(65_000);
+    expect((await observed.w.onPanelOpen()).reason).toBe('loaded');
+
+    const malformed = setup({ chat: { model: 'qwen3:8b', done: true } });
+    expect((await malformed.w.onPanelOpen()).reason).toBe('failed');
+    malformed.advance(WARM_UP_DEBOUNCE_MS + 1);
+    expect((await malformed.w.onPanelOpen()).reason).toBe('failed');
+    expect(malformed.sent.filter((s) => s.url.endsWith('/api/chat'))).toHaveLength(2);
+  });
+
+  it('stops a hung residence check at its deadline without starting a load', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchFn = vi.fn<NonNullable<WarmUpDeps['fetchFn']>>(() => new Promise(() => {}));
+      const w = new ModelWarmUp({
+        getConfig: async () => ({ baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen3:8b' }),
+        getProfile: async () => resolveProfile(undefined),
+        fetchFn,
+      });
+      const outcome = w.onPanelOpen();
+      await vi.advanceTimersByTimeAsync(2_001);
+      expect(await outcome).toEqual({ sent: false, reason: 'failed' });
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

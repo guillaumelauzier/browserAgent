@@ -4,7 +4,7 @@
  * only. Fetch fakes with synthetic numbers; no live server, not certification.
  */
 import { providerEscalation } from '../../src/agent/recovery/RecoverySupervisor';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { OpenAICompatibleProvider, type FetchFn } from '../../src/agent/providers/OpenAICompatibleProvider';
 import { tokensPerSecond } from '../../src/agent/perf/performanceSummary';
 import type { ModelProviderConfig, ServerCallMetrics } from '../../src/agent/types';
@@ -48,6 +48,21 @@ function expectLlamaCppFigures(m: ServerCallMetrics | undefined) {
 }
 
 describe('llama.cpp timings reach the call record (PERF-22)', () => {
+  it('times out a 503 whose body never finishes without resending the request', async () => {
+    vi.useFakeTimers();
+    try {
+      const { bodies, fetchFn } = recording(() => new Response(new ReadableStream(), { status: 503 }));
+      const p = new OpenAICompatibleProvider({ ...cfg(LLAMACPP_URL), timeoutMs: 200 }, undefined, fetchFn, 2, false);
+      const settled = expect(p.complete({ messages: [{ role: 'user', content: 'Synthetic question' }] }))
+        .rejects.toMatchObject({ code: 'MODEL_ERROR', details: { timeout: { limit: 'total' } } });
+      await vi.advanceTimersByTimeAsync(201);
+      await settled;
+      expect(bodies).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a JSON answer: prompt_n + cache_n, prompt_ms, predicted_n, predicted_ms, cache_n; usage filled from them', async () => {
     const { fetchFn } = recording(() => json({ choices: [{ finish_reason: 'stop', message: ANSWER }], timings: TIMINGS }));
     const res = await new OpenAICompatibleProvider(cfg(LLAMACPP_URL), undefined, fetchFn, 0).complete({ messages: [{ role: 'user', content: 'Synthetic question' }] });
