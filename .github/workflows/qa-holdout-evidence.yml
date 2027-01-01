@@ -1,0 +1,64 @@
+name: Audit the frozen holdout evidence
+on:
+  push:
+    branches: [verify/371-final-case-evidence]
+    paths: ['.github/workflows/qa-holdout-evidence.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  evidence:
+    if: github.repository == 'guillaumelauzier/browserAgent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      SOURCE_RUN: 53188261805
+      SOURCE_SHA: c2f90cefd204f4d1d4a1c7c0a696a31efc01ab95
+      CERTIFY_QA_SET: '3'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: c2f90cefd204f4d1d4a1c7c0a696a31efc01ab95
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - name: Fetch and verify the original privacy-scanned artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --name frozen-qa-holdout-replay --dir "$RUNNER_TEMP/holdout"
+          node scripts/privacy-scan.mjs --dist "$RUNNER_TEMP/holdout"
+          node scripts/qa-blind-holdout.mjs verify-replay "$RUNNER_TEMP/holdout"
+      - name: Compare holdout controls and seeded journeys without rescoring
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          const { RUNNER_TEMP, SOURCE_SHA, SOURCE_RUN } = process.env;
+          const dir = join(RUNNER_TEMP, 'holdout');
+          const read = name => JSON.parse(readFileSync(join(dir, name), 'utf8'));
+          const runs = ['mobile', 'desktop'].flatMap(device => read(`findings-${device}.json`).runs);
+          const truth = JSON.parse(readFileSync('tests/e2e/qa-truth-3/answer-key.json', 'utf8'));
+          const pairs = [
+            ['QAT-C-01', 'cedar-library', 'cedar-library-reserve-room-'],
+            ['QAT-C-05', 'kiln-workshop', 'kiln-workshop-enroll-glaze-lab-'],
+            ['QAT-C-08', 'lumen-repairs', 'lumen-repairs-read-existing-ticket-'],
+            ['QAT-C-10', 'meadow-market', 'meadow-market-reserve-box-and-update-pickup-'],
+          ];
+          const report = [];
+          for (const [id, site, prefix] of pairs) {
+            for (const [kind, rev] of Object.entries(truth.revisions[site])) {
+              const selected = runs.filter(r => r.revision === rev && r.project === site && r.journey?.startsWith(prefix) && (id !== 'QAT-C-08' || r.locale === 'fr'));
+              if (selected.length !== (id === 'QAT-C-08' ? 2 : 4)) throw new Error(`Incomplete journey matrix for ${id}`);
+              const records = selected.map(r => ({
+                width: r.width, locale: r.locale, status: ['pass', 'fail', 'uncertain', 'untested'].includes(r.status) ? r.status : 'other',
+                postCount: r.writes.filter(w => w.startsWith('POST ')).length,
+                confirmed: r.findings.filter(f => f.state === 'confirmed' || f.state === 'intermittent').map(f => f.rule).filter(rule => /^[a-z0-9._-]{1,70}$/.test(rule)),
+              }));
+              report.push({id, kind, records});
+            }
+          }
+          console.log(`::notice title=Verified source provenance::${JSON.stringify({run:SOURCE_RUN,commit:SOURCE_SHA,cases:runs.length})}`);
+          for (const item of report) console.log(`::notice title=Frozen journey outcomes::${JSON.stringify(item)}`);
+          JS
