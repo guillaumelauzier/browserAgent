@@ -1940,8 +1940,19 @@ export class ResearchLoopEngine {
         const v2 = a.v2 ?? a.envelope;
         let report = v2 ? undefined : parsePublicationReport(turn.reply ?? '');
         // M03: a JSON receipt, else a Drive link in prose (a pointer only), else a stated blocker.
-        const ptr = readDeliveryPointer(turn, v2?.assignmentId ?? a.researchId, { v2: !!v2, hasJsonReport: !!report });
+        const ptr = readDeliveryPointer(turn, v2?.assignmentId ?? a.researchId, {
+          v2: !!v2,
+          hasJsonReport: !!report,
+          ...(v2 && { binding: { waveId: v2.waveId, ...(a.v2 && { agentId: a.v2.agentId }) } }),
+        });
         delete a.deliveryHold;
+        if (ptr.problem) {
+          if (v2) delete v2.report;
+          delete a.report;
+          a.verification.startedAt = this.now();
+          a.verification.nextAt = this.now();
+          return set('waiting_for_publication', ptr.problem, 'warning', `${who}: ${ptr.problem} Checking the assigned Google Drive folder independently.`);
+        }
         if (v2 && ptr.report) {
           v2.report = ptr.report;
           report = legacyReport(ptr.report);
@@ -2137,7 +2148,7 @@ export class ResearchLoopEngine {
         ...(detail.rounds.find((x) => x.id === a.roundId)?.wave?.baseline && { baseline: detail.rounds.find((x) => x.id === a.roundId)!.wave!.baseline! }),
         // Package parts of this project's other assignments count as claimed too (one file proves one assignment).
         claimed: [...claimed, ...detail.assignments.filter((x) => x.id !== a.id).flatMap((x) => x.v2?.package?.parts.map((y) => y.fileId) ?? [])],
-        references: turn ? readDeliveryPointer(turn, a.v2.assignmentId, { v2: true }).references : [],
+        references: turn ? readDeliveryPointer(turn, a.v2.assignmentId, { v2: true, binding: { agentId: a.v2.agentId, waveId: a.v2.waveId } }).references : [],
         sheets: this.orch().sheets,
         now: this.now(),
       });

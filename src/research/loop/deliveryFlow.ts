@@ -13,11 +13,11 @@
  * Every outcome other than "complete" is a hold for the owner. Nothing here
  * writes to Drive or Sheets.
  */
-import { parseDeliveryReport, type DeliveryReportV2 } from '../orchestration/assignmentProtocol';
+import { readBoundDeliveryReport, type DeliveryReportBinding, type DeliveryReportV2 } from '../orchestration/assignmentProtocol';
 import { deliveryBlocker, type DeliveryBlocker } from '../orchestration/deliveryBlockers';
 import { checkPackage, duplicateHold, findDuplicateDocuments, incompleteHold, misplacedFile, misplacedHold, type DeliveryHold, type PackagePart } from '../orchestration/deliveryHolds';
 import type { DeliveryReceipt, DriveReadPort, FolderBaseline } from '../orchestration/deliveryReceipt';
-import { describeReferences, extractDeliveryReferences, parseDeliveryUrl, pointerReport, type DeliveryReference } from '../orchestration/deliveryReferences';
+import { describeReferences, extractDeliveryReferences, fileReferences, parseDeliveryUrl, pointerReport, type DeliveryReference } from '../orchestration/deliveryReferences';
 import type { SheetsReadPort } from '../orchestration/registerGate';
 import { parseDriveFileId } from './identity';
 import type { ChatInspection } from '../../shared/types/messages';
@@ -48,6 +48,8 @@ export interface ReplyPointer {
   references: DeliveryReference[];
   /** The pointer came from a link in prose, not a JSON receipt. */
   freeText: boolean;
+  /** Why a claimed document was not used as a verification pointer. */
+  problem?: string;
   /** A delivery blocker stated in a reply that names no file. */
   blocker?: DeliveryBlocker;
   /** ID-free description of the references, for events. */
@@ -56,18 +58,28 @@ export interface ReplyPointer {
 
 /**
  * What a finished researcher reply points the Drive check at. A JSON receipt
- * wins; without one, the first Google Doc link (else other file link) is the
+ * wins; without one, a unique Google Doc link (else other file link) is the
  * pointer; without either, a stated blocker holds the assignment.
  * `assignmentId` is the v2 assignment ID (v1 assignments pass their research ID
  * and only use `references`/`blocker`).
  */
-export function readDeliveryPointer(turn: Pick<ChatTurn, 'reply' | 'replyLinks'>, assignmentId: string, opts: { v2: boolean; hasJsonReport?: boolean }): ReplyPointer {
+export function readDeliveryPointer(
+  turn: Pick<ChatTurn, 'reply' | 'replyLinks'>, assignmentId: string,
+  opts: { v2: boolean; hasJsonReport?: boolean; binding?: Omit<DeliveryReportBinding, 'assignmentId'> },
+): ReplyPointer {
+  const json = opts.v2 ? readBoundDeliveryReport(turn.reply ?? '', { ...opts.binding, assignmentId }) : undefined;
+  if (json?.kind === 'rejected' || json?.kind === 'other_assignment') {
+    const problem = json.kind === 'rejected' ? json.reason : '[PROVIDER_RECEIPT_UNVERIFIED] The structured receipt names another assignment.';
+    return { references: [], freeText: false, described: 'an unverified structured receipt', problem };
+  }
   const references = extractDeliveryReferences(turn.reply, turn.replyLinks);
   const described = describeReferences(references);
-  const json = opts.v2 ? parseDeliveryReport(turn.reply ?? '', assignmentId) : undefined;
-  if (json || opts.hasJsonReport) return { ...(json && { report: json }), references, freeText: false, described };
+  if (json?.kind === 'receipt' || opts.hasJsonReport) return { ...(json?.kind === 'receipt' && { report: json.report }), references, freeText: false, described };
   const ptr = pointerReport(assignmentId, references);
   if (ptr) return { report: ptr, references, freeText: true, described };
+  if (fileReferences(references).length > 1) {
+    return { references: [], freeText: false, described, problem: '[PROVIDER_RECEIPT_UNVERIFIED] The reply names more than one candidate document.' };
+  }
   const blocker = deliveryBlocker(turn.reply, false);
   return { references, freeText: false, described, ...(blocker && { blocker }) };
 }

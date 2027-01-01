@@ -88,11 +88,14 @@ const looksLikeDelegation = (v: unknown) => isRecord(v) && ('assignments' in v |
  * fenced code blocks, else bare balanced objects. Shared with the research loop
  * (Milestone 7), whose coordinator speaks a different schema.
  */
-export function jsonCandidates(reply: string, accept: (v: unknown) => boolean): Record<string, unknown>[] {
+export function jsonCandidates(reply: string, accept: (v: unknown) => boolean, includeBare = false): Record<string, unknown>[] {
   const whole = tryParse(reply);
   if (accept(whole)) return [whole as Record<string, unknown>];
   const fenced = [...reply.matchAll(/```(?:json|JSON)?[ \t]*\n([\s\S]*?)```/g)].map((m) => tryParse(m[1]!.trim())).filter(accept);
-  return (fenced.length ? fenced : balancedObjects(reply).map(tryParse).filter(accept)) as Record<string, unknown>[];
+  if (!includeBare && fenced.length) return fenced as Record<string, unknown>[];
+  // Strict readers check both forms so a bare object cannot contradict a
+  // fenced object without being noticed. They deduplicate equivalent claims.
+  return [...fenced, ...balancedObjects(reply).map(tryParse).filter(accept)] as Record<string, unknown>[];
 }
 
 /**
