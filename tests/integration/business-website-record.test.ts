@@ -51,9 +51,10 @@ describe('100 synthetic websites', () => {
 
   it('accounts for every fact: added or left out with a reason', () => {
     for (const { site, result } of run.results) {
-      const { leftOut } = put(site.company, result);
+      const { record, leftOut } = put(site.company, result);
       const facts = result.fields.flatMap((f) => f.facts);
-      for (const field of ['address', 'market', 'price', 'vat_number'] as const) expect(leftOut.find((l) => l.field === field)?.count ?? 0).toBe(facts.filter((f) => f.field === field).length);
+      for (const field of ['address', 'price', 'vat_number'] as const) expect(leftOut.find((l) => l.field === field)?.count ?? 0).toBe(facts.filter((f) => f.field === field).length);
+      expect(new Set(record.fields.markets?.map((o) => o.value))).toEqual(new Set(facts.filter((f) => f.field === 'market' && !f.subsidiary).map((f) => f.value)));
       expect(leftOut.filter((l) => l.reason === 'not_accepted' || l.reason === 'other_domain')).toEqual([]);
     }
   });
