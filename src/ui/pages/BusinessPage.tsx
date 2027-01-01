@@ -3,7 +3,7 @@ import type { BusinessResponseMap } from '../../shared/types/businessMessages';
 import type { ExtractRequest } from '../../business/workbench';
 import { request } from '../api/client';
 import { Button, Card, Empty, Field, Input, Select } from '../components/primitives';
-import { humanize, RegistryImport, ReviewDecision } from '../components/business/RegistryReview';
+import { humanize, registryDate, RegistryImport, ReviewDecision } from '../components/business/RegistryReview';
 
 type VentureList = BusinessResponseMap['businessVentures'];
 type Venture = BusinessResponseMap['businessVenture'];
@@ -99,7 +99,7 @@ export function BusinessPage() {
       <form onSubmit={add}>
         <Field label="Company name"><Input name="name" maxLength={120} required /></Field>
         <Field label="Approved company homepage"><Input name="address" type="url" required /></Field>
-        <Field label="Country code" hint="Optional, for example FR or CA."><Input name="country" maxLength={2} /></Field>
+        <Field label="Company country code" hint="Optional, for example FR or CA."><Input aria-label="Company country code" name="country" maxLength={2} /></Field>
         <label className="check-inline"><input type="checkbox" name="approved" required /> I checked this company website and may use its public pages.</label>
         <Button type="submit" disabled={busy}>Add company</Button>
       </form>
@@ -123,7 +123,7 @@ export function BusinessPage() {
         {detail.fields.filter((f) => f.values.length || f.status !== 'not_researched').map((field) => <details key={field.field}>
           <summary>{field.field.replace(/([a-z])([A-Z])/g, '$1 $2')} · {humanize(field.status)}</summary>
           {field.reasons.length > 0 && <p>{field.reasons.map(humanize).join(', ')}</p>}
-          {detail.company.record.fields[field.field]?.map((o) => <p key={o.id} style={{ overflowWrap: 'anywhere' }}>{typeof o.value === 'string' ? o.value : JSON.stringify(o.value)}<br /><span className="muted">{humanize(o.sourceType)} · {humanize(o.method)} · {o.confidence} confidence · {new Date(o.observedAt).toLocaleDateString()} {o.locator && `· ${o.locator}`} {o.url && `· ${o.url}`}</span></p>)}
+          {detail.company.record.fields[field.field]?.map((o) => <p key={o.id} style={{ overflowWrap: 'anywhere' }}>{typeof o.value === 'string' ? o.value : JSON.stringify(o.value)}<br /><span className="muted">{humanize(o.sourceType)} · {humanize(o.method)} · {o.confidence} confidence · {o.sourceType === 'registry' ? registryDate(o.observedAt) : new Date(o.observedAt).toLocaleDateString()} {o.locator && `· ${o.locator}`} {o.url && `· ${o.url}`}</span></p>)}
         </details>)}
       </Card>
       <RegistryImport key={companyId} busy={busy} onImport={importRegistry} />
@@ -136,7 +136,7 @@ export function BusinessPage() {
         {detail.queue.open.length === 0 && <p className="muted">No open evidence items.</p>}
         {detail.queue.open.map((item) => <ReviewDecision key={item.id} item={item} company={detail.company} busy={busy} onDecide={(input) => void run(async () => { await request({ type: 'businessDecide', ventureId, companyId, input }); update(); })} />)}
         {detail.queue.settled.length > 0 && <details><summary>Prior decisions</summary>{detail.queue.settled.flatMap((item) => item.history.map((d) => <p key={d.id}>{humanize(d.verdict)} · {new Date(d.decidedAt).toLocaleDateString()} · {d.note}</p>))}</details>}
-        {detail.company.ledger.checks.length > 0 && <details><summary>Registry history</summary>{detail.company.ledger.checks.map((c) => <p key={c.id}>{c.authority} · {c.jurisdiction} · {humanize(c.outcome)} · {c.sourceVersion} · {c.asOf ? `As of ${new Date(c.asOf).toLocaleDateString()}` : 'No source date'} · Checked {new Date(c.retrievedAt).toLocaleDateString()}{c.publisherUrl && <><br /><span style={{ overflowWrap: 'anywhere' }}>{c.publisherUrl}</span></>}</p>)}</details>}
+        {detail.company.ledger.checks.length > 0 && <details><summary>Registry history</summary>{detail.company.ledger.checks.map((c) => <p key={c.id}>{c.authority} · {c.jurisdiction} · {humanize(c.outcome)} · {c.sourceVersion} · {c.asOf ? `As of ${registryDate(c.asOf)}` : 'No source date'} · Checked {new Date(c.retrievedAt).toLocaleDateString()}{c.publisherUrl && <><br /><span style={{ overflowWrap: 'anywhere' }}>{c.publisherUrl}</span></>}</p>)}</details>}
       </Card>
     </>}
   </div>;
