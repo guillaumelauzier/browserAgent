@@ -2606,7 +2606,7 @@ export class ResearchLoopEngine {
     };
     let typed;
     try {
-      typed = researcher ? await chat.insert(tabId, platform, turn.text, turn.url) : await chat.insert(tabId, platform, turn.text);
+      typed = await chat.insert(tabId, platform, turn.text, turn.url);
     } catch (e) {
       if (isStopRequested(e)) return cancelled();
       typed = { verified: false, error: toActionError(e) };
@@ -2675,7 +2675,7 @@ export class ResearchLoopEngine {
       throw e;
     }
     try {
-      const sent = researcher ? await chat.submit(tabId, platform, turn.text, turn.url) : await chat.submit(tabId, platform, turn.text);
+      const sent = await chat.submit(tabId, platform, turn.text, turn.url);
       if (sent.sent === 'verified') {
         turn.state = 'submitted';
         recordAttempt(turn, 'sent', this.now());
@@ -3187,7 +3187,7 @@ export class ResearchLoopEngine {
     delete run.poll;
     await this.save(p);
     await rolloverCall(() => r.recordSubmit(i.id, 'unclear'));
-    const typed = await this.d.chat.insert(tabId, 'chatgpt', text).catch((e: unknown) => ({ verified: false, length: 0, expected: text.length, error: toActionError(e).message }));
+    const typed = await this.d.chat.insert(tabId, 'chatgpt', text, url).catch((e: unknown) => ({ verified: false, length: 0, expected: text.length, error: toActionError(e).message }));
     if (!typed.verified) {
       await rolloverCall(() => r.recordSubmit(i.id, 'not_sent'));
       throw new AgentError('INVALID_STATE', `The handoff could not be typed completely (${typed.length} of ${typed.expected} characters). Nothing was sent.`);
@@ -3207,7 +3207,7 @@ export class ResearchLoopEngine {
     }
     let shownAfterSend: boolean;
     try {
-      const sent = await this.d.chat.submit(tabId, 'chatgpt', text);
+      const sent = await this.d.chat.submit(tabId, 'chatgpt', text, url);
       const again = sent.sent === 'verified' ? undefined : await this.d.chat.inspect(tabId, 'chatgpt').catch(() => undefined);
       shownAfterSend = sent.sent === 'verified' || (!!again && shown(again));
     } catch (e) {

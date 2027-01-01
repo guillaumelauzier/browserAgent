@@ -72,6 +72,17 @@ it('refuses a prepared Next when the owner edits the latest exchange before Send
   expect(clicked).not.toHaveBeenCalled();
 });
 
+it('holds a restored draft when a reload has lost the prepared coordinator exchange', async () => {
+  const button = mount('chatgpt', { ignoreClick: true });
+  const clicked = vi.fn();
+  button.addEventListener('click', clicked);
+  expect((await new ChatPage(document).insert('chatgpt', 'Next')).verified).toBe(true);
+  const reloaded = new ChatPage(document);
+  await expect(reloaded.submit('chatgpt', 'Next')).rejects.toThrow(/COORDINATOR_DRAFT_UNVERIFIED/);
+  expect(composerText(document.querySelector('#prompt-textarea')!)).toBe('Next');
+  expect(clicked).not.toHaveBeenCalled();
+});
+
 it('holds Next when the reply is regenerated while the rich editor is preparing the draft', async () => {
   const button = mount('chatgpt', { ignoreClick: true });
   const editor = document.querySelector('#prompt-textarea')!;

@@ -1,7 +1,7 @@
 import { AgentError } from '../../../shared/types/results';
 import { BUILD_INFO } from '../../../shared/buildInfo';
 import { normalizePostedText, postedFingerprint, promptFingerprint } from '../../../research/loop/dispatch';
-import { conversationIdentity, sameConversation } from '../../../research/loop/identity';
+import { conversationIdentity, matchesChatWritePage, sameConversation } from '../../../research/loop/identity';
 import type { ChatConfirmResult, ChatInsertResult, ChatInspection, ChatSubmitResult } from '../../../shared/types/messages';
 import { sleep } from '../../../shared/util/timeout';
 import { accessibleName, collapse } from '../../dom/accessibility';
@@ -1021,14 +1021,13 @@ export class ChatPage {
   }
 
   private matchesWriteBinding(platform: ChatPlatform, expectedUrl?: string): boolean {
-    if (expectedUrl === undefined) return true;
-    const page = this.doc.location;
-    return conversationIdentity(expectedUrl)?.platform === platform && sameConversation(page.href, expectedUrl);
+    return expectedUrl === undefined || matchesChatWritePage(platform, this.doc.location.href, expectedUrl);
   }
 
   private checkWriteBinding(platform: ChatPlatform, expectedUrl?: string): void {
     if (!this.matchesWriteBinding(platform, expectedUrl)) {
-      throw new AgentError('INVALID_STATE', '[PROVIDER_THREAD_CHANGED] The assigned conversation is no longer open. Reopen it before retrying.');
+      const code = platform === 'chatgpt' ? 'COORDINATOR_THREAD_CHANGED' : 'PROVIDER_THREAD_CHANGED';
+      throw new AgentError('INVALID_STATE', `[${code}] The assigned conversation is no longer open. Reopen it before retrying.`);
     }
   }
 
@@ -1190,6 +1189,9 @@ export class ChatPage {
     if (!expected || !matchesComposerText(composer, expected)) {
       // Lengths only: never report the prompt, draft or mismatched characters.
       throw new AgentError('INVALID_STATE', `The message box does not hold the exact prompt (read ${composerText(composer).length}, expected ${expected.replace(/\r\n?/g, '\n').length} characters). Nothing was sent.`);
+    }
+    if (platform === 'chatgpt' && !draft) {
+      throw new AgentError('INVALID_STATE', '[COORDINATOR_DRAFT_UNVERIFIED] The prepared draft could not be verified in this page, which may have reloaded. Check the conversation and draft before retrying. Nothing was sent.');
     }
     const send = this.sendButton(p, composer);
     if (!send) throw new AgentError('TARGET_NOT_FOUND', 'The Send button was not found.');

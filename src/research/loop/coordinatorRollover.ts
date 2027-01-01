@@ -615,7 +615,7 @@ export class LoopRollover {
           await io.event(p, 'warning', `The handoff was not sent (${redactConversationUrls(reason)}). It is typed once more, automatically.`);
           return 0;
         };
-        const typed = await chat.insert(tabId, 'chatgpt', text).catch(() => ({ verified: false, length: 0, expected: text.length }));
+        const typed = await chat.insert(tabId, 'chatgpt', text, a.newChatUrl).catch(() => ({ verified: false, length: 0, expected: text.length }));
         if (!typed.verified) return notSent(`it could not be typed completely (${typed.length} of ${typed.expected} characters)`);
         const prepared = await this.look(tabId);
         if (!prepared) return notSent('the prepared successor page could not be read');
@@ -629,7 +629,7 @@ export class LoopRollover {
           return undefined;
         }
         try {
-          const sent = await chat.submit(tabId, 'chatgpt', text);
+          const sent = await chat.submit(tabId, 'chatgpt', text, a.newChatUrl);
           const seen = sent.sent === 'verified' || latestHandoffPosted(await this.look(tabId), text);
           if (seen) {
             await set({ ...attempted, step: 'sent', sentAt: this.now() }, 'auto: handoff sent');
