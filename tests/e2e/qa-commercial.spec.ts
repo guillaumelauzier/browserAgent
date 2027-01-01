@@ -7,9 +7,9 @@ import type { RuntimeTarget } from '../../src/qa/runtime/contract';
 
 const SITE = `${FIXTURE}/qa-commercial`;
 
-test('workspace onboarding at desktop and phone widths, with independent receipt read-back', async ({ context }) => {
-  const page = await context.newPage();
-  for (const [width, broken] of [[1280, false], [390, true], [390, false]] as const) {
+for (const [width, broken] of [[1280, false], [390, true], [390, false]] as const) {
+  test(`workspace onboarding and receipt at ${width}px (${broken ? 'interrupted persistence' : 'working'})`, async ({ context }) => {
+    const page = await context.newPage();
     await page.setViewportSize({ width, height: 800 });
     const url = `${SITE}/workspace-setup.html${broken ? '?broken=1' : ''}`;
     const driver = await playwrightDriver(page, url);
@@ -47,9 +47,9 @@ test('workspace onboarding at desktop and phone widths, with independent receipt
     await receipt.goto(`${SITE}/receipt.html`);
     await expect(receipt.locator('#receipt')).toHaveText(broken ? 'No saved rehearsal.' : 'Workspace code: TEST');
     await receipt.close();
-  }
-  await page.close();
-});
+    await page.close();
+  });
+}
 
 test('a mounted blank canvas is distinguished from a drawn provisioning diagram', async ({ context }) => {
   const page = await context.newPage();

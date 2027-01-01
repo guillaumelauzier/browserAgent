@@ -1,6 +1,6 @@
 # QA runtime checks
 
-Status: implemented as modules in `src/qa/runtime/` (#352). Tested in real Chromium on synthetic local pages only; not live-certified. No side-panel view, route or journey uses it yet.
+The quick smoke check and Full UX audit use the runtime modules in `src/qa/runtime/` (#352). Browser evidence comes from synthetic local pages. A runtime sample is attributed to the exact address, including URL parameters and fragment, during its observation window.
 
 A runtime check watches one open page for a short time and reports what plain page assertions miss: slow loading, layout shift, blocked main thread, failed files, blank or lost canvases, broken images, stalled video, missing captions, and movement that ignores reduced motion.
 

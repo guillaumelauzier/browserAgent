@@ -12,6 +12,8 @@ const MAX_FACTS = 2_500;
 const MAX_OBSERVE_MS = 5_000;
 const NAME_LENGTH = 80;
 const POPUP = '[role="menu"],[role="listbox"],[role="tooltip"],[role="dialog"],[popover],dialog';
+/** Native HTML elements allowed as shadow hosts, in addition to custom elements. */
+const SHADOW_HOST = new Set('article aside blockquote body div footer h1 h2 h3 h4 h5 h6 header main nav p section span'.split(' '));
 /** Times and dates: short texts like these differ on every visit. */
 const CLOCK = /\b\d{1,2}:\d{2}(:\d{2})?\b|\b\d{4}-\d{2}-\d{2}\b|\b\d+ (second|minute|hour|day)s? ago\b/i;
 
@@ -459,12 +461,18 @@ export async function measurePage(doc: Document, options: MeasureOptions): Promi
     range.selectNodeContents(el);
     // Content may stick out of the element's own box.
     const rect = union([el.getBoundingClientRect(), ...range.getClientRects()]);
-    if (!rect || css(el).visibility === 'hidden' && !el.childElementCount) return;
+    if (!rect) {
+      if (kind !== 'dynamic' && !closestUp(el, (n) => css(n).display === 'none')) {
+        maskProblems.push(`${selectorOf(el)} has no measurable box for its private content.`);
+      }
+      return;
+    }
+    if (css(el).visibility === 'hidden' && !el.childElementCount && kind !== 'frame') return;
     if (rect.x >= win.innerWidth || rect.y >= vh || rect.x + rect.width <= 0 || rect.y + rect.height <= 0) return;
     masks.push({ kind, rect: toRect({ x: rect.x, y: rect.y, width: rect.width, height: rect.height }), selector: selectorOf(el), reason });
   };
   // Only the extension can see closed components; `chrome.dom` does not exist in a page.
-  const closedRoot = (el: Element) => (typeof chrome === 'undefined' ? null : chrome.dom?.openOrClosedShadowRoot?.(el as HTMLElement));
+  const closedRoot = (el: Element) => (typeof chrome === 'undefined' || !(el instanceof win.HTMLElement) ? null : chrome.dom?.openOrClosedShadowRoot?.(el));
   let frames = 0;
   for (const el of all) {
     const tag = el.tagName.toLowerCase();
@@ -472,7 +480,7 @@ export async function measurePage(doc: Document, options: MeasureOptions): Promi
     if (kind) addMask(el, kind, `${kind} field`);
     if (tag === 'iframe' || tag === 'frame' || tag === 'object' || tag === 'embed') {
       if (isVisible(el)) { frames++; addMask(el, 'frame', 'embedded page: its content was not checked for private fields'); }
-    } else if (tag.includes('-') && !el.shadowRoot && closedRoot(el)) {
+    } else if ((tag.includes('-') || SHADOW_HOST.has(tag)) && !el.shadowRoot && closedRoot(el)) {
       addMask(el, 'frame', 'closed component: its content was not checked for private fields');
     }
   }
