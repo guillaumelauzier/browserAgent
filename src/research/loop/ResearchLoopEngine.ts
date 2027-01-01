@@ -1452,7 +1452,7 @@ export class ResearchLoopEngine {
       const scope = (exact && await this.exactLoop().scope(p)) || { rootFolderId: folderId };
       const problem = await exactFolderScopeProblem(port, scope);
       if (problem) return { ok: false, reason: 'error', message: problem };
-      const b = await baselineFolder(port, baselineFolders(scope), this.now());
+      const b = await baselineFolder(port, baselineFolders(scope), this.now(), { excludedFolders: scope.excludedFolders });
       if (!b.ok) return { ok: false, reason: b.reason === 'not_found' ? 'missing' : b.reason, message: b.message };
       if (b.baseline.truncated) return { ok: false, reason: 'error', message: 'The Google Drive folder listing is incomplete, so a wave could not be dispatched.' };
       return check;
@@ -2859,11 +2859,23 @@ export class ResearchLoopEngine {
       deliveryScope: async (p) => {
         const suppliedFolders = await this.d.exactScope?.(p);
         const projectId = p.orchestration?.registryProjectId;
-        if (!projectId || !this.d.verification) return { submissionFolders: suppliedFolders };
-        const verifier = await this.d.verification.verifierFor(projectId);
-        const account = await verifier.accountOk();
-        if (!account.ok) throw new AgentError('AUTH_REQUIRED', account.message);
-        return { submissionFolders: suppliedFolders ?? verifier.submissionFolders(), policy: verifier.deliveryPolicy() };
+        const verifier = projectId ? await this.d.verification?.verifierFor(projectId) : undefined;
+        const account = await verifier?.accountOk();
+        if (account && !account.ok) throw new AgentError('AUTH_REQUIRED', account.message);
+        const excludedFolders = new Set(
+          (await this.d.repo.listProjects()).flatMap((loop) => loop.id !== p.id && !loop.orchestration && loop.config.driveFolderId ? [loop.config.driveFolderId] : []),
+        );
+        const reserved = await verifier?.excludedDeliveryFolders?.() ??
+          (await this.d.orchestration?.registry.list() ?? []).flatMap((project) => [
+            ...project.drive.libraryFolderIds,
+            ...(project.id !== projectId && project.drive.folderId ? [project.drive.folderId] : []),
+          ]);
+        for (const id of reserved) excludedFolders.add(id);
+        return {
+          excludedFolders,
+          submissionFolders: suppliedFolders ?? verifier?.submissionFolders(),
+          ...(verifier && { policy: verifier.deliveryPolicy() }),
+        };
       },
       claimed: async (p, exceptRoundId) => {
         const all = await Promise.all((await this.d.repo.listProjects()).map((o) => this.d.repo.detail(o.id, o.id === p.id ? undefined : 0)));

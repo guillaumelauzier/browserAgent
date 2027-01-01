@@ -304,14 +304,15 @@ export async function listFolderComplete(port: Pick<DriveReadPort, 'listFolder' 
  * satisfy an assignment only if its revision changed after dispatch and its
  * content carries the assignment's marker.
  */
-export async function baselineFolder(port: Pick<DriveReadPort, 'listFolder' | 'listFolderPaged'>, folderIds: readonly string[], now: number, opts: { maxDepth?: number; maxFiles?: number } = {}): Promise<BaselineResult> {
+export async function baselineFolder(port: Pick<DriveReadPort, 'listFolder' | 'listFolderPaged'>, folderIds: readonly string[], now: number, opts: { maxDepth?: number; maxFiles?: number; excludedFolders?: ReadonlySet<string> } = {}): Promise<BaselineResult> {
   const maxDepth = opts.maxDepth ?? RECEIPT_LIMITS.maxDepth;
   const maxFiles = opts.maxFiles ?? RECEIPT_LIMITS.maxBaselineFiles;
   const files: Record<string, string> = {};
   let count = 0;
   let truncated = false;
   const seen = new Set<string>();
-  let level = [...new Set(folderIds)];
+  const included = [...new Set(folderIds)].filter((id) => !opts.excludedFolders?.has(id));
+  let level = included;
   try {
     for (let depth = 0; level.length; depth++) {
       if (depth >= maxDepth) {
@@ -327,7 +328,7 @@ export async function baselineFolder(port: Pick<DriveReadPort, 'listFolder' | 'l
         if (listed.truncated) truncated = true;
         for (const f of listed.files) {
           if (f.mimeType === FOLDER_MIME) {
-            next.push(f.id);
+            if (!opts.excludedFolders?.has(f.id)) next.push(f.id);
             continue;
           }
           if (count >= maxFiles) {
@@ -343,7 +344,7 @@ export async function baselineFolder(port: Pick<DriveReadPort, 'listFolder' | 'l
   } catch (e) {
     return { ok: false, ...classify(e, 'The authorized Drive folder') };
   }
-  return { ok: true, baseline: { folderIds: [...new Set(folderIds)], takenAt: now, files, truncated } };
+  return { ok: true, baseline: { folderIds: included, takenAt: now, files, truncated } };
 }
 
 /* ------------------------------------------------------------------ */

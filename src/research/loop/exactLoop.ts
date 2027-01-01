@@ -477,7 +477,7 @@ export class ExactLoop {
         const diagnostic = driveAccessDiagnostic(error.code, error.details, 'The Google Drive submission folder metadata');
         return this.h.block(p, `Google Drive: ${diagnostic.message} Nothing was dispatched.`);
       }
-      const b = await baselineFolder(port, baselineFolders(scope), this.h.now());
+      const b = await baselineFolder(port, baselineFolders(scope), this.h.now(), { excludedFolders: scope.excludedFolders });
       if (!b.ok) return this.h.block(p, `Google Drive: ${b.message} Nothing was dispatched.`);
       if (b.baseline.truncated) return this.h.block(p, 'Google Drive: the pre-dispatch folder listing is incomplete. Nothing was dispatched.');
       ex0.baseline = b.baseline;
@@ -767,10 +767,34 @@ export class ExactLoop {
         return 'hold';
       }
     }
+    const driveProblem = await this.researchDestinationProblem(p, x.researcherId);
+    if (driveProblem) {
+      await this.h.block(p, `Google Drive: ${driveProblem} This prompt was not sent.`);
+      return 'hold';
+    }
     x.send = { state: 'intent', turnId: turn.id, fingerprint: fp, ...(x.researcherId && { researcherId: x.researcherId }), at: this.h.now(), count: (rec?.count ?? 0) + 1, ...(rec?.owner && { owner: rec.owner }) };
     a.updatedAt = this.h.now();
     await this.h.repo.putAssignment(a);
     return 'go';
+  }
+
+  /** The queue can outlive a folder move, a permission change or a worker restart. */
+  private async researchDestinationProblem(p: LoopProject, researcherId: string | undefined): Promise<string | undefined> {
+    try {
+      const scope = await this.scope(p);
+      const port = this.h.drive(p);
+      if (!scope || !port) return 'Connect read-only Drive access to the authorized research destination.';
+      const folder = researcherId && scope.submissionFolders?.[researcherId];
+      const otherFolders = Object.entries(scope.submissionFolders ?? {}).filter(([id]) => id !== researcherId).map(([, id]) => id);
+      return await exactFolderScopeProblem(port, {
+        rootFolderId: scope.rootFolderId,
+        submissionFolders: folder ? { [researcherId!]: folder } : undefined,
+        excludedFolders: new Set([...(scope.excludedFolders ?? []), ...otherFolders]),
+      });
+    } catch (e) {
+      const error = toActionError(e);
+      return driveAccessDiagnostic(error.code, error.details, 'The authorized research destination').message;
+    }
   }
 
   /** Records what the typing step did with the prompt (only for this step's write-ahead). */

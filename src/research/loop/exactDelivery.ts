@@ -45,6 +45,8 @@ export interface ExactDeliveryScope {
   rootFolderId: string;
   /** Researcher ID → that researcher's own submission folder, when known. */
   submissionFolders?: Readonly<Record<string, string>>;
+  /** Other project folders and read-only libraries are never delivery destinations. */
+  excludedFolders?: ReadonlySet<string>;
   policy?: Pick<DeliveryVerificationPolicy, 'allowSubfolders' | 'minChars' | 'expectedSections'>;
 }
 
@@ -57,11 +59,12 @@ export const baselineFolders = (s: Pick<ExactDeliveryScope, 'rootFolderId' | 'su
  */
 export async function exactFolderScopeProblem(
   port: Pick<DriveReadPort, 'fileMeta'>,
-  scope: Pick<ExactDeliveryScope, 'rootFolderId' | 'submissionFolders'>,
+  scope: Pick<ExactDeliveryScope, 'rootFolderId' | 'submissionFolders' | 'excludedFolders'>,
 ): Promise<string | undefined> {
   const root = scope.rootFolderId;
   const folders = Object.values(scope.submissionFolders ?? {});
   const configured = new Set(folders);
+  if (scope.excludedFolders?.has(root)) return 'The configured destination is reserved for another project or a read-only library.';
   if (configured.size !== folders.length || configured.has(root)) return 'Use distinct submission folders beneath the project folder.';
   const proof = new Map<string, DriveFileMeta>();
   const getFolder = async (id: string) => {
@@ -77,6 +80,7 @@ export async function exactFolderScopeProblem(
     const seen = new Set<string>();
     let id: string | undefined = folder;
     while (id && id !== root && seen.size < RECEIPT_LIMITS.maxDepth && !seen.has(id)) {
+      if (scope.excludedFolders?.has(id)) return 'A submission folder crosses another project or a read-only library. Check the project’s Drive setup.';
       if (id !== folder && configured.has(id)) return 'A submission folder is inside another researcher’s folder. Check the project’s Drive setup.';
       seen.add(id);
       id = (await getFolder(id))?.parents?.[0];
@@ -127,7 +131,16 @@ export const EXACT_DELIVERY_LIMITS = {
 const createdAt = (f: DriveFileMeta) => Date.parse(f.createdTime ?? f.modifiedTime ?? '');
 
 /** Files (not folders, not trashed) under a folder, subfolders included, up to the depth bound, created at or after `after`. */
-async function listTree(port: DriveReadPort, folderId: string, after: number): Promise<DriveFileMeta[]> {
+async function listTree(port: DriveReadPort, scope: ExactDeliveryScope, folderId: string, after: number): Promise<DriveFileMeta[]> {
+  const excluded = scope.excludedFolders ?? new Set<string>();
+  if (excluded.has(folderId) || excluded.has(scope.rootFolderId)) throw new AgentError('PERMISSION_REQUIRED', 'The folder is outside the authorized research destination.');
+  if (folderId !== scope.rootFolderId && excluded.size) {
+    const folder = await port.fileMeta(folderId);
+    const path = await walkAncestry(port, folder, new Set([scope.rootFolderId, ...excluded]), RECEIPT_LIMITS.maxDepth);
+    if (folder.id !== folderId || folder.mimeType !== FOLDER_MIME || folder.trashed || !path.ok || path.root !== scope.rootFolderId) {
+      throw new AgentError('PERMISSION_REQUIRED', 'The submission folder is outside the authorized research destination.');
+    }
+  }
   const out: DriveFileMeta[] = [];
   let level = [folderId];
   const seen = new Set<string>();
@@ -140,7 +153,7 @@ async function listTree(port: DriveReadPort, folderId: string, after: number): P
       const listed = await listFolderComplete(port, id);
       if (listed.truncated) throw new AgentError('INVALID_STATE', 'Drive returned an incomplete folder listing.');
       for (const f of listed.files) {
-        if (f.trashed) continue;
+        if (f.trashed || excluded.has(f.id)) continue;
         if (f.mimeType === FOLDER_MIME) next.push(f.id);
         else if (createdAt(f) >= after) out.push(f);
         if (out.length > EXACT_DELIVERY_LIMITS.maxFiles) throw new AgentError('INVALID_STATE', 'The Drive search exceeded its file limit.');
@@ -207,7 +220,7 @@ export async function attributeDeliveries(
     if (!input.baseline || !input.baseline.folderIds.includes(input.scope.rootFolderId)) listingFailure = { status: 'inaccessible', message: 'Marked deliveries require a complete pre-dispatch baseline.', auth: false };
     else {
       try {
-        candidates = await listTree(port, input.scope.rootFolderId, Math.min(...marked.map((o) => o.dispatchedAt)) - skew);
+        candidates = await listTree(port, input.scope, input.scope.rootFolderId, Math.min(...marked.map((o) => o.dispatchedAt)) - skew);
       } catch (e) {
         listingFailure = accessError(e);
       }
@@ -246,7 +259,7 @@ export async function attributeDeliveries(
     if (!folderId) continue;
     let files: DriveFileMeta[];
     try {
-      files = (await listTree(port, folderId, o.dispatchedAt - skew)).filter(usable).filter(unreserved);
+      files = (await listTree(port, input.scope, folderId, o.dispatchedAt - skew)).filter(usable).filter(unreserved);
     } catch (e) {
       out.set(o.assignmentId, accessError(e));
       continue;
@@ -279,7 +292,7 @@ export async function attributeDeliveries(
   const since = Math.min(...rooted.map((o) => o.dispatchedAt)) - skew;
   let files: DriveFileMeta[];
   try {
-    files = (await listTree(port, input.scope.rootFolderId, since)).filter(usable).filter(unreserved);
+    files = (await listTree(port, input.scope, input.scope.rootFolderId, since)).filter(usable).filter(unreserved);
   } catch (e) {
     for (const o of rootedDone) out.set(o.assignmentId, accessError(e));
     return out;
@@ -340,9 +353,10 @@ export async function checkOwnerPick(
     const own = input.scope.submissionFolders?.[input.researcherId];
     const folderId = own ?? input.scope.rootFolderId;
     if (file.parents?.length !== 1) return { ok: false, message: 'The document does not have a single Drive parent.' };
-    const ancestry = await walkAncestry(port, file, new Set([input.scope.rootFolderId]), RECEIPT_LIMITS.maxDepth);
+    const excluded = input.scope.excludedFolders ?? new Set<string>();
+    const ancestry = await walkAncestry(port, file, new Set([input.scope.rootFolderId, ...excluded]), RECEIPT_LIMITS.maxDepth);
     const otherFolders = new Set(Object.values(input.scope.submissionFolders ?? {}).filter((id) => id !== own));
-    if (!ancestry.ok || !ancestry.chain.includes(folderId) || ancestry.chain.some((id) => otherFolders.has(id))) {
+    if (!ancestry.ok || ancestry.root !== input.scope.rootFolderId || excluded.has(ancestry.root) || !ancestry.chain.includes(folderId) || ancestry.chain.some((id) => otherFolders.has(id))) {
       return { ok: false, message: 'That document is not inside the authorized submission folder.' };
     }
     if (input.scope.policy?.allowSubfolders === false && ancestry.chain[0] !== folderId) return { ok: false, message: 'The project requires the document directly in its submission folder.' };
