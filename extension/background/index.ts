@@ -99,6 +99,7 @@ import { CrmService } from '../../src/crm/service';
 import { ConnectionsImport } from '../../src/crm/connections/importer';
 import { ConnectionsStore } from '../../src/crm/connections/importStore';
 import { CrmStore } from '../../src/crm/store';
+import { currentRuleVersion, pageAudience } from '../../src/crm/projectIcp';
 import { StatusSheet } from '../../src/jobsearch/application/statusSheet';
 import { sheetsClientTransport, sheetsClientWorkbook } from '../../src/crm/transport';
 import { newId } from '../../src/shared/util/id';
@@ -134,6 +135,8 @@ import { siteMap } from '../../src/capabilities/siteMap';
 import { chromeMapArea, chromeSitePort } from '../../src/qa/discovery/chromePort';
 import { MapStore } from '../../src/qa/discovery/MapStore';
 import { chromeA11yPort } from '../../src/qa/a11y/chromePort';
+import { audienceFromIcp } from '../../src/qa/content/audience';
+import { readContentFromTab } from '../../src/qa/content/chromePort';
 import type { FindingSnapshot } from '../../src/qa/findings/group';
 import type { RawRunFacts } from '../../src/qa/report/contract';
 import { createRun } from '../../src/qa/report/run';
@@ -301,6 +304,17 @@ const capabilityRuns = new CapabilityRuns({
       domainAllowed,
       visual: (tabId, projectRun) => extensionVisualPort({ executeAction: (action) => controller.executeAction(action, { initiator: 'workflow', projectRun }), content, tabId }),
       a11y: chromeA11yPort(),
+      content: {
+        read: readContentFromTab,
+        icp: async (projectId, choice) => {
+          const project = (await projects.list()).projects.find((p) => p.id === projectId);
+          if (!project?.config.icp.some(({ id, version }) => id === choice.id && version === choice.version)) return undefined;
+          const { taxonomy } = (await crmStore.load()).config;
+          const icp = taxonomy.version === 2 ? taxonomy.projects?.find((p) => p.id === choice.id) : undefined;
+          return icp && currentRuleVersion(taxonomy, icp.id) === choice.version
+            ? audienceFromIcp(choice, icp.label, pageAudience(icp)) : undefined;
+        },
+      },
       pictures: { pixels: offscreenPixels(), baselines: qaPictureStore },
     }),
     siteMap({ ...pageChecks, domainAllowed, page: chromeSitePort(), maps: new MapStore(chromeMapArea()) }),
