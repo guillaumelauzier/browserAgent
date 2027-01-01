@@ -35,7 +35,15 @@ function escape(s: string): string {
 
 /** Conservative estimate of a request's prompt tokens: every message's text and tool calls, the tool definitions and images. */
 export function estimatePromptTokens(messages: readonly ChatMessage[], tools: readonly ToolDefinition[] = []): number {
-  let n = tools.length ? estimateTokens(JSON.stringify(tools)) : 0;
+  return estimateMessageTokens(messages) + estimateToolTokens(tools);
+}
+
+function estimateToolTokens(tools: readonly ToolDefinition[]): number {
+  return tools.length ? estimateTokens(JSON.stringify(tools)) : 0;
+}
+
+function estimateMessageTokens(messages: readonly ChatMessage[]): number {
+  let n = 0;
   for (const m of messages) {
     const content = m.content;
     n += MESSAGE_OVERHEAD_TOKENS;
@@ -70,11 +78,10 @@ export interface ContextFit {
   keptChars: number;
 }
 
-/** Where one untrusted block lives: message index, text part index (-1 for string content), and the starting offset of the body. */
+/** Where one untrusted block lives: message index, text part index (-1 for string content), block index in that text. */
 interface Slot {
   msg: number;
   part: number;
-  start: number;
   block: number;
   body: string;
 }
@@ -86,30 +93,19 @@ function slotsOf(messages: readonly ChatMessage[]): Slot[] {
     const texts: [number, string][] = typeof m.content === 'string' ? [[-1, m.content]] : (m.content ?? []).flatMap((p, i): [number, string][] => (p.type === 'text' ? [[i, p.text]] : []));
     for (const [part, text] of texts) {
       let block = 0;
-      for (const match of text.matchAll(BLOCK)) {
-        const start = match.index! + UNTRUSTED_OPEN.length + 1;
-        out.push({ msg, part, start, block: block++, body: match[1]! });
-      }
+      for (const match of text.matchAll(BLOCK)) out.push({ msg, part, block: block++, body: match[1]! });
     }
   });
   return out;
 }
 
-interface Edit {
-  start: number;
-  end: number;
-  body: string;
-}
-
-/** Replace just the bodies, using the offsets from this pass instead of scanning the text again. */
-function rewrite(text: string, edits: Edit[]): string {
-  let end = 0;
-  let out = '';
-  for (const edit of edits.sort((a, b) => a.start - b.start)) {
-    out += text.slice(end, edit.start) + edit.body;
-    end = edit.end;
-  }
-  return out + text.slice(end);
+/** Replaces the bodies of the given blocks in one text (by block index). */
+function rewrite(text: string, bodies: ReadonlyMap<number, string>): string {
+  let i = 0;
+  return text.replace(BLOCK, (whole: string) => {
+    const next = bodies.get(i++);
+    return next === undefined ? whole : `${UNTRUSTED_OPEN}\n${next}\n${UNTRUSTED_CLOSE}`;
+  });
 }
 
 /**
@@ -118,7 +114,9 @@ function rewrite(text: string, edits: Edit[]): string {
  * unchanged when they already fit.
  */
 export function fitToContext(messages: readonly ChatMessage[], tools: readonly ToolDefinition[], budgetTokens: number): ContextFit {
-  const estimatedTokens = estimatePromptTokens(messages, tools);
+  // Only message bodies can change between passes. Tool definitions stay fixed in this request.
+  const toolTokens = estimateToolTokens(tools);
+  const estimatedTokens = estimateMessageTokens(messages) + toolTokens;
   const base = { estimatedTokens, budgetTokens, originalChars: 0, keptChars: 0 };
   if (estimatedTokens <= budgetTokens) return { ...base, messages: [...messages], fittedTokens: estimatedTokens, fits: true };
 
@@ -132,7 +130,7 @@ export function fitToContext(messages: readonly ChatMessage[], tools: readonly T
     let overflow = fittedTokens - budgetTokens;
     if (overflow <= 0) break;
     const slots = slotsOf(current).sort((a, b) => b.body.length - a.body.length);
-    const edits = new Map<string, Edit[]>(); // "msg:part" -> body replacements
+    const edits = new Map<string, Map<number, string>>(); // "msg:part" -> block -> new body
     for (const s of slots) {
       if (overflow <= 0) break;
       const body = s.body;
@@ -149,10 +147,7 @@ export function fitToContext(messages: readonly ChatMessage[], tools: readonly T
       } else keptChars -= body.length; // compressed again: replace its earlier kept size
       keptChars += r.text.length;
       overflow -= tokens - estimateTokens(r.text);
-      const edit = { start: s.start, end: s.start + body.length, body: r.text };
-      const part = edits.get(key);
-      if (part) part.push(edit);
-      else edits.set(key, [edit]);
+      (edits.get(key) ?? edits.set(key, new Map()).get(key)!).set(s.block, r.text);
     }
     if (!edits.size) break;
     current = current.map((m, i) => {
@@ -170,7 +165,7 @@ export function fitToContext(messages: readonly ChatMessage[], tools: readonly T
       });
       return changed ? { ...m, content: parts } : m;
     });
-    fittedTokens = estimatePromptTokens(current, tools);
+    fittedTokens = estimateMessageTokens(current) + toolTokens;
   }
   return { messages: current, estimatedTokens, fittedTokens, budgetTokens, fits: fittedTokens <= budgetTokens, originalChars, keptChars };
 }
