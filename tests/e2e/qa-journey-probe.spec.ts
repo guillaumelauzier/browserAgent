@@ -1,4 +1,5 @@
 import { expect, test } from './fixtures';
+import { appendFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { ProjectProfile } from '../../src/projects/types';
@@ -10,7 +11,7 @@ const send = (status: number, text = 'Your visit is booked') => `const r = await
 const PAGES: Record<string, { script?: string; body?: string }> = {
   booked: { script: send(201) },
   refused: { script: send(422) },
-  broken: { script: send(500) },
+  broken: { script: `await fetch('/qa-probe/api/store', { method: 'POST' }); ${send(500)}` },
   read: { script: "const r = await fetch('/qa-probe/no-store/', { method: 'POST' }); await r.text(); out.textContent = 'Your visit is booked';" },
   // The browser says nothing about this one (docs/QA-JOURNEYS.md, Limits).
   unseen: { script: "await fetch('/qa-probe/no-store/', { method: 'POST' }); out.textContent = 'Your visit is booked';" },
@@ -27,8 +28,17 @@ const html = ({ script = '', body = '' }: (typeof PAGES)[string]) =>
   <script>const [out, dlg, field] = ['out', 'dlg', 'field'].map((i) => document.getElementById(i)); document.getElementById('go').onclick = async () => { ${script} };</script></body></html>`;
 
 // A real server: Playwright's own answers are reported by the browser in cases where a server's are not.
+let storedBooking = false;
 const server = createServer((q, r) => {
   const [, , kind, status] = q.url!.split('/');
+  if (kind === 'api' && status === 'store' && q.method === 'POST') {
+    storedBooking = true;
+    return void r.writeHead(201, { 'content-type': 'application/json' }).end('{}');
+  }
+  if (kind === 'record') {
+    const text = storedBooking ? 'Booking R51 is stored.' : 'No booking is stored.';
+    return void r.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' }).end(`<!doctype html><html lang="en"><title>Booking record</title><p>${text}</p></html>`);
+  }
   if (kind === 'api') return void r.writeHead(Number(status), { 'content-type': 'application/json' }).end('{}');
   if (kind === 'no-store') return void r.writeHead(422, { 'cache-control': 'no-store' }).end('{}');
   const page = PAGES[kind!];
@@ -81,6 +91,10 @@ test('a journey sees refused requests, dialogs without focus and closed menus', 
       end = s.running ? undefined : s.last;
       return end?.name;
     }, { timeout: 30_000, intervals: [100] }).toBe(`Book on ${id}`);
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      // These are synthetic case labels and runner outcome enums, not page data or test errors.
+      appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- Journey probe ${id} (${page}): ${end!.outcome}\n`);
+    }
     return `${end!.outcome}: ${end!.summary}`;
   };
 
@@ -96,7 +110,10 @@ test('a journey sees refused requests, dialogs without focus and closed menus', 
   expect(await run('unseen', {}, { via: { url: '{{baseUrl}}/' }, checks: [booked] })).toMatch(/^fail/);
   expect(await run('refused', { covers: ['validation_error'] })).toMatch(staticReadBack);
   expect(await run('honest')).toMatch(staticReadBack);
-  expect(await run('broken')).toMatch(/^uncertain: .*answered 500\), which may or may not matter/);
+  expect(await run('broken', {}, {
+    via: { url: '{{baseUrl}}/../record' },
+    checks: [{ kind: 'text', contains: 'Booking R51 is stored.' }],
+  })).toMatch(/^uncertain: .*answered 500\), which may or may not matter/);
   // Where the step looks for a control that a visitor finds in the menu.
   const click = { type: 'click' as const, target: catalogue };
   expect(await run('menu', { action: click })).toMatch(/^uncertain: .*inside "Menu", which is closed/);
