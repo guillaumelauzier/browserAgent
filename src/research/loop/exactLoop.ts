@@ -453,8 +453,21 @@ export class ExactLoop {
     const detail = (await this.h.repo.detail(p.id))!;
     if (detail.rounds.some((r) => r.id !== round.id && r.exact?.replyFingerprint === fp)) return refuse('This coordinator reply was already dispatched in an earlier wave; it is not dispatched twice.');
     const roster = await this.roster(p);
-    const ex = extractExactPrompts({ text: reply, ...(turn.replyBlocks?.length && { blocks: turn.replyBlocks }) }, roster);
+    const ex = extractExactPrompts({ text: reply, ...(turn.replyBlocks?.length && { blocks: turn.replyBlocks }), ...(p.orchestration && { projectId: p.orchestration.registryProjectId }) }, roster);
     if (ex.error || !ex.prompts.length) return refuse(`Coordinator reply: ${ex.error ?? 'no research prompt was found.'}`);
+    const finished = new Set(detail.rounds.filter(r => r.id !== round.id && r.state === 'completed').map(r => r.id));
+    const earlier = new Map<string, Map<string, string>>();
+    for (const assignment of detail.assignments) {
+      const id = assignment.exact?.researcherId;
+      if (!id || !assignment.exact?.submitVerified || !finished.has(assignment.roundId)) continue;
+      let wave = earlier.get(assignment.roundId);
+      if (!wave) earlier.set(assignment.roundId, wave = new Map());
+      wave.set(id, assignment.prompt);
+    }
+    if ([...earlier.values()].some(wave => wave.size === ex.prompts.length && ex.prompts.every(prompt =>
+      !prompt.problem && !!prompt.researcherId && wave.get(prompt.researcherId) === prompt.text))) {
+      return refuse('[COORDINATOR_DUPLICATE_WAVE] The coordinator repeated the same assignments as a completed wave. Review the latest reply before dispatch.');
+    }
 
     if (p.exactPoolLaunch) {
       const problem = fullWaveProblem(ex, p.exactPoolLaunch.requiredIds);

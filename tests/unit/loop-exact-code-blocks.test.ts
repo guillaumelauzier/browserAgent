@@ -288,6 +288,31 @@ describe('accessible speaker transcript without legacy selectors (#435)', () => 
     document.body.innerHTML = '<main><div>' + html + '</div>' + tail + '<form><textarea name="prompt-textarea"></textarea></form></main>';
     return new ChatPage(document).inspect('chatgpt');
   };
+  it('uses leading speaker labels independently in a transcript without toolbars', () => {
+    const question = '<section><h5 class="sr-only">You said:</h5><div>Wait for the latest answer</div></section>';
+    const earlier = '<section>' + speaker + '<div>Old result</div></section>';
+    const latest = '<section>' + speaker + '<div><h3>Gemini 01</h3>' + code + '</div></section>';
+    expect(inspect(question + earlier + question + latest)).toMatchObject({ userCount: 2, assistantCount: 2, codeBlocks: [{ text: '  synthetic task  ' }] });
+    expect(inspect(question + earlier + question)).toMatchObject({ userCount: 2, assistantCount: 1, lastAssistantText: '' });
+    expect(inspect(question + earlier + question + latest + '<section>Unknown current turn</section>').lastAssistantText).toBe('');
+  });
+
+  it('holds a new provider turn with unknown authorship instead of taking the older explicit reply', () => {
+    const labelled = '<article data-testid="conversation-turn-1" data-turn="user">Question</article>' +
+      '<article data-testid="conversation-turn-2" data-turn="assistant"><div class="markdown">Old answer</div></article>';
+    expect(inspect(labelled + '<article data-testid="conversation-turn-3">New unresolved turn</article>').lastAssistantText).toBe('');
+    const hidden = '<article style="display:none" data-testid="conversation-turn-3" data-turn="assistant"><div class="markdown">Hidden answer</div></article>';
+    expect(inspect(labelled + hidden)).toMatchObject({ assistantCount: 1, lastAssistantText: 'Old answer' });
+  });
+
+  it('does not extract an assignment from an inactive CSS-hidden block or mistake an aria-busy stream for completion', () => {
+    const html = '<article data-testid="conversation-turn-1" data-turn="user">Question</article>' +
+      '<article data-testid="conversation-turn-2" data-turn="assistant" aria-busy="true"><div class="markdown">' +
+      '<div style="display:none"><h3>Wrong researcher</h3><pre>Hidden draft</pre></div><h3>Gemini 01</h3><pre>Current text</pre></div></article>';
+    const ins = inspect(html);
+    expect(ins.generating).toBe(true);
+    expect(ins.codeBlocks).toEqual([{ before: 'Gemini 01', text: 'Current text' }]);
+  });
   it('reads a leading accessibility speaker label and preserves a non-pre code container', () => {
     const ins = inspect(history + answer('<h3>Gemini 01</h3>' + code));
     expect(ins).toMatchObject({ userCount: 3, assistantCount: 3 });
