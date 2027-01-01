@@ -14,6 +14,7 @@ import type { SpreadsheetInfo } from '../../integrations/google-sheets/SheetsCli
 import { request } from '../api/client';
 import { Badge, Button, Card, Empty, Field, Input, Select, TextArea, Toggle } from '../components/primitives';
 import { ConnectionsImportCard } from '../components/ConnectionsImportCard';
+import { CrmMarketingCard } from '../components/CrmMarketingCard';
 import { GoogleStatusNotice } from '../components/google/GoogleStatusNotice';
 import { ConfirmedExportButton } from '../components/ExportWarning';
 
@@ -216,6 +217,8 @@ export function CrmPage() {
       {!!view.queue.length && <SelectedReview key={view.selectionKey} view={view} busy={busy || syncing} run={run} onJob={onJob} onView={setView} />}
       <ConnectionsImportCard key={`import-${view.selectionKey}`} hasSheet={!!view.config.sheet} syncing={syncing} />
       <SyncPanel key={job?.id} job={job} busy={busy} run={run} onJob={onJob} hasSheet={!!view.config.sheet} syncing={syncing} />
+
+      {view.config.taxonomy.version === 2 && !!view.config.taxonomy.projects?.length && <CrmMarketingCard source={view} />}
 
       <Card title="Your data">
         <p className="muted small">Kept only in this browser. Captures are deleted after {view.config.retention.days} day(s).</p>
