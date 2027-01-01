@@ -83,6 +83,19 @@ describe('local business workbench', () => {
     expect(detail.fields.find(({ field }) => field === 'registration')?.status).not.toBe('registry_corroborated');
   });
 
+  it('queues an individual review without a provider call or personal evidence', async () => {
+    const { workspace, capture, restart } = fixture;
+    const { venture, company } = await open(workspace);
+    await workspace.individualReview(venture, company, true);
+    await workspace.individualReview(venture, company, true);
+    const reloaded = restart();
+    const checks = (await reloaded.view(venture, company)).company.record.individualChecks;
+    expect(checks).toEqual([{ id: expect.any(String), status: 'not_started' }]);
+    expect(capture).not.toHaveBeenCalled();
+    await reloaded.individualReview(venture, company, false);
+    expect((await reloaded.view(venture, company)).company.record.individualChecks).toEqual([]);
+  });
+
   it('keeps contradictory editions from the same date and blocks false confirmations', async () => {
     const { workspace } = fixture;
     const { venture, company } = await open(workspace);

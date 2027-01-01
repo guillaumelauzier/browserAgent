@@ -71,6 +71,7 @@ export function BusinessPage() {
       setTab(undefined); update();
     });
   }
+  const hasIndividualReview = detail?.company.record.individualChecks.some((check) => check.status === 'not_started' && !check.provider);
   const importRegistry = (input: ExtractRequest) => run(async () => {
     const result = await request({ type: 'businessRegistry', ventureId, companyId, input });
     setStatus(`Compared ${result.rows} registry rows. Skipped ${result.skipped} unusable rows.`); update();
@@ -128,6 +129,10 @@ export function BusinessPage() {
       <RegistryImport key={companyId} busy={busy} onImport={importRegistry} />
       <Card title="Human review queue">
         <p>KYB review · {humanize(detail.kyb.state)}. Individual verification requires an approved provider and a human reviewer. Keep personal documents and case details out of this workspace.</p>
+        {hasIndividualReview && <p>Open item · Individual verification needs an authorized human reviewer.</p>}
+        <Button size="sm" disabled={busy} onClick={() => void run(async () => {
+          await request({ type: 'businessIndividualReview', ventureId, companyId, requested: !hasIndividualReview }); update();
+        })}>{hasIndividualReview ? 'Remove individual review reminder' : 'Add individual review reminder'}</Button>
         {detail.queue.open.length === 0 && <p className="muted">No open evidence items.</p>}
         {detail.queue.open.map((item) => <ReviewDecision key={item.id} item={item} company={detail.company} busy={busy} onDecide={(input) => void run(async () => { await request({ type: 'businessDecide', ventureId, companyId, input }); update(); })} />)}
         {detail.queue.settled.length > 0 && <details><summary>Prior decisions</summary>{detail.queue.settled.flatMap((item) => item.history.map((d) => <p key={d.id}>{humanize(d.verdict)} · {new Date(d.decidedAt).toLocaleDateString()} · {d.note}</p>))}</details>}

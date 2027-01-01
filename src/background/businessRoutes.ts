@@ -19,6 +19,7 @@ export async function routeBusiness(req: BusinessRequest, workbench: BusinessWor
       case 'businessCapture': return await workbench.capture(req.ventureId, req.companyId, req.input);
       case 'businessRegistry': return await workbench.registry(req.ventureId, req.companyId, req.input);
       case 'businessDecide': return await workbench.decision(req.ventureId, req.companyId, req.input);
+      case 'businessIndividualReview': return await workbench.individualReview(req.ventureId, req.companyId, req.requested);
       default: throw new AgentError('INVALID_ACTION', 'Unknown business request.', false);
     }
   } catch (error) {

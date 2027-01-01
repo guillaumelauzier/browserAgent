@@ -12,7 +12,8 @@ export type BusinessRequest =
   | { type: 'businessRemove'; ventureId: string; companyId?: string }
   | ({ type: 'businessCapture'; input: CaptureRequest } & CompanyScope)
   | ({ type: 'businessRegistry'; input: ExtractRequest } & CompanyScope)
-  | ({ type: 'businessDecide'; input: Omit<DecisionInput, 'reviewerRole'> } & CompanyScope);
+  | ({ type: 'businessDecide'; input: Omit<DecisionInput, 'reviewerRole'> } & CompanyScope)
+  | ({ type: 'businessIndividualReview'; requested: boolean } & CompanyScope);
 
 type Returns<K extends keyof BusinessWorkbench> = Awaited<ReturnType<BusinessWorkbench[K]>>;
 export interface BusinessResponseMap {
@@ -25,4 +26,5 @@ export interface BusinessResponseMap {
   businessCapture: Returns<'capture'>;
   businessRegistry: Returns<'registry'>;
   businessDecide: Returns<'decision'>;
+  businessIndividualReview: Returns<'individualReview'>;
 }

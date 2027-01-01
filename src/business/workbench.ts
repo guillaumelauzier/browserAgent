@@ -259,6 +259,18 @@ export class BusinessWorkbench {
     });
   }
 
+  individualReview(ventureId: string, companyId: string, requested: boolean) {
+    return this.mutate((workspace) => {
+      const company = this.company(workspace, ventureId, companyId);
+      if (typeof requested !== 'boolean') return invalid('Choose whether to open or remove the individual review reminder.');
+      const isReminder = (check: BusinessRecord['individualChecks'][number]) => check.status === 'not_started' && !check.provider;
+      if (requested && !company.record.individualChecks.some(isReminder)) {
+        company.record.individualChecks.push({ id: this.ports.newId('individual-review'), status: 'not_started' });
+      } else if (!requested) company.record.individualChecks = company.record.individualChecks.filter((check) => !isReminder(check));
+      return true as const;
+    });
+  }
+
   private registrationInUse(workspace: Workspaces, ventureId: string, company: CompanyFile, key: string | undefined): boolean {
     return !!key && this.venture(workspace, ventureId).companies.some((other) => other !== company && (other.record.fields.registration ?? []).some((obs) => obs.confidence !== 'low' && registrationKey(obs.value) === key));
   }
