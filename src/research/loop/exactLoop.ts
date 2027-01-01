@@ -55,6 +55,7 @@
  * The engine calls into this module through a few marked hooks and gives it
  * the `ExactHost` capabilities below.
  */
+import { driveAccessDiagnostic } from './driveAccessDiagnostic';
 import type { ChatDriver } from './ChatDriver';
 import type { LoopRepository } from './LoopRepository';
 import { acknowledge, normalizePostedText, postedFingerprint, promptFingerprint, recordAttempt } from './dispatch';
@@ -63,12 +64,12 @@ import { NEXT_MESSAGE } from './protocol';
 import { launchIntentProblem, fullWaveProblem } from './poolLaunch';
 import { challengeHeld } from './sessionAttention';
 import { dispatchOrder, extractExactPrompts, type ExactRosterEntry } from './exactExtract';
-import { attributeDeliveries, baselineFolders, checkOwnerPick, deliveryIdFromPrompt, type ExactDeliveryScope, type ExactOutstanding } from './exactDelivery';
+import { attributeDeliveries, baselineFolders, exactFolderScopeProblem, checkOwnerPick, deliveryIdFromPrompt, type ExactDeliveryScope, type ExactOutstanding } from './exactDelivery';
 import { baselineFolder, type DriveReadPort } from '../orchestration/deliveryReceipt';
 import { INTEGRATED_STATUSES, REGISTER_MAX_ROWS, type SheetsReadPort } from '../orchestration/registerGate';
 import type { RegistryProject } from '../orchestration/registry';
 import { ownerPickSettlesIntent, recoverExactDelivery, type RecoveryPorts } from './recoveryPublisher';
-import { AgentError } from '../../shared/types/results';
+import { AgentError, toActionError } from '../../shared/types/results';
 import type { ChatInspection } from '../../shared/types/messages';
 import { BUILD_INFO } from '../../shared/buildInfo';
 import {
@@ -468,6 +469,14 @@ export class ExactLoop {
     if (!port) return this.h.block(p, 'Exact mode needs read-only Google Drive access to verify deliveries. Connect Google Drive, then resume. Nothing was dispatched.');
     const ex0 = round.exact ?? { source: 'next' as const };
     if (!ex0.baseline) {
+      try {
+        const problem = await exactFolderScopeProblem(port, scope);
+        if (problem) return this.h.block(p, `Google Drive: ${problem} Nothing was dispatched.`);
+      } catch (e) {
+        const error = toActionError(e);
+        const diagnostic = driveAccessDiagnostic(error.code, error.details, 'The Google Drive submission folder metadata');
+        return this.h.block(p, `Google Drive: ${diagnostic.message} Nothing was dispatched.`);
+      }
       const b = await baselineFolder(port, baselineFolders(scope), this.h.now());
       if (!b.ok) return this.h.block(p, `Google Drive: ${b.message} Nothing was dispatched.`);
       if (b.baseline.truncated) return this.h.block(p, 'Google Drive: the pre-dispatch folder listing is incomplete. Nothing was dispatched.');
@@ -955,7 +964,7 @@ export class ExactLoop {
           const f = res.file;
           res = { status: 'ambiguous', message: `"${f.name}" is not the document the recovery recorded. Check it, then confirm that it is the document for this assignment.`, candidates: [{ id: f.id, name: f.name, ...(f.webViewLink && { link: f.webViewLink }) }] };
         }
-        if (res?.status === 'missing' && this.h.recovery && a.exact?.submitVerified && round?.exact?.baseline) {
+        if (!force && res?.status === 'missing' && this.h.recovery && a.exact?.submitVerified && round?.exact?.baseline) {
           const o = outstanding.find((x) => x.assignmentId === a.id);
           const turn = await this.h.repo.getTurn(a.turnIds.at(-1)!);
           const recovery = o?.deliveryId && turn?.state === 'replied' && turn.projectId === p.id && turn.assignmentId === a.id &&

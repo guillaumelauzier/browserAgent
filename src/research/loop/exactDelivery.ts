@@ -30,6 +30,7 @@
  */
 import { FOLDER_MIME, type DriveFileMeta } from '../../integrations/google-drive/DriveClient';
 import { RECEIPT_LIMITS, findSections, fingerprint, listFolderComplete, revisionKey, walkAncestry, type DriveReadPort, type FolderBaseline } from '../orchestration/deliveryReceipt';
+import { driveAccessDiagnostic } from './driveAccessDiagnostic';
 import { AgentError, toActionError } from '../../shared/types/results';
 import type { DeliveryVerificationPolicy } from '../verification/projectProfile';
 
@@ -49,6 +50,41 @@ export interface ExactDeliveryScope {
 
 /** Every folder listed before dispatch. The destination check reads the same ones, so it cannot pass where the dispatch would stop. */
 export const baselineFolders = (s: Pick<ExactDeliveryScope, 'rootFolderId' | 'submissionFolders'>): string[] => [s.rootFolderId, ...Object.values(s.submissionFolders ?? {})];
+
+/**
+ * Proves that configured destinations are current folders beneath the project
+ * root. Metadata only: an out-of-scope folder is never listed or read.
+ */
+export async function exactFolderScopeProblem(
+  port: Pick<DriveReadPort, 'fileMeta'>,
+  scope: Pick<ExactDeliveryScope, 'rootFolderId' | 'submissionFolders'>,
+): Promise<string | undefined> {
+  const root = scope.rootFolderId;
+  const folders = Object.values(scope.submissionFolders ?? {});
+  const configured = new Set(folders);
+  if (configured.size !== folders.length || configured.has(root)) return 'Use distinct submission folders beneath the project folder.';
+  const proof = new Map<string, DriveFileMeta>();
+  const getFolder = async (id: string) => {
+    const known = proof.get(id);
+    if (known) return known;
+    const meta = await port.fileMeta(id);
+    if (meta.id !== id || meta.mimeType !== FOLDER_MIME || meta.trashed || (meta.parents?.length ?? 0) > 1) return undefined;
+    proof.set(id, meta);
+    return meta;
+  };
+  if (!await getFolder(root)) return 'The configured project destination is no longer a current Drive folder.';
+  for (const folder of folders) {
+    const seen = new Set<string>();
+    let id: string | undefined = folder;
+    while (id && id !== root && seen.size < RECEIPT_LIMITS.maxDepth && !seen.has(id)) {
+      if (id !== folder && configured.has(id)) return 'A submission folder is inside another researcher’s folder. Check the project’s Drive setup.';
+      seen.add(id);
+      id = (await getFolder(id))?.parents?.[0];
+    }
+    if (id !== root) return 'A submission folder is outside the authorized project folder or its ancestry could not be verified. Check the project’s Drive setup.';
+  }
+  return undefined;
+}
 
 export interface ExactOutstanding {
   assignmentId: string;
@@ -118,7 +154,8 @@ async function listTree(port: DriveReadPort, folderId: string, after: number): P
 
 function accessError(e: unknown): Extract<ExactAttribution, { status: 'inaccessible' }> {
   const err = toActionError(e);
-  return { status: 'inaccessible', message: `Google Drive could not be read: ${err.message}`, auth: err.code === 'AUTH_REQUIRED' || err.code === 'PERMISSION_REQUIRED' };
+  const diagnostic = driveAccessDiagnostic(err.code, err.details, 'The Google Drive document');
+  return { status: 'inaccessible', message: `Google Drive could not be read. ${diagnostic.message}`, auth: diagnostic.reason === 'auth' || err.code === 'PERMISSION_REQUIRED' };
 }
 
 /**
@@ -302,10 +339,13 @@ export async function checkOwnerPick(
     if (file.id !== fileId || file.trashed || file.mimeType === FOLDER_MIME) return { ok: false, message: 'Drive did not return a current document with that file ID.' };
     const own = input.scope.submissionFolders?.[input.researcherId];
     const folderId = own ?? input.scope.rootFolderId;
-    const ancestry = await walkAncestry(port, file, new Set([folderId]), EXACT_DELIVERY_LIMITS.maxDepth);
-    const otherFolders = new Set(Object.values(input.scope.submissionFolders ?? {}));
-    if (!ancestry.ok || (!own && ancestry.chain.some((id) => otherFolders.has(id)))) return { ok: false, message: 'That document is not inside the authorized submission folder.' };
-    if (input.scope.policy?.allowSubfolders === false && ancestry.chain.length > 1) return { ok: false, message: 'The project requires the document directly in its submission folder.' };
+    if (file.parents?.length !== 1) return { ok: false, message: 'The document does not have a single Drive parent.' };
+    const ancestry = await walkAncestry(port, file, new Set([input.scope.rootFolderId]), RECEIPT_LIMITS.maxDepth);
+    const otherFolders = new Set(Object.values(input.scope.submissionFolders ?? {}).filter((id) => id !== own));
+    if (!ancestry.ok || !ancestry.chain.includes(folderId) || ancestry.chain.some((id) => otherFolders.has(id))) {
+      return { ok: false, message: 'That document is not inside the authorized submission folder.' };
+    }
+    if (input.scope.policy?.allowSubfolders === false && ancestry.chain[0] !== folderId) return { ok: false, message: 'The project requires the document directly in its submission folder.' };
     const created = input.deliveryId === undefined ? createdAt(file) : Date.parse(file.createdTime ?? '');
     if (!Number.isFinite(created) || created < input.dispatchedAt - EXACT_DELIVERY_LIMITS.clockSkewMs) return { ok: false, message: 'That document was created before the prompt was submitted or has no creation time.' };
     if (input.deliveryId !== undefined && !deliveryNameMatches(file.name, input.deliveryId)) return { ok: false, message: 'The document name does not match the coordinator delivery ID.' };

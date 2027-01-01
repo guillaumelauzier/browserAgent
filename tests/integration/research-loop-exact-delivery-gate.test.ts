@@ -15,6 +15,41 @@ async function stepSeveral(h: Fixture) {
 }
 
 describe('exact mode advances only on independently checked deliveries', () => {
+  it('refuses to dispatch when a submission folder leaves the authorized root after preflight', async () => {
+    const h = await exactLoop();
+    await h.engine.start(h.id);
+    await h.until((p) => p.phase === 'requesting_next');
+    const folder = h.folders[h.rp.researchers[0]!.id]!;
+    const other = h.drive.folder('fixtureDetachedFolderParent');
+    h.drive.move(folder, other);
+    h.drive.calls.length = 0;
+    const stopped = await h.until((p) => p.status === 'awaiting_user');
+    expect(stopped.blockedReason).toMatch(/outside the authorized project folder/);
+    expect(h.typed()).toEqual([]);
+    expect(h.drive.calls).not.toContain(`listFolder:${folder}`);
+    expect(h.drive.calls).not.toContain(`listFolder:${other}`);
+    h.restart();
+    await expect(h.engine.verifyNow(h.id)).rejects.toThrow(/outside the authorized project folder/);
+    h.drive.move(folder, h.rp.drive.folderId!);
+    expect((await h.engine.verifyNow(h.id)).status).toBe('awaiting_user');
+    expect(h.typed()).toEqual([]);
+    await h.engine.resume(h.id);
+    await h.until(async () => (await complete(h)).length === 8);
+  });
+
+  it('invalidates an already verified delivery when its whole submission folder is moved', async () => {
+    const h = await exactLoop();
+    await h.engine.start(h.id);
+    await h.until(async (p) => p.phase === 'requesting_next' && (await complete(h)).length === 8);
+    const delivery = (await complete(h))[0]!.artifact!;
+    const other = h.drive.folder('fixtureUnrelatedDeliveryParent');
+    h.drive.move(delivery.parents![0]!, other);
+    h.drive.calls.length = 0;
+    await h.until((p) => p.status === 'awaiting_user');
+    expect(nexts(h)).toEqual([]);
+    expect(h.drive.calls).not.toContain(`readText:${delivery.fileId}`);
+  });
+
   it('holds a success claim through missing, wrong-folder, empty and partial files; accepts the complete registered document', async () => {
     const h = await exactLoop({ dispatchMode: 'prefetch', withhold: new Set([7]) });
     const last = h.rp.researchers[7]!;

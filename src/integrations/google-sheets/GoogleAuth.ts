@@ -289,6 +289,7 @@ export class GoogleAuth {
   private flight: { scopes: string[]; interactive: boolean; chooseAccount: boolean; promise: Promise<StoredGrant> } | undefined;
   /** Bumped by disconnect and a client ID change: an acquisition or read started before is not kept. */
   private epoch = 0;
+  private configurationWrite?: Promise<void>;
   /**
    * The opaque account of the last grant dropped because the API rejected it (401). A silent
    * renewal must come back as this account (no silent fallback to another one). Cleared by
@@ -309,6 +310,22 @@ export class GoogleAuth {
     this.memo = null;
     this.droppedAccountId = undefined;
     this.epoch++;
+  }
+
+  private assertSignInEpoch(epoch: number): void {
+    if (this.epoch !== epoch) {
+      throw new AgentError('AUTH_REQUIRED', 'The Google connection changed during sign-in. Review the current client and use Connect again.', true, { kind: 'connection_changed' });
+    }
+  }
+
+  private connectionWrite(write: () => Promise<void>): Promise<void> {
+    const current = (this.configurationWrite ?? Promise.resolve()).catch(() => undefined).then(write);
+    this.configurationWrite = current;
+    const finish = () => {
+      if (this.configurationWrite === current) this.configurationWrite = undefined;
+    };
+    void current.then(finish, finish);
+    return current;
   }
 
   /** Whether Disconnect was pressed and no Connect succeeded since (read from storage once per worker). */
@@ -344,17 +361,18 @@ export class GoogleAuth {
     }
     if (this.d.manifestClientId) {
       if (v === this.d.manifestClientId) throw new AgentError('INVALID_ACTION', 'Choose a separate Web application client.', false, { kind: 'oauth_chrome_client' });
-      if (this.flight || (await this.status()).connected) throw new AgentError('INVALID_ACTION', 'Finish sign-in and disconnect before changing clients.', false, { kind: 'client_in_use' });
+      const status = await this.status();
+      if (this.flight || status.connected || this.live(this.memo ?? undefined, [])) throw new AgentError('INVALID_ACTION', 'Finish sign-in and disconnect before changing clients.', false, { kind: 'client_in_use' });
     }
     this.forget();
-    await this.d.session.remove(GRANT_KEY);
-    if (this.d.manifestClientId) {
-      // Switching clients requires a new explicit Connect, including after a restart.
-      this.disconnectedMemo = true;
-      await this.d.local.set({ [CLIENT_KEY]: v ? { method: 'webAuthFlow', clientId: v } : '', [DISCONNECTED_KEY]: true });
-    } else {
-      await this.d.local.set({ [CLIENT_KEY]: v });
-    }
+    if (this.d.manifestClientId) this.disconnectedMemo = true;
+    await this.connectionWrite(async () => {
+      await this.d.session.remove(GRANT_KEY);
+      const configuration = this.d.manifestClientId
+        ? { [CLIENT_KEY]: v ? { method: 'webAuthFlow', clientId: v } : '', [DISCONNECTED_KEY]: true }
+        : { [CLIENT_KEY]: v };
+      await this.d.local.set(configuration);
+    });
     return this.status();
   }
 
@@ -427,16 +445,23 @@ export class GoogleAuth {
    */
   async connect(scopes: string[], chooseAccount = false, freshConsent = false): Promise<string> {
     const epoch = this.epoch;
-    const token = await this.token(scopes, true, chooseAccount || freshConsent, true, freshConsent);
-    // A Disconnect pressed while this Connect was finishing wins.
-    if (this.epoch === epoch && this.disconnectedMemo !== false) {
-      this.disconnectedMemo = false;
-      await this.d.local.set({ [DISCONNECTED_KEY]: false });
+    const token = await this.token(scopes, true, chooseAccount || freshConsent, true, freshConsent, epoch);
+    this.assertSignInEpoch(epoch);
+    if (this.disconnectedMemo !== false) {
+      await this.connectionWrite(async () => {
+        this.assertSignInEpoch(epoch);
+        await this.d.local.set({ [DISCONNECTED_KEY]: false });
+        this.assertSignInEpoch(epoch);
+        this.disconnectedMemo = false;
+      });
     }
+    this.assertSignInEpoch(epoch);
     return token;
   }
 
-  private async token(scopes: string[], interactive: boolean, chooseAccount: boolean, connect: boolean, freshConsent = false): Promise<string> {
+  private async token(scopes: string[], interactive: boolean, chooseAccount: boolean, connect: boolean, freshConsent = false, epoch = this.epoch): Promise<string> {
+    if (this.configurationWrite) await this.configurationWrite;
+    this.assertSignInEpoch(epoch);
     const choose = interactive && chooseAccount;
     // A live memoised token: no storage read and no strategy lookup (a client ID change clears the memo).
     if (!choose && this.live(this.memo ?? undefined, scopes)) return this.memo!.token;
@@ -444,24 +469,32 @@ export class GoogleAuth {
       const f = this.flight;
       if (!f) break;
       // Same kind of request, for scopes the acquisition in flight already asks for: share its outcome.
-      if (!choose && !f.chooseAccount && f.interactive === interactive && scopes.every((x) => coversScope(f.scopes, x))) return (await f.promise).token;
+      if (!choose && !f.chooseAccount && f.interactive === interactive && scopes.every((x) => coversScope(f.scopes, x))) {
+        const grant = await f.promise;
+        this.assertSignInEpoch(epoch);
+        return grant.token;
+      }
       // Otherwise wait for it to settle (one sign-in at a time), then look again.
       await f.promise.catch(() => undefined);
+      this.assertSignInEpoch(epoch);
       if (!choose && this.live(this.memo ?? undefined, scopes)) return this.memo!.token;
     }
     const s = await this.strategy(freshConsent);
+    this.assertSignInEpoch(epoch);
     if (!s) throw new AgentError('AUTH_REQUIRED', 'Google sign-in is not set up. Add an OAuth client ID in Settings → Google account.', false, { kind: 'not_configured' });
     const g = await this.cached();
+    this.assertSignInEpoch(epoch);
     if (!choose && this.live(g, scopes)) return g.token;
     // Another caller may have started an acquisition while storage was read.
-    if (this.flight) return this.token(scopes, interactive, chooseAccount, connect, freshConsent);
+    if (this.flight) return this.token(scopes, interactive, chooseAccount, connect, freshConsent, epoch);
     // Disconnect removes the grant and only Connect stores one, so a live grant needs no flag
     // read (#174 token-read budget). A new sign-in other than Connect is refused while
     // disconnected, with no strategy call and nothing sent to Google (owner decision 2026-12-20).
     // Checked again after the await, in the same step that starts the acquisition: a Disconnect
     // pressed while the flag was being read must not let this sign-in start under the new epoch.
     if (!connect && ((await this.isDisconnected()) || this.disconnectedMemo === true)) throw disconnectedError();
-    if (this.flight) return this.token(scopes, interactive, chooseAccount, connect, freshConsent);
+    this.assertSignInEpoch(epoch);
+    if (this.flight) return this.token(scopes, interactive, chooseAccount, connect, freshConsent, epoch);
     const promise = this.acquire(s, g, scopes, interactive);
     const flight = { scopes, interactive, chooseAccount: choose, promise };
     this.flight = flight;
@@ -595,8 +628,10 @@ export class GoogleAuth {
     // In memory at once; the grant is removed before the flag is written, so a stored grant
     // never sits next to a set flag (a live grant is served without reading the flag).
     this.disconnectedMemo = true;
-    await this.d.session.remove(GRANT_KEY);
-    await this.d.local.set({ [DISCONNECTED_KEY]: true });
+    await this.connectionWrite(async () => {
+      await this.d.session.remove(GRANT_KEY);
+      await this.d.local.set({ [DISCONNECTED_KEY]: true });
+    });
     if (!g) return 'no_token';
     await (await this.strategy())?.invalidate(g.token);
     try {

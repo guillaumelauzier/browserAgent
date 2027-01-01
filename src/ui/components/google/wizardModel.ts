@@ -64,7 +64,7 @@ export function stepState(step: WizardStep, current: WizardStep, f: WizardFacts)
   return canOpen(step, f) ? 'open' : 'locked';
 }
 
-export type WizardErrorKind = SignInFailure | 'client_in_use' | SheetsDiagnosticKind | 'permission_refused' | 'invalid_client_id' | 'not_configured' | 'invalid_link';
+export type WizardErrorKind = SignInFailure | 'client_in_use' | 'connection_changed' | SheetsDiagnosticKind | 'permission_refused' | 'invalid_client_id' | 'not_configured' | 'invalid_link';
 
 export interface WizardError {
   kind: WizardErrorKind;
@@ -74,6 +74,7 @@ export interface WizardError {
 }
 
 const ERRORS: Record<WizardErrorKind, Omit<WizardError, 'kind'>> = {
+  connection_changed: { title: 'Google connection changed', fix: 'Review the selected OAuth client, then click Connect Google and choose the authorized account.' },
   client_in_use: { title: 'Google client in use', fix: 'Finish the current sign-in and disconnect before changing clients.' },
   oauth_chrome_profile: { title: 'Chrome profile unavailable', fix: 'Check that this Chrome profile is signed in to the authorized Google account and browser sign-in is enabled.' },
   oauth_chrome_client: { title: 'Check the Chrome OAuth client', fix: 'Match the Chrome extension client to this installation’s extension ID. Web sign-in requires a separate Web application client ID.' },
