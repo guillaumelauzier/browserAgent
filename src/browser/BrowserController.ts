@@ -233,6 +233,12 @@ export class BrowserController {
       //    covers the page and element that were shown (see revalidation.ts).
       if (decision.requiresApproval) {
         await inScope('approval');
+        // A click on a known hidden or disabled target cannot reach activation.
+        // Keep the content-side actionability check for changes after resolution.
+        if (action.type === 'click' && target && (!target.visible || target.disabled === true)) {
+          const reason = target.disabled === true ? 'The click target is disabled.' : 'The click target is hidden.';
+          return await fail(new AgentError('TARGET_NOT_INTERACTABLE', reason, true));
+        }
         const before: ApprovedContext = {
           ...(tab && { tab: { id: tab.id, url: tab.url } }),
           ...(target && { target }),
