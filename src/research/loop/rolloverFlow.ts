@@ -6,7 +6,8 @@
  */
 import { TERMINAL_ROLLOVER, type PendingWork, type RolloverIntent, type RolloverState, type RolloverTrigger } from '../orchestration/rollover';
 import type { ChatInspection } from '../../shared/types/messages';
-import { normalizePostedText, postedFingerprint } from './dispatch';
+import { normalizePostedText, postedFingerprint, sealIntent } from './dispatch';
+import { sameConversation } from './identity';
 import { resolvedForBarrier } from './orchestrationLink';
 import type { ChatTurn, LoopAssignment, LoopRound } from './types';
 
@@ -41,6 +42,20 @@ export function neverTyped(t: ChatTurn): boolean {
   if (t.submittedAt !== undefined || t.ack || !['pending', 'blocked', 'failed'].includes(t.state)) return false;
   const attempts = t.attemptLog ?? [];
   return (!t.attempts || !!attempts.length) && attempts.every(a => ['not_sent', 'cancelled', 'refused_intent'].includes(a.outcome));
+}
+
+/** Old DOM evidence cannot be used to retry a proven-unsent message in a new generation. */
+export function readdressUnsent(t: ChatTurn, url: string): boolean {
+  if (!neverTyped(t) || sameConversation(t.url, url)) return false;
+  t.url = url;
+  t.state = 'pending';
+  t.attempts = 0;
+  delete t.baseline;
+  delete t.poll;
+  delete t.error;
+  delete t.blockKind;
+  sealIntent(t);
+  return true;
 }
 
 /** A marker quoted elsewhere in the successor transcript cannot confirm a handoff. */

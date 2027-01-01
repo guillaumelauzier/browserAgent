@@ -55,7 +55,7 @@ import {
   type LoopOrchestrationDeps,
 } from './orchestrationLink';
 import { FAILED_ASSIGNMENT } from './overview';
-import { COORDINATOR_IN_FLIGHT, latestHandoffPosted, neverTyped, rolloverCarry, rolloverTrigger, rolloverView, ROLLOVER_STATE_LABEL, type RolloverView } from './rolloverFlow';
+import { COORDINATOR_IN_FLIGHT, latestHandoffPosted, readdressUnsent, rolloverCarry, rolloverTrigger, rolloverView, ROLLOVER_STATE_LABEL, type RolloverView } from './rolloverFlow';
 import { RolloverError, TERMINAL_ROLLOVER, type RolloverIntent, type RolloverState } from '../orchestration/rollover';
 import {
   NEXT_MESSAGE,
@@ -3224,14 +3224,7 @@ export class ResearchLoopEngine {
     // EXACT MODE HOOK: nothing queued for the old coordinator is typed to the new one; the open wave reads the new coordinator's reply.
     if (isExactMode(p.config)) await this.exactLoop().afterRollover(p);
     else for (const t of (await this.d.repo.detail(p.id))!.turns) {
-      if (t.session !== 'coordinator' || !neverTyped(t) || sameConversation(t.url, i.newUrl!)) continue;
-      t.url = i.newUrl!;
-      sealIntent(t);
-      if (t.state === 'blocked') {
-        t.state = 'pending';
-        delete t.error;
-        delete t.blockKind;
-      }
+      if (t.session !== 'coordinator' || !readdressUnsent(t, i.newUrl!)) continue;
       t.updatedAt = this.now();
       await this.d.repo.putTurn(t);
       moved++;

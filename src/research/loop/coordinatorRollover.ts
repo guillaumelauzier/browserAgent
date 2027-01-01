@@ -87,8 +87,8 @@ import {
   type AutoRolloverTiming,
 } from './autoRollover';
 import type { ChatDriver, NewChatOpener } from './ChatDriver';
-import { promptFingerprint, sealIntent } from './dispatch';
-import { latestHandoffPosted, neverTyped } from './rolloverFlow';
+import { promptFingerprint } from './dispatch';
+import { latestHandoffPosted, readdressUnsent } from './rolloverFlow';
 import { checkLoopConversationUrl, sameConversation } from './identity';
 import { redactConversationUrls } from './isolation';
 import { localRolloverManager, loopAsRegistryProject } from './localRollover';
@@ -801,16 +801,7 @@ export class LoopRollover {
     const detail = await this.detail(p.id);
     for (const t of detail.turns) {
       if (t.session !== 'coordinator' || sameConversation(t.url, active.conversationUrl)) continue;
-      if (neverTyped(t)) {
-        // Never typed anywhere: it goes to the new coordinator instead, with the same text and marker.
-        t.url = active.conversationUrl;
-        delete t.conversationKey;
-        sealIntent(t);
-        if (t.state === 'blocked' || t.state === 'failed') {
-          t.state = 'pending';
-          delete t.error;
-          delete t.blockKind;
-        }
+      if (readdressUnsent(t, active.conversationUrl)) {
         readdressed++;
       } else if (t.submittedAt && (t.state === 'submitted' || t.state === 'blocked' || t.state === 'timed_out')) {
         // Sent to the old conversation and never answered: the owner decides whether to ask the new coordinator.

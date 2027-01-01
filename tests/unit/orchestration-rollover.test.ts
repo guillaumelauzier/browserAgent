@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { IndexedDbRegistryStore, MemoryRegistryStore } from '../../src/research/orchestration/RegistryStore';
+import { intentProblem } from '../../src/research/loop/dispatch';
+import { readdressUnsent } from '../../src/research/loop/rolloverFlow';
+import type { ChatTurn } from '../../src/research/loop/types';
 import { validateProject } from '../../src/research/orchestration/registry';
 import {
   IndexedDbRolloverStore,
@@ -41,6 +44,20 @@ async function invariants(s: Awaited<ReturnType<typeof setup>>) {
 }
 
 describe('coordinator rollover (#31)', () => {
+  it('moves a proven-unsent prompt to the successor without reusing the old conversation baseline', () => {
+    const old = chatgptUrl('fixture-predecessor');
+    const saved: ChatTurn = { id: 'fixture-turn', projectId: 'fixture-project', session: 'coordinator', kind: 'next',
+      text: 'Next', url: old, state: 'failed', attempts: 1, baseline: { userCount: 6, assistantCount: 6 },
+      attemptLog: [{ at: T0, outcome: 'not_sent' }], createdAt: T0, updatedAt: T0 };
+    const uncertain = { ...saved, attemptLog: [{ at: T0, outcome: 'unclear' as const }] };
+    expect(readdressUnsent(uncertain, NEW)).toBe(false);
+    expect(uncertain.url).toBe(old);
+    expect(readdressUnsent(saved, NEW)).toBe(true);
+    expect(saved).toMatchObject({ url: NEW, text: 'Next', state: 'pending', attempts: 0, attemptLog: [{ outcome: 'not_sent' }] });
+    expect(saved.baseline).toBeUndefined();
+    expect(intentProblem(saved, NEW)).toBeUndefined();
+    expect(intentProblem(saved, old)).toMatch(/conversation changed/);
+  });
   it('happy path: freeze, capture, handoff, verify, atomic activation, archive old URL', async () => {
     const s = await setup();
     const m = s.mgr();
