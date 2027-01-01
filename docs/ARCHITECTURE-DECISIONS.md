@@ -223,3 +223,25 @@ The new panel request binds rows to the imported queue and an opaque worksheet k
 - Decision: send an optional expected conversation URL with the local insert, submit and confirmation requests. The worker checks the actual tab and its domain policy. The content script independently checks the assigned conversation before any write and checks again during confirmation. Browser or worker interruption after a possible Send still requires reconciliation through the existing dispatch record.
 - Consequences: the request fields are additive, and existing coordinator calls keep their existing contract. No stored schema, permission, external transfer or verification authority changes. The worker retains the conversation URL only where it was already authorized for that session.
 - Evidence: the #33 and #34 provider session PR, `tests/unit/research-browser-limits.test.ts`, `tests/unit/research-provider-page.test.ts`, and the two-wave installed-extension fixture in `tests/e2e/research-pool-wave.spec.ts`.
+
+## Proposed · Owner-mediated task inbox (#321)
+
+The extension accepts a fixed title check from a conversation bound by the
+owner to one test project, tab and Chromium document. The owner transfers
+versioned packets in Settings. A checked side-panel message can import a
+proposal, approve an observation, cancel it, or release a coarse result.
+There is no network listener, external extension message handler, manifest
+change, model call, or browser write. Content scripts cannot import packets.
+
+Use trusted session storage for short-lived pairings and attempt records. It
+survives a service-worker restart. Browser and extension reloads end pairing.
+Persist intent before observation. An orphaned intent becomes uncertain
+without resuming. A terminal receipt requires two consistent bound
+observations and a separate local release. Pairing verifies project scope
+and its revision, domain restrictions and document identity again before
+using a packet. Keep private values out of the transferable response.
+
+A native messaging host or private connector transport would reduce copy
+steps. Either needs an independent architecture review, transport identity
+and revocation checks. The local protocol lets reviewers exercise the state
+machine without increasing Chrome permissions or exposing a control endpoint.
