@@ -8,7 +8,7 @@ export default defineConfig({
   // A committed test.only would silently skip the rest of the suite in CI.
   forbidOnly: !!process.env.CI,
   fullyParallel: false,
-  reporter: [['list']],
+  reporter: process.env.GITHUB_ACTIONS === 'true' ? [['list'], ['./qa-reporter.mjs']] : [['list']],
   use: { trace: 'off' },
   webServer: {
     command: 'node tests/e2e/server.mjs',
