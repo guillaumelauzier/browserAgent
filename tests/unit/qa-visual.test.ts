@@ -291,6 +291,25 @@ describe('run', () => {
     expect(baselineOf(await s.run())).toMatchObject({ outcome: 'uncertain', message: expect.stringContaining('hidden') });
   });
 
+  it('refuses a mask that is black but transparent', async () => {
+    const s = setup({ m: () => measured({ masks }), image: secret });
+    const pixels = {
+      ...nodePixels,
+      redactor: {
+        async redact(image: string, rects: Parameters<typeof nodePixels.redactor.redact>[1]) {
+          const out = await nodePixels.redactor.redact(image, rects);
+          const decoded = decodePng(out.dataUrl);
+          const { x, y } = out.covered[0]!;
+          decoded.data[(y * decoded.width + x) * 4 + 3] = 0;
+          return { ...out, dataUrl: encodePng(decoded) };
+        },
+      },
+    };
+    const r = await s.run({}, { pixels });
+    expect(baselineOf(r)?.outcome).toBe('untested');
+    expect(s.baselines.candidates.size).toBe(0);
+  });
+
   it('stops between steps when cancelled, and reports the rest as untested', async () => {
     const stop = new AbortController();
     const s = setup({ m: () => { stop.abort(); return measured(); } });
