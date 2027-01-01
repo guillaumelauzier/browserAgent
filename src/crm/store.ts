@@ -124,16 +124,16 @@ export class CrmStore implements CrmJobRepo {
   }
 
   async putJob(job: SyncJob): Promise<void> {
-    await this.update((s) => {
-      const rest = s.jobs.filter((j) => j.id !== job.id);
+    await this.write(async () => {
+      const current = await this.load();
+      const rest = current.jobs.filter((j) => j.id !== job.id);
       const ordered = [structuredClone(job), ...rest].sort((a, b) => b.createdAt - a.createdAt);
-      const unresolved = ordered.filter(hasOpenIntent);
-      const keep = new Set(unresolved.map((j) => j.id));
+      const keep = new Set(ordered.filter(hasOpenIntent).map((j) => j.id));
       for (const candidate of ordered) {
         if (keep.size >= MAX_JOBS) break;
         keep.add(candidate.id);
       }
-      s.jobs = ordered.filter((j) => keep.has(j.id));
+      await this.persist({ ...current, jobs: ordered.filter((j) => keep.has(j.id)) });
     });
   }
 
@@ -142,8 +142,9 @@ export class CrmStore implements CrmJobRepo {
   }
 
   async putOwned(list: OwnedFormat[]): Promise<void> {
-    await this.update((s) => {
-      s.owned = structuredClone(list);
+    await this.write(async () => {
+      const current = await this.load();
+      await this.persist({ ...current, owned: structuredClone(list) });
     });
   }
 }
@@ -170,9 +171,14 @@ function dropBefore<T extends { contactId: string }>(list: readonly T[], cursor:
 export function scrubJobs(jobs: readonly SyncJob[], ids: ReadonlySet<string>): SyncJob[] {
   if (!ids.size) return [...jobs];
   return jobs.map((job) => {
+    const pending = job.intents.filter((intent) => intent.status === 'pending' || intent.status === 'uncertain');
+    const removed = pending.some((intent) => intent.rows.some((row) => ids.has(row.contactId)) ||
+      intent.formats?.some((format) => ids.has(format.contactId))) ||
+      (job.distribution?.state === 'pending' && job.distribution.projects.some((project) => project.routes.some((route) => ids.has(route.contactId))));
     const plans = dropBefore(job.plans, job.cursor, ids);
     const next: SyncJob = {
       ...job,
+      ...(removed && { missingVerificationEvidence: true }),
       plans: plans.list,
       cursor: plans.cursor,
       issues: job.issues.filter((i) => !ids.has(i.contactId)),

@@ -92,6 +92,7 @@ interface Destination {
   /** Jobs stored before #360 have the table's offset instead of `columns`. */
   offset?: number;
   columns?: Columns;
+  headersToAdd?: { key: ContactKey; column: number; value: string }[];
   segment?: string;
   routes: Route[];
   withheld?: Withheld[];
@@ -275,7 +276,9 @@ export async function planProjects(access: ProjectAccess, source: number, destin
         greys: fields.filter((key) => (!missing || missing.includes(key)) && !c[key] && empty(key) && isPlain(cells?.[columns[key] - 1])),
       });
     }
-    const project: Destination = { title, sheetId, columns, routes, ...(segment !== title && { segment }), ...(withheld.length && { withheld }) };
+    const headersToAdd = fields.filter((key) => isEmptyCell(grid[0]?.[columns[key] - 1]))
+      .map((key) => ({ key, column: columns[key], value: HEADERS[key] }));
+    const project: Destination = { title, sheetId, columns, routes, headersToAdd, ...(segment !== title && { segment }), ...(withheld.length && { withheld }) };
     projectWrites(project, data, true, false);
     return project;
   });
@@ -317,7 +320,10 @@ function projectWrites(p: Destination, data: ProjectData, formatting: boolean, r
   };
   if (p.routes.length) {
     for (const key of fields) {
-      if (isEmptyCell(grid[0]?.[columns[key] - 1]) && grid.slice(1).some((r) => !isEmptyCell(r[columns[key] - 1]))) stop(`"${p.title}" has data below an empty header where "${HEADERS[key]}" would go.`);
+      if (isEmptyCell(grid[0]?.[columns[key] - 1])) {
+        if (p.headersToAdd && !p.headersToAdd.some((header) => header.key === key)) drift();
+        if (grid.slice(1).some((r) => !isEmptyCell(r[columns[key] - 1]))) stop(`"${p.title}" has data below an empty header where "${HEADERS[key]}" would go.`);
+      }
       put(1, columns[key], HEADERS[key]);
     }
     flush();

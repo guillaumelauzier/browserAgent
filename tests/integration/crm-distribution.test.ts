@@ -149,6 +149,16 @@ describe('project worksheets (#360)', () => {
     expect(w.commits).toEqual([]);
   });
 
+  it('requires a new preview when a previously present contact header disappears', async () => {
+    const w = world(2, ['Atlas']);
+    w.tabs[0]!.sheet.cell(1, 11).value = 'Email Address';
+    const job = await w.preview();
+    expect(job.distribution?.projects[0]?.headersToAdd).toEqual([{ key: 'phone', column: 12, value: 'Phone' }]);
+    w.tabs[0]!.sheet.cell(1, 11).value = '';
+    expect((await w.run(job)).status).toBe('blocked');
+    expect(w.commits).toEqual([]);
+  });
+
   it('uses the segment given for a worksheet instead of its title', async () => {
     const w = world(4, [{ title: 'Ember', segment: 'Atlas' }]);
     const job = await w.preview();

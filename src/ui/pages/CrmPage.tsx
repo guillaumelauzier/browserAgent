@@ -639,10 +639,12 @@ export function SyncPanel({ job, busy, run, onJob, hasSheet, syncing = false }: 
           </p>
           {job.distribution && <div className="small">
             <b data-testid="crm-distribution-state">Project distribution · {job.distribution.state}</b>
-            <p>Fill empty Email Address and Phone cells, adding those headers where needed. New rows include source row, URL and fit.</p>
+            <p>Review the proposed rows, values and formatting before approving.</p>
             {job.distribution.projects.map(p => <details key={p.sheetId} open>
               <summary>{p.title} · worksheet ID {p.sheetId} · {p.routes.length} matches{p.withheld?.length ? ` · ${p.withheld.length} not written` : ''}</summary>
+              {!!p.routes.length && p.headersToAdd?.map((header) => <p key={header.key}>Add “{header.value}” to row 1, column {header.column}.</p>)}
               {p.routes.map(r => <p key={r.source}>Source {r.source} → {r.append ? 'new ' : ''}row {r.row} · {r.email || 'Email blank in proposal'} · {r.phone || 'Phone blank in proposal'}
+                {r.append && <span className="muted"><br />{r.url} · Strong candidate</span>}
                 {r.evidence && <span className="muted"><br />{r.evidence} · fills {r.fills?.join(', ') || 'nothing'} · grey {r.greys?.join(', ') || 'nothing'}</span>}</p>)}
               {p.withheld?.map(w => <p key={`${w.kind}-${w.source}`} className={w.kind === 'conflict' ? 'warning-text' : 'muted'}>Source {w.source} not written. {w.detail}</p>)}
             </details>)}

@@ -99,6 +99,8 @@ export type SyncJobStatus = 'awaiting_approval' | 'ready' | 'running' | 'paused'
 
 export interface SyncJob {
   distribution?: Distribution;
+  /** Verification data was removed by expiry or owner deletion for an unresolved write. */
+  missingVerificationEvidence?: true;
   id: string;
   createdAt: number;
   updatedAt: number;
@@ -462,6 +464,7 @@ export class CrmSyncEngine {
   async resume(jobId: string): Promise<SyncJob> {
     const job = await this.mustGet(jobId);
     if (job.status === 'needs_reconciliation' || job.intents.some((intent) => intent.status === 'pending' || intent.status === 'uncertain')) throw new AgentError('INVALID_STATE', 'Reconcile the uncertain write first.', false);
+    if (job.missingVerificationEvidence) throw new AgentError('INVALID_STATE', 'Inspect the worksheet history, then discard and preview again.', false);
     if (job.status !== 'paused' && job.status !== 'blocked' && job.status !== 'ready') throw new AgentError('INVALID_STATE', `Cannot resume a ${job.status} sync.`, false);
     await this.assertBound(job, 'write');
     delete job.pauseRequested;
@@ -535,6 +538,9 @@ export class CrmSyncEngine {
         }
       }
       plan.report = await reportProjects(access, this.d.transport.sheetId, job);
+      if (reconcile && job.missingVerificationEvidence) {
+        throw new AgentError('INVALID_STATE', 'Local evidence for part of this write was deleted. Inspect the worksheet history before any new write.', false);
+      }
       const open = plan.report.filter((r) => r.verified !== r.expected);
       if (open.length) throw new AgentError('INVALID_STATE', open.map((r) => `${r.title}: ${r.verified} of ${r.expected} confirmed`).join('; '), false);
       plan.state = 'verified';
@@ -939,6 +945,11 @@ export class CrmSyncEngine {
       await this.audit({ kind: 'reconcile', rows: rows.length, cells: intent.kind === 'values' ? intent.rows.reduce((n, r) => n + r.cells.length, 0) : rows.length, outcome: 'reconciled' });
     }
     await this.putOwnedHere(others, owned);
+    if (job.missingVerificationEvidence) {
+      job.status = 'blocked';
+      job.blockedReason = 'Local evidence for part of this write was deleted. Inspect the worksheet history, then discard and preview again.';
+      return this.save(job);
+    }
     if (job.status === 'needs_reconciliation' || job.status === 'running') {
       // The interrupted batch is done (verified, not applied or conflict); the next run starts after it.
       const updates = open.filter((i) => i.kind !== 'append');
