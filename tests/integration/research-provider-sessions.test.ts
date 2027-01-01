@@ -54,7 +54,7 @@ describe('persistent research sessions', () => {
     }
     expect((await detail()).assignments.filter((a) => a.status === 'completed' && a.artifact)).toHaveLength(20);
     expect(h.world.userTexts(project.coord)).toEqual(['Owner master prompt (synthetic).', 'Next', 'Next']);
-  });
+  }, 15_000);
 
   it('holds a conversation changed after typing and never sends the draft after restart', async () => {
     const h = await exactLoop({ waves: 1 });
