@@ -60,6 +60,7 @@ const now = () => Date.now();
 const signInFailures = {
   oauth_chrome_profile: 'Chrome could not use the signed-in profile.',
   oauth_chrome_client: 'Chrome rejected the extension OAuth client.',
+  oauth_chrome_unavailable: 'This browser does not support the built-in Chrome sign-in method.',
   oauth_chrome_unknown: 'Chrome returned no Google authorization.',
   oauth_cancelled: 'Google sign-in was cancelled.',
   oauth_denied: 'Google access was denied (access_denied). Check account eligibility and consent.',
@@ -68,6 +69,7 @@ const signInFailures = {
   oauth_redirect: 'The OAuth redirect URI does not match this extension installation.',
   oauth_callback: 'Google sign-in response did not match the request.',
   oauth_consent: 'A fresh Google sign-in or consent is required.',
+  oauth_window_create: 'Chrome could not open a Google authorization window. Keep this browser profile open and check whether it allows extension sign-in windows.',
   oauth_window: 'Chrome could not load the Google authorization page.',
   oauth_unknown: 'Google sign-in did not complete. Check the Google window and the saved client configuration.',
 } as const;
@@ -80,16 +82,19 @@ function signInError(kind: SignInFailure): AgentError {
 function providerFailure(error: unknown, native = false): AgentError {
   if (error instanceof AgentError && error.code === 'PERMISSION_REQUIRED')
     return new AgentError('PERMISSION_REQUIRED', 'Chrome sign-in is unavailable. Allow Google access, then reload the extension if Chrome has already granted access.', true, { kind: 'permission_refused' });
-  const code = (error instanceof Error ? error.message : typeof error === 'string' ? error : '').slice(0, 1024);
+  const raw = typeof error === 'string' ? error : error && typeof error === 'object' && 'message' in error ? error.message : '';
+  const code = typeof raw === 'string' ? raw.slice(0, 1024) : '';
+  if (/(?:could not|cannot|failed to|unable to) (?:create|open) (?:an? |the )?(?:(?:authorization|authentication|sign.in|popup|browser) )?window|no active browser window/i.test(code)) return signInError('oauth_window_create');
+  if (native && /getAuthToken is not a function|not supported (?:in|on|by) this browser/i.test(code)) return signInError('oauth_chrome_unavailable');
   if (native && /not signed in|sign.in (?:is )?disabled|primary account|no signed.in|user not signed/i.test(code)) return signInError('oauth_chrome_profile');
-  if (native && /invalid_client|unauthorized_client|deleted_client|disabled_client|(?:invalid|bad|missing) (?:oauth2? )?client|redirect.uri.mismatch/i.test(code)) return signInError('oauth_chrome_client');
+  if (native && /invalid_client|unauthorized_client|deleted_client|disabled_client|(?:invalid|bad|missing) (?:oauth2? )?client|invalid oauth2? (?:manifest )?configuration|oauth2? key (?:is )?missing|redirect.uri.mismatch/i.test(code)) return signInError('oauth_chrome_client');
   if (/redirect_uri_mismatch|redirect uri mismatch/i.test(code)) return signInError('oauth_redirect');
   if (/invalid_client|unauthorized_client|deleted_client|disabled_client|invalid client id|bad client id/i.test(code)) return signInError('oauth_client');
   if (/admin_policy_enforced|org_internal|restricted_client|disallowed_useragent/i.test(code)) return signInError('oauth_policy');
   if (/access_denied|user did not approve|user denied/i.test(code)) return signInError('oauth_denied');
-  if (/consent_required|interaction_required|login_required|account_selection_required|user is not signed in/i.test(code)) return signInError('oauth_consent');
+  if (/consent_required|interaction_required|login_required|account_selection_required|user is not signed in|session (?:has )?expired/i.test(code)) return signInError('oauth_consent');
   if (/cancelled|canceled|window was closed|closed by the user/i.test(code)) return signInError('oauth_cancelled');
-  if (/authorization page could not be loaded|could not load|network error/i.test(code)) return signInError('oauth_window');
+  if (/(?:authorization |authentication )?page could not be loaded|could not load|network error/i.test(code)) return signInError('oauth_window');
   return signInError(native ? 'oauth_chrome_unknown' : 'oauth_unknown');
 }
 
@@ -101,9 +106,10 @@ function providerFailure(error: unknown, native = false): AgentError {
  */
 export class ChromeIdentityStrategy implements TokenStrategy {
   readonly method = 'chrome' as const;
-  constructor(private readonly identity: IdentityApi) {}
+  constructor(private readonly identity: IdentityApi, private readonly clientId?: string) {}
 
   async acquire(scopes: string[], interactive: boolean): Promise<TokenGrant> {
+    if (this.clientId !== undefined && !WEB_CLIENT_ID.test(this.clientId)) throw signInError('oauth_chrome_client');
     let res: Awaited<ReturnType<IdentityApi['getAuthToken']>>;
     try {
       res = await this.identity.getAuthToken({ interactive, scopes });
@@ -140,10 +146,18 @@ export class WebAuthFlowStrategy implements TokenStrategy {
   ) {}
 
   authUrl(scopes: string[], state: string, interactive: boolean): string {
+    if (!WEB_CLIENT_ID.test(this.clientId)) throw signInError('oauth_client');
+    const redirectUri = this.identity.getRedirectURL();
+    let redirect: URL;
+    try { redirect = new URL(redirectUri); } catch { throw signInError('oauth_redirect'); }
+    if (redirect.protocol !== 'https:' || !redirect.hostname.endsWith('.chromiumapp.org') ||
+        redirect.port || redirect.username || redirect.password || redirectUri !== redirect.origin + '/') {
+      throw signInError('oauth_redirect');
+    }
     const p = new URLSearchParams({
       client_id: this.clientId,
       response_type: 'token',
-      redirect_uri: this.identity.getRedirectURL(),
+      redirect_uri: redirectUri,
       scope: scopes.join(' '),
       include_granted_scopes: 'true',
       state,
@@ -157,13 +171,15 @@ export class WebAuthFlowStrategy implements TokenStrategy {
   async acquire(scopes: string[], interactive: boolean): Promise<TokenGrant> {
     const state = this.random();
     let redirect: string | undefined;
-    const url = this.authUrl(scopes, state, interactive);
+    let url: string;
     try {
+      url = this.authUrl(scopes, state, interactive);
       // A silent flow can finish with an in-page redirect after the first
       // load. Bound that wait without ever showing UI during background work.
       redirect = await this.identity.launchWebAuthFlow({ url, interactive,
         ...(!interactive && { abortOnLoadForNonInteractive: false, timeoutMsForNonInteractive: 8_000 }) });
     } catch (e) {
+      if (e instanceof AgentError && (e.details?.kind === 'oauth_redirect' || e.details?.kind === 'oauth_client')) throw e;
       throw interactive ? providerFailure(e) : new AgentError('AUTH_REQUIRED', 'Your Google session expired. Reconnect Google (Data tab).', true, { kind: 'session_expired' });
     }
     return parseRedirect(redirect, state, scopes, new URL(url).searchParams.get('redirect_uri')!);
@@ -286,7 +302,7 @@ export class GoogleAuth {
   private memo: StoredGrant | null | undefined;
   private memoLoad: Promise<StoredGrant | null> | undefined;
   /** The one token acquisition in flight. */
-  private flight: { scopes: string[]; interactive: boolean; chooseAccount: boolean; promise: Promise<StoredGrant> } | undefined;
+  private flight: { scopes: string[]; interactive: boolean; chooseAccount: boolean; freshConsent: boolean; epoch: number; promise: Promise<StoredGrant> } | undefined;
   /** Bumped by disconnect and a client ID change: an acquisition or read started before is not kept. */
   private epoch = 0;
   private configurationWrite?: Promise<void>;
@@ -379,7 +395,7 @@ export class GoogleAuth {
   private async strategy(freshConsent = false): Promise<TokenStrategy | null> {
     if (this.d.strategy) return this.d.strategy;
     const id = await this.clientId();
-    if (!id && this.d.manifestClientId) return new ChromeIdentityStrategy(this.d.identity);
+    if (!id && this.d.manifestClientId) return new ChromeIdentityStrategy(this.d.identity, this.d.manifestClientId);
     return id ? new WebAuthFlowStrategy(this.d.identity, id, randomState, freshConsent) : null;
   }
 
@@ -388,9 +404,11 @@ export class GoogleAuth {
     if (this.memo !== undefined) return this.memo ?? undefined;
     const epoch = this.epoch;
     if (!this.memoLoad) {
-      const load = this.d.session.get(GRANT_KEY).then((r) => {
+      const load = this.d.session.get(GRANT_KEY).then(async (r) => {
         const g = r[GRANT_KEY] as StoredGrant | undefined;
-        const v = g && typeof g.token === 'string' ? g : null;
+        // A restart can fall between saving a grant and recording that an
+        // explicit Connect finished. The persisted Disconnect wins.
+        const v = g && typeof g.token === 'string' && !(await this.isDisconnected()) ? g : null;
         if (this.epoch === epoch && this.memo === undefined) this.memo = v;
         return v;
       });
@@ -414,7 +432,8 @@ export class GoogleAuth {
   async status(): Promise<GoogleAuthStatus> {
     const s = await this.strategy();
     const g = await this.cached();
-    const st: GoogleAuthStatus = { method: s?.method ?? null, configured: !!s, connected: !!g && g.expiresAt > now(), scopes: g?.scopes ?? [] };
+    const active = this.disconnectedMemo !== true ? g : undefined;
+    const st: GoogleAuthStatus = { method: s?.method ?? null, configured: !!s, connected: !!active && active.expiresAt > now(), scopes: active?.scopes ?? [] };
     if (st.connected) st.account = { known: !!g?.account?.accountId, ...(g?.account?.accountEmail && { email: g.account.accountEmail }) };
     if (this.d.manifestClientId && !this.d.strategy) st.hasChromeClient = true;
     if (!this.d.strategy && s?.method !== 'chrome') {
@@ -469,7 +488,8 @@ export class GoogleAuth {
       const f = this.flight;
       if (!f) break;
       // Same kind of request, for scopes the acquisition in flight already asks for: share its outcome.
-      if (!choose && !f.chooseAccount && f.interactive === interactive && scopes.every((x) => coversScope(f.scopes, x))) {
+      if (f.epoch === epoch && choose === f.chooseAccount && freshConsent === f.freshConsent &&
+          f.interactive === interactive && scopes.every((x) => coversScope(f.scopes, x))) {
         const grant = await f.promise;
         this.assertSignInEpoch(epoch);
         return grant.token;
@@ -496,7 +516,7 @@ export class GoogleAuth {
     this.assertSignInEpoch(epoch);
     if (this.flight) return this.token(scopes, interactive, chooseAccount, connect, freshConsent, epoch);
     const promise = this.acquire(s, g, scopes, interactive);
-    const flight = { scopes, interactive, chooseAccount: choose, promise };
+    const flight = { scopes, interactive, chooseAccount: choose, freshConsent, epoch, promise };
     this.flight = flight;
     const done = () => {
       if (this.flight === flight) this.flight = undefined;
@@ -528,16 +548,21 @@ export class GoogleAuth {
         throw new AgentError('AUTH_REQUIRED', 'Google renewed access for a different account. Reconnect Google (Data tab) and choose the account to use.', true, { kind: 'account_changed' });
       }
       const stored: StoredGrant = account ? { ...grant, account } : grant;
-      if (this.epoch === epoch) await this.d.session.set({ [GRANT_KEY]: stored });
-      if (this.epoch !== epoch) {
-        // Disconnected (or the client changed) during the sign-in: the new token is not kept anywhere.
-        await this.d.session.remove(GRANT_KEY);
-        await s.invalidate(grant.token);
-        throw new AgentError('AUTH_REQUIRED', 'Google was disconnected while signing in. Connect again.', true, { kind: 'not_signed_in' });
+      try {
+        await this.connectionWrite(async () => {
+          this.assertSignInEpoch(epoch);
+          await this.d.session.set({ [GRANT_KEY]: stored });
+          this.assertSignInEpoch(epoch);
+          this.memo = stored;
+          this.droppedAccountId = undefined;
+        });
+      } catch (error) {
+        await s.invalidate(grant.token).catch(() => undefined);
+        if (!interactive && this.epoch !== epoch) {
+          throw new AgentError('AUTH_REQUIRED', 'The saved Google connection changed. Reconnect Google before using this account.', true, { kind: 'not_signed_in' });
+        }
+        throw error;
       }
-      // The new grant replaces the old one whole, account included (a sign-in as another account).
-      this.memo = stored;
-      this.droppedAccountId = undefined;
       // Least privilege: scopes this extension never requests (identity scopes aside) are counted, never named.
       const excess = grant.scopes.filter((x) => !KNOWN_SCOPES.has(x) && !IDENTITY_SCOPES.has(x)).length;
       log.info('google token acquired', { method: s.method, scopes: grant.scopes.length, ...(excess && { excessScopes: excess }) });
@@ -562,7 +587,7 @@ export class GoogleAuth {
    */
   async account(): Promise<GoogleAccount | undefined> {
     const g = await this.cached();
-    return g && g.expiresAt > now() ? g.account : undefined;
+    return this.disconnectedMemo !== true && g && g.expiresAt > now() ? g.account : undefined;
   }
 
   /**
@@ -571,6 +596,7 @@ export class GoogleAuth {
    * account is checked before a request is sent, never after. Undefined when unknown.
    */
   async currentAccountId(scopes: string[] = [SCOPES.sheets]): Promise<string | undefined> {
+    if (this.disconnectedMemo === true) return undefined;
     let g = await this.cached();
     if (!g || g.expiresAt - now() <= RENEW_MARGIN_MS) {
       await this.getToken(scopes, false).catch(() => undefined);
@@ -599,6 +625,7 @@ export class GoogleAuth {
    */
   async withCurrentToken<T>(check: (token: string) => Promise<T>): Promise<T> {
     const g = await this.cached();
+    if (this.disconnectedMemo === true) throw disconnectedError();
     if (!g || g.expiresAt <= now()) {
       if (await this.isDisconnected()) throw disconnectedError();
       throw new AgentError('AUTH_REQUIRED', 'Connect your Google account first.', true, { kind: 'not_signed_in' });
@@ -608,13 +635,16 @@ export class GoogleAuth {
 
   /** Drops a token the API rejected (401) so the next call obtains a fresh one. */
   async invalidate(token: string): Promise<void> {
-    const g = await this.cached();
-    if (g?.token === token) {
-      if (g.account?.accountId) this.droppedAccountId = g.account.accountId;
-      if (this.memo?.token === token) this.memo = null;
-      await this.d.session.remove(GRANT_KEY);
-    }
-    await (await this.strategy())?.invalidate(token);
+    await this.cached();
+    await this.connectionWrite(async () => {
+      const g = this.memo;
+      if (g?.token === token) {
+        if (g.account?.accountId) this.droppedAccountId = g.account.accountId;
+        this.memo = null;
+        await this.d.session.remove(GRANT_KEY);
+      }
+      await (await this.strategy())?.invalidate(token);
+    });
   }
 
   /**

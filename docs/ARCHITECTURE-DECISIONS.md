@@ -245,3 +245,12 @@ A native messaging host or private connector transport would reduce copy
 steps. Either needs an independent architecture review, transport identity
 and revocation checks. The local protocol lets reviewers exercise the state
 machine without increasing Chrome permissions or exposing a control endpoint.
+
+### ADR-018 — Preserve researcher Send evidence across a restart
+
+- **Status** Proposed for #33, #34 and #435.
+- **Context** A provider may post a prompt after a browser bridge timeout. A preceding user turn may also change while the provider rehydrates the transcript. A message count and a matching newest prompt cannot detect that second change.
+- **Alternatives** Comparing only during the click misses restart reconciliation. Persisting the preceding prompt would duplicate private text.
+- **Decision** Save the existing normalized comparison fingerprint of the preceding posted user message in the local turn baseline when that message can be read. The live inspection supplies the second-to-last user's fingerprint. Accept a reconciled send only when the conversation, expected count, newest prompt and available saved preceding evidence agree. After a bridge timeout, perform a read-only check.
+- **Consequences** Existing records without the field still compare the saved count and latest prompt. The schema version, scopes and owner authorization model stay the same. Raw prompts are excluded from these diagnostics. A change to the preceding message can require owner review.
+- **Evidence** Base `7d8cf28c`. See the exact mode timeout cases in `tests/integration/research-loop-exact.test.ts` and the provider DOM suites linked in [Provider compatibility](PROVIDER-COMPATIBILITY.md).

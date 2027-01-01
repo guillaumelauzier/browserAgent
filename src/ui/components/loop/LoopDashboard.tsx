@@ -238,7 +238,10 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
       if (verifyingAfterConnect) report('failed', errText(e));
       else {
         const problem = classifyWizardError(e, 'connect');
-        report('failed', problem.kind === 'scope_insufficient' ? 'Allow the requested Drive read permissions to verify deliveries.' : problem.title + '. ' + problem.fix);
+        const detail = problem.kind === 'scope_insufficient'
+          ? 'Allow the requested Drive read permissions to verify deliveries.'
+          : problem.title + '. ' + problem.fix;
+        report('failed', `${detail} (${problem.kind})`);
       }
     } finally {
       setBusy(false);
