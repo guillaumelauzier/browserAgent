@@ -65,6 +65,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `scripts/private-data-allowlist.json` | COMPLETE | 1 | 117 | 0 | - | Reviewed fictional literals for scan:private (#44). | no open issue |
 | `scripts/privateScan.d.mts` | COMPLETE | 1 | 18 | 0 | - | Types for privateScan.mjs used by TypeScript tests. | no open issue |
 | `scripts/privateScan.mjs` | COMPLETE | 1 | 85 | 1 | 21 | Pure #44 scanner shared by scan:private and orchestration-privacy.test.ts. | no open issue |
+| `scripts/qa-blind-holdout.mjs` | NEEDS VERIFICATION | 1 | 81 | 0 | - | Checks the complete two-viewport case matrix and fingerprints the frozen holdout inputs before scoring (#371). Local matrix preflight rejects a missing case. | #371 |
 | `scripts/release-dry-run.mjs` | COMPLETE | 1 | 232 | 1 | 9 | CI step release:dry-run (never publishes); release-dry-run.test.ts. | no open issue |
 | `scripts/repo-security-audit.d.mts` | COMPLETE | 1 | 24 | 0 | - | Types for repo-security-audit.mjs. | no open issue |
 | `scripts/repo-security-audit.mjs` | COMPLETE | 1 | 258 | 1 | 25 | Pure GET guard and classifiers; repo-security-audit.test.ts. | no open issue |

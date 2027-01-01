@@ -1,0 +1,116 @@
+name: Blinded QA holdout
+on:
+  pull_request:
+    types: [opened]
+    paths:
+      - 'tests/e2e/qa-sites-3/**'
+  workflow_dispatch:
+    inputs:
+      collection_run:
+        description: 'Successful first collection run ID, to score with the committed adjudication'
+        type: string
+        required: false
+permissions:
+  contents: read
+env:
+  CERTIFY_QA_SET: '3'
+  CERTIFY_QA_OUT: qa-certification-3
+jobs:
+  collect:
+    if: |
+      (github.event_name == 'pull_request' && github.head_ref == 'qa/371-blind-holdout' &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'workflow_dispatch' && github.ref_name == 'qa/371-blind-holdout' && inputs.collection_run == '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install locked development dependencies
+        run: npm ci
+        timeout-minutes: 5
+      - name: Install the pinned Chromium
+        run: npx playwright install --with-deps chromium
+        timeout-minutes: 12
+      - name: Collect only observations from the blinded portfolio
+        run: |
+          npm run build:e2e
+          xvfb-run -a npx --no-install playwright test tests/e2e/qa-certify/collect.spec.ts --trace off --workers=2
+          node scripts/qa-blind-holdout.mjs record "$CERTIFY_QA_OUT"
+          node tests/e2e/qa-truth/score.mjs --list "$CERTIFY_QA_OUT" > "$CERTIFY_QA_OUT/observations.json"
+        timeout-minutes: 47
+      - name: Check synthetic observations before making them available to the evaluator
+        run: |
+          node scripts/privacy-scan.mjs --dist "$CERTIFY_QA_OUT"
+          {
+            printf '## Blinded holdout collection\n\n'
+            printf 'Collection completed. The evaluator assigns matches in a later step.\n\n'
+            if [ "$(wc -c < "$CERTIFY_QA_OUT/observations.json")" -le 350000 ]; then
+              printf '%s\n' '````json'
+              cat "$CERTIFY_QA_OUT/observations.json"
+              printf '%s\n' '````'
+            else
+              printf 'The full observations are in the privacy-scanned collection artifact.\n'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+        timeout-minutes: 2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: blind-holdout-collection
+          path: qa-certification-3/
+          retention-days: 7
+          if-no-files-found: error
+  score:
+    if: github.event_name == 'workflow_dispatch' && github.ref_name == 'qa/371-blind-holdout' && inputs.collection_run != ''
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - name: Download the completed collection from the same repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COLLECTION_RUN: ${{ inputs.collection_run }}
+        run: |
+          [[ "$COLLECTION_RUN" =~ ^[0-9]+$ ]]
+          gh run view "$COLLECTION_RUN" --repo "$GITHUB_REPOSITORY" --json workflowName,headBranch,conclusion \
+            --jq '[.workflowName,.headBranch,.conclusion] | @tsv' > "$RUNNER_TEMP/collection"
+          printf 'Blinded QA holdout\t%s\tsuccess\n' "$GITHUB_REF_NAME" > "$RUNNER_TEMP/expected"
+          cmp "$RUNNER_TEMP/collection" "$RUNNER_TEMP/expected"
+          gh run download "$COLLECTION_RUN" --repo "$GITHUB_REPOSITORY" --name blind-holdout-collection --dir "$CERTIFY_QA_OUT"
+      - name: Score the original observations against the committed adjudication
+        id: score
+        env:
+          COLLECTION_RUN: ${{ inputs.collection_run }}
+        run: |
+          node scripts/qa-blind-holdout.mjs verify "$CERTIFY_QA_OUT"
+          score=0
+          node tests/e2e/qa-truth/score.mjs "$CERTIFY_QA_OUT" "$CERTIFY_QA_OUT/report.json" > "$RUNNER_TEMP/holdout-score.log" || score=$?
+          test -s "$CERTIFY_QA_OUT/report.json"
+          node scripts/privacy-scan.mjs --dist "$CERTIFY_QA_OUT"
+          {
+            printf '## Blinded holdout score\n\n'
+            printf 'Collection run %s. Live certification was outside this run.\n\n' "$COLLECTION_RUN"
+            grep -E '^(Runs that ended:|Critical blockers found:|Confusion matrix:|  MISSED QAT-C-|holds:|FAILS:)' "$RUNNER_TEMP/holdout-score.log" | sed 's/^/- /'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo 'checked=true' >> "$GITHUB_OUTPUT"
+          exit "$score"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.score.outputs.checked == 'true'
+        with:
+          name: blind-holdout-score
+          path: qa-certification-3/report.json
+          retention-days: 7
+          if-no-files-found: error
