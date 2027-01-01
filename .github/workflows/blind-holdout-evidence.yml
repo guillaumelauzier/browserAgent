@@ -1,0 +1,47 @@
+name: First blind holdout evidence
+on:
+  push:
+    branches: [verify/371-blind-evidence]
+    paths: ['.github/workflows/blind-holdout-evidence.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  read-collection:
+    if: github.repository == 'guillaumelauzier/browserAgent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - name: Read the original privacy-scanned observation listing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 53122686744 --repo "$GITHUB_REPOSITORY" --name blind-holdout-collection --dir "$RUNNER_TEMP/collection"
+          mkdir "$RUNNER_TEMP/observations"
+          cp "$RUNNER_TEMP/collection/observations.json" "$RUNNER_TEMP/observations/"
+      - name: Scan and annotate the synthetic observations
+        run: |
+          node scripts/privacy-scan.mjs --dist "$RUNNER_TEMP/observations"
+          node --input-type=module <<'JS'
+          import { createHash } from 'node:crypto';
+          import { readFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          const records = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'observations', 'observations.json'), 'utf8'));
+          if (!Array.isArray(records) || records.some((item) => typeof item.id !== 'string' || typeof item.rule !== 'string')) {
+            throw new Error('Invalid observation listing');
+          }
+          const encoded = JSON.stringify(records);
+          const parts = Array.from(encoded.matchAll(/.{1,1900}/gsu), ([part]) => part);
+          if (parts.length > 49) throw new Error('The observation listing exceeds the annotation limit');
+          const escape = (value) => value.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+          const sha256 = createHash('sha256').update(encoded).digest('hex');
+          const manifest = JSON.stringify({ collection: 53122686744, records: records.length, parts: parts.length, sha256 });
+          console.log(`::notice title=Holdout observations::qa371-manifest ${escape(manifest)}`);
+          parts.forEach((part, index) => console.log(`::notice title=Holdout observations::qa371-part ${index + 1} ${escape(part)}`));
+          JS
