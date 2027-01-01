@@ -577,10 +577,10 @@ export class ChatPage {
 
   private conflictingConversation(p: ChatProfile): boolean {
     const url = this.doc.location.href;
-    const location = conversationIdentity(url);
-    if (!p.researcher || !location) return false;
+    const identity = conversationIdentity(url);
+    if (!p.researcher || !identity) return false;
     return Array.from(this.doc.querySelectorAll<HTMLAnchorElement>(p.researcher.selectedConversation)).some((el) =>
-      providerVisible(el) && conversationIdentity(el.href)?.platform === location.platform && !sameConversation(el.href, url));
+      providerVisible(el) && conversationIdentity(el.href)?.platform === identity.platform && !sameConversation(el.href, url));
   }
 
   private providerStreaming(p: ChatProfile, latest?: Element): boolean {
@@ -595,13 +595,18 @@ export class ChatPage {
     const r = p.research;
     const text = (el: Element) => collapse(el.textContent).slice(0, 500);
     const current = (el: Element) => !p.researcher || (providerVisible(el) && this.currentProviderSignal(p, el, lastUser));
+    // Gemini can display an unapproved plan while a newer question is still
+    // waiting. Only a later visible exchange proves that the old plan is history.
+    const activePlan = (el: Element) => current(el) || (p === CHAT_PROFILES.gemini && !!lastUser &&
+      !!el.closest('model-response, .model-response-text') && !el.closest(TURN_EXCLUDED) && providerVisible(el) &&
+      !this.first(p.assistantMessages, (res) => providerVisible(res) && precedes(lastUser, res)));
     const running = r && this.first(r.running, current);
     if (running) return { state: 'running', text: text(running) };
     const done = r && this.first(r.done, current);
-    const plan = (r && this.first(r.plan, (el) => current(el) &&
+    const plan = (r && this.first(r.plan, (el) => activePlan(el) &&
       (!done || el.getAttribute('data-state') === 'awaiting-approval' || [...el.querySelectorAll('button,[role="button"]')].some((button) =>
         providerVisible(button) && !isDisabled(button) && START_RESEARCH_NAME_RE.test(accessibleName(button)))))) ??
-      this.first(['button, [role="button"]'], el => START_RESEARCH_NAME_RE.test(accessibleName(el)) && !inChallengeWidget(el) && current(el) &&
+      this.first(['button, [role="button"]'], el => START_RESEARCH_NAME_RE.test(accessibleName(el)) && !inChallengeWidget(el) && activePlan(el) &&
         (!p.researcher || !isDisabled(el)));
     if (plan) {
       const card = plan.closest('model-response, [data-testid="answer"], deep-research-confirmation-widget, section') ?? plan;

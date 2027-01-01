@@ -110,6 +110,7 @@ export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
       'textarea:is([aria-label^="Ask anything" i], [aria-label^="Ask Perplexity" i], [placeholder^="Ask a follow-up" i], [placeholder^="Ask anything" i])',
       '[contenteditable="true"]:is([aria-label^="Ask anything" i], [aria-label^="Ask Perplexity" i], [aria-placeholder^="Ask a follow-up" i], [aria-placeholder^="Ask anything" i])',
       '[data-lexical-editor="true"][contenteditable="true"][role="textbox"]:is([data-placeholder^="Ask a follow-up" i],[data-placeholder^="Ask anything" i])',
+      'form:has(button:is([data-testid="submit-button"],[aria-label="Submit"])) [data-lexical-editor="true"][contenteditable="true"][role="textbox"]',
     ],
     send: ['button[data-testid="submit-button"]', 'button[aria-label="Submit"]', 'button[aria-label="Send"]'],
     stop: ['button[data-testid="stop-generating-response-button"]', 'button[aria-label="Stop generating response"]', 'button[aria-label="Stop"]'],
