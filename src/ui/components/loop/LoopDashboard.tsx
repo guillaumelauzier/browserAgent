@@ -655,7 +655,7 @@ function AgentCard({ agent, view, assignments, busy, act }: { agent: LoopAgent; 
                 <dt>Expected file</dt>
                 <dd className="mono">{a.expectedFile}</dd>
               </dl>
-              {a.deliveryHold ? <DeliveryHoldNotice a={a} busy={busy} onRecheck={() => void verifyDrive()} /> : a.error && <div className="tl-error">{a.error}</div>}
+              {a.deliveryHold ? <DeliveryHoldNotice a={a} busy={busy} onRecheck={() => void act({ type: 'loopVerifyDrive', id: view.project.id })} /> : a.error && <div className="tl-error">{a.error}</div>}
               {!a.deliveryHold && a.reconciled && <DeliveryHoldNotice a={a} busy={busy} />}
               <details>
                 <summary>{a.submittedAt ? 'Submitted prompt' : 'Prepared prompt'}</summary>
