@@ -98,6 +98,11 @@ describe('persistent research sessions', () => {
     await h.until(async () => !!(await assignment())?.exact?.submitVerified);
     await h.step();
     expect(await assignment()).toMatchObject({ status: 'prompt_submitted' });
+    c.blocker = { kind: 'login', message: 'Synthetic sign-in expired' };
+    await h.until(async () => (await assignment())?.status === 'auth_required');
+    delete c.blocker;
+    await h.engine.resume(h.id);
+    expect(await assignment()).toMatchObject({ status: 'prompt_submitted' });
     c.signals = { research: { state: 'running', text: 'Synthetic background progress' } };
     await h.until(async () => (await assignment())?.status === 'research_in_progress');
     expect(h.world.userTexts(url)).toHaveLength(1);

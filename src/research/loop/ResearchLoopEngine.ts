@@ -1935,7 +1935,10 @@ export class ResearchLoopEngine {
           a.submittedAt ??= turn.submittedAt ?? this.now();
           return set('prompt_submitted', undefined, 'info', `${who}: prompt submitted to the configured conversation.`);
         }
-        if (a.status === 'prompt_submitted' && (!turn.poll || turn.poll.hash === 'waiting')) return;
+        if (!turn.poll || turn.poll.hash === 'waiting') {
+          if (a.status !== 'research_in_progress') return set('prompt_submitted');
+          return;
+        }
         return set('research_in_progress');
       case 'uncertain':
         return set('manual_intervention', turn.error, 'warning', `${who}: ${turn.error}`);
