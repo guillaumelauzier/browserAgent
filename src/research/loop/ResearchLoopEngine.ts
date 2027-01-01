@@ -55,7 +55,7 @@ import {
   type LoopOrchestrationDeps,
 } from './orchestrationLink';
 import { FAILED_ASSIGNMENT } from './overview';
-import { COORDINATOR_IN_FLIGHT, neverTyped, rolloverCarry, rolloverTrigger, rolloverView, ROLLOVER_STATE_LABEL, type RolloverView } from './rolloverFlow';
+import { COORDINATOR_IN_FLIGHT, latestHandoffPosted, readdressUnsent, rolloverCarry, rolloverTrigger, rolloverView, ROLLOVER_STATE_LABEL, type RolloverView } from './rolloverFlow';
 import { RolloverError, TERMINAL_ROLLOVER, type RolloverIntent, type RolloverState } from '../orchestration/rollover';
 import {
   NEXT_MESSAGE,
@@ -3044,8 +3044,7 @@ export class ResearchLoopEngine {
     if (!sameConversation(ins.url, url)) throw new AgentError('INVALID_STATE', 'The tab does not show the captured conversation, so nothing was sent.');
     let out: RolloverIntent;
     // EXACT MODE HOOK: a verbatim master prompt carries no marker; the page's newest user message (after the write-ahead counts) shows it.
-    const verbatim = !!i.handoff?.verbatim;
-    const shown = (x: ChatInspection) => (verbatim ? !!run.baseline && x.userCount > run.baseline.userCount && submittedMatches(x.lastUserText, i.handoff!.text, x.lastUserFingerprint) : x.markers.includes(i.marker));
+    const shown = (x: ChatInspection) => latestHandoffPosted(x, i.handoff!.text) && (!run.baseline || x.userCount === run.baseline.userCount + 1);
     if (shown(ins)) {
       out = await rolloverCall(() => r.recordSubmit(i.id, 'sent'));
       run.baseline = { userCount: ins.userCount - 1, assistantCount: Math.min(ins.assistantCount, ins.userCount - 1) };
@@ -3163,8 +3162,8 @@ export class ResearchLoopEngine {
       if (i.state === 'submit_uncertain') {
         // EXACT MODE HOOK: a verbatim master prompt is reconciled by the page's newest user message, never re-sent blindly.
         const base = run.baseline;
-        const verbatimSeen = !i.handoff?.verbatim ? undefined : base && ins.userCount > base.userCount && submittedMatches(ins.lastUserText, i.handoff.text, ins.lastUserFingerprint) ? 'shown' : 'unclear';
-        i = await rolloverCall(() => (verbatimSeen ? r.reconcileVerbatim(i!.id, verbatimSeen) : r.reconcileSubmit(i!.id, ins.markers)));
+        const shown = latestHandoffPosted(ins, i.handoff?.text ?? '') && (!base || ins.userCount === base.userCount + 1);
+        i = await rolloverCall(() => (i!.handoff?.verbatim ? r.reconcileVerbatim(i!.id, shown ? 'shown' : 'unclear') : r.reconcileSubmit(i!.id, shown ? ins.markers : [])));
         if (i.state === 'submit_uncertain') {
           this.d.schedule?.(this.t.pollIntervalMs);
           return;
@@ -3175,19 +3174,19 @@ export class ResearchLoopEngine {
       } else {
         const base = run.baseline ?? { userCount: 0, assistantCount: 0 };
         const text = ins.lastAssistantText;
-        const masterPresent = !i.handoff?.verbatim || (ins.userCount > base.userCount && submittedMatches(ins.lastUserText, i.handoff.text, ins.lastUserFingerprint));
-        if (masterPresent && ins.assistantCount > base.assistantCount && text.trim() && !ins.generating) {
+        const masterPresent = latestHandoffPosted(ins, i.handoff?.text ?? '') && ins.userCount === base.userCount + 1;
+        if (masterPresent && ins.assistantCount > base.assistantCount && text.trim() && !ins.generating && !ins.blocker && !coordinatorReplyCutOff(ins)) {
           const hash = fnv(text);
-          if (run.poll?.hash === hash && this.now() - run.poll.since >= this.t.replyQuietMs) {
+          if (run.poll?.hash === hash && this.now() - run.poll.since >= this.t.replyQuietMs && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000)) {
             // EXACT MODE HOOK: the new coordinator's finished reply to the verbatim master prompt confirms it (no coordinator_ready object is asked for).
             i = await rolloverCall(() => (i!.handoff?.verbatim ? r.acceptVerbatim(i!.id) : r.verify(i!.id, text)));
             delete run.poll;
             if (i.state === 'handoff_submitted') {
               // A reply that is not the confirmation: the next reply is checked, up to the limit.
-              run.baseline = { userCount: ins.userCount, assistantCount: ins.assistantCount };
-              await this.event(p, 'warning', `The new coordinator's reply is not a valid confirmation: ${i.error} (attempt ${i.verifyAttempts}). Ask it, in that conversation, to reply with the coordinator_ready JSON from the handoff, or roll back.`, { session: 'coordinator' });
+              run.poll = { hash: `rejected:${hash}`, since: this.now() };
+              await this.event(p, 'warning', `The new coordinator's reply is not a valid confirmation: ${i.error} (attempt ${i.verifyAttempts}). Regenerate or correct the reply to the handoff in that conversation, or roll back.`, { session: 'coordinator' });
             }
-          } else if (run.poll?.hash !== hash) run.poll = { hash, since: this.now() };
+          } else if (run.poll?.hash !== hash && run.poll?.hash !== `rejected:${hash}`) run.poll = { hash, since: this.now() };
         }
         await this.save(p);
       }
@@ -3225,14 +3224,7 @@ export class ResearchLoopEngine {
     // EXACT MODE HOOK: nothing queued for the old coordinator is typed to the new one; the open wave reads the new coordinator's reply.
     if (isExactMode(p.config)) await this.exactLoop().afterRollover(p);
     else for (const t of (await this.d.repo.detail(p.id))!.turns) {
-      if (t.session !== 'coordinator' || !neverTyped(t) || sameConversation(t.url, i.newUrl!)) continue;
-      t.url = i.newUrl!;
-      sealIntent(t);
-      if (t.state === 'blocked') {
-        t.state = 'pending';
-        delete t.error;
-        delete t.blockKind;
-      }
+      if (t.session !== 'coordinator' || !readdressUnsent(t, i.newUrl!)) continue;
       t.updatedAt = this.now();
       await this.d.repo.putTurn(t);
       moved++;
