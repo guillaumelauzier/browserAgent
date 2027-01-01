@@ -19,6 +19,8 @@
  * they are not a performance certification. Synthetic only.
  */
 import { describe, expect, it } from 'vitest';
+import { conversationKeyOf } from '../../src/research/orchestration/registry';
+import { applyCooldown, emptySchedulerState } from '../../src/research/orchestration/scheduler';
 import { REGISTER_COLUMNS } from '../../src/research/orchestration/registerGate';
 import { ProjectAdmission } from '../../src/research/loop/projectAdmission';
 import type { LoopProject } from '../../src/research/loop/types';
@@ -204,6 +206,30 @@ describe('multi-project waves at the target roster (1 coordinator + 4 Perplexity
     for (const s of ps) expect((await s.engine.view(s.id)).rounds.at(-1)!.wave!.gate).toMatchObject({ open: true, problems: [] });
     console.info(`[scale-waves] projects=5 slots=3 engine_ticks=${ticks} wall_ms=${Math.round(performance.now() - t0)} max_live_leases=${maxLive}`);
   }, 120_000);
+
+  it('a project with only cooled-down researchers yields to another project before the cooldown expires', async () => {
+    const ps = await projects(2);
+    const [held, healthy] = ps as [Pool, Pool];
+    held.deps.admission = new ProjectAdmission({ maxActive: () => 1 });
+    const now = held.clock.t;
+    const until = now + 60 * 60_000;
+    const blockedState = held.rp.researchers.reduce((state, researcher) => applyCooldown(state, {
+      scope: 'conversation', key: conversationKeyOf(researcher.conversationUrl)!, until, reason: 'fixture provider quota',
+    }, now), emptySchedulerState());
+    await held.schedulerStore.save(blockedState);
+    await held.engine.start(held.id);
+    // Let the first project acquire the slot and build its frozen dispatch queue.
+    for (let i = 0; i < 10; i++) {
+      held.clock.tick(1_000);
+      await held.engine.tick();
+    }
+    expect((await held.repo.getProject(held.id))?.phase).toBe('researching');
+    await held.engine.start(healthy.id);
+    await run(ps, { max: 100, done: (all) => all.find((p) => p.id === healthy.id)?.phase === 'ready' });
+    expect(held.clock.t).toBeLessThan(until);
+    expect(held.rp.researchers.flatMap((r) => held.world.submissions(r.conversationUrl!))).toEqual([]);
+    assertWaves(ps, [healthy]);
+  }, 30_000);
 
   it('three projects waiting for the owner to move a misplaced document do not keep every project slot from the other two', async () => {
     const outside = '1MwOutsideAnyProjectFolderXyz';

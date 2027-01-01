@@ -42,6 +42,50 @@ function mount(platform: Platform, opts: { ignoreClick?: boolean } = {}) {
   return send;
 }
 
+it('reacquires a replaced coordinator composer and holds an owner draft unchanged', async () => {
+  mount('chatgpt', { ignoreClick: true });
+  const page = new ChatPage(document, { submitConfirmMs: 250 });
+  const old = document.querySelector<HTMLElement>('#prompt-textarea')!;
+  old.textContent = 'Owner draft';
+  await expect(page.insert('chatgpt', 'Next')).rejects.toThrow(/different or duplicated draft/);
+  expect(old.textContent).toBe('Owner draft');
+  old.textContent = '';
+  expect((await page.insert('chatgpt', 'Next')).verified).toBe(true);
+  const replacement = old.cloneNode(true);
+  old.replaceWith(replacement);
+  const clicked = vi.fn(() => {
+    document.querySelector('main')!.insertAdjacentHTML('beforeend', '<div data-message-author-role="user">Next</div>');
+  });
+  document.querySelector('button')!.addEventListener('click', clicked);
+  expect(await page.submit('chatgpt', 'Next')).toMatchObject({ sent: 'verified' });
+  expect(clicked).toHaveBeenCalledOnce();
+});
+
+it('refuses a prepared Next when the owner edits the latest exchange before Send', async () => {
+  const button = mount('chatgpt', { ignoreClick: true });
+  const clicked = vi.fn();
+  button.addEventListener('click', clicked);
+  const page = new ChatPage(document);
+  expect((await page.insert('chatgpt', 'Next')).verified).toBe(true);
+  document.querySelector('[data-message-author-role="user"]')!.textContent = 'Edited question';
+  await expect(page.submit('chatgpt', 'Next')).rejects.toThrow(/conversation changed/);
+  expect(clicked).not.toHaveBeenCalled();
+});
+
+it('does not click Next twice while a delayed Send is awaiting confirmation', async () => {
+  const button = mount('chatgpt', { ignoreClick: true });
+  const page = new ChatPage(document, { submitConfirmMs: 300 });
+  const clicked = vi.fn(() => setTimeout(() => {
+    document.querySelector('main')!.insertAdjacentHTML('beforeend', '<div data-message-author-role="user">Next</div>');
+  }, 20));
+  button.addEventListener('click', clicked);
+  expect((await page.insert('chatgpt', 'Next')).verified).toBe(true);
+  const first = page.submit('chatgpt', 'Next');
+  expect(await page.submit('chatgpt', 'Next')).toMatchObject({ sent: 'unclear' });
+  expect(await first).toMatchObject({ sent: 'verified' });
+  expect(clicked).toHaveBeenCalledOnce();
+});
+
 describe('current Perplexity submitted query bubbles (#33)', () => {
   function userBubble(text: string, collapsed = true): HTMLElement {
     const bubble = document.createElement('div');

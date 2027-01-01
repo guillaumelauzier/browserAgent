@@ -265,7 +265,7 @@ function checks(c: Collector, path: string, v: unknown, scope: Scope, post: bool
         text(c, `${at}.contains`, x.contains, scope, { max: 500 });
         return;
       case 'element': {
-        strictKeys(c, at, x, ['kind', 'target', 'count', 'added', 'absent', 'value', 'checked', 'expanded']);
+        strictKeys(c, at, x, ['kind', 'target', 'count', 'added', 'absent', 'value', 'checked', 'expanded', 'disabled']);
         target(c, `${at}.target`, x.target, scope, true);
         intIn(c, `${at}.count`, x.count, 0, WORKFLOW_LIMITS.maxCheckCount);
         intIn(c, `${at}.added`, x.added, 0, WORKFLOW_LIMITS.maxCheckCount);
@@ -274,10 +274,11 @@ function checks(c: Collector, path: string, v: unknown, scope: Scope, post: bool
         if (x.value !== undefined) text(c, `${at}.value`, x.value, scope, { max: WORKFLOW_LIMITS.textLength });
         bool(c, `${at}.checked`, x.checked);
         bool(c, `${at}.expanded`, x.expanded);
+        bool(c, `${at}.disabled`, x.disabled);
         const counting = [x.count, x.added, x.absent].filter((y) => y !== undefined).length;
-        const state = [x.value, x.checked, x.expanded].some((y) => y !== undefined);
+        const state = [x.value, x.checked, x.expanded, x.disabled].some((y) => y !== undefined);
         if (counting > 1) c.add(at, 'Use only one of count, added and absent.');
-        if (counting && state) c.add(at, 'A state (value, checked, expanded) applies to one element: do not combine it with count, added or absent.');
+        if (counting && state) c.add(at, 'A state (value, checked, expanded, disabled) applies to one element: do not combine it with count, added or absent.');
         return;
       }
     }

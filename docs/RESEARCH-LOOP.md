@@ -340,16 +340,18 @@ adversarial fixtures.
 * **Write-ahead.** Every message is a `ChatTurn` stored before anything is
   typed: pending → submitting → submitted → replied. Other states are
   uncertain, timed out, failed and blocked.
-* **Markers.** Every message except `Next` contains a marker `bia-<12 hex>`,
-  derived from its idempotency key. After a crash or service-worker restart
-  in the middle of a send, the conversation is searched for the marker:
-  * if it is found, the message counts as sent;
-  * if it is not, the turn becomes *uncertain* and you decide ("It was sent" / "It was not sent — send it").
-
-  `Next` is matched by the message counts and the last user message instead.
+* **Coordinator reply binding.** After a crash or service-worker restart,
+  a submitted coordinator message must appear as the newest user message
+  beyond the saved baseline. The reader checks a full-message fingerprint
+  when the content script provides one. The same check applies before a
+  newer assistant reply can advance the wave. If the exchange changed or a
+  send cannot be proved, review the saved conversation before continuing.
 * **Typing and sending.** The text is typed and read back. Send is clicked
-  only if the box holds exactly the prompt. A click whose effect is unclear
-  is never repeated automatically.
+  only if the box holds exactly the prompt. The coordinator also checks
+  the last exchange again after editing the composer. If the page recycled
+  the editor, the fresh element is read. If a different draft exists or the
+  exchange changed, the app leaves the draft for the owner. A click whose
+  effect is unclear is never repeated automatically.
 * **Dispatch ledger (#39, `dispatch.ts`).** Each turn also stores, when it
   is recorded:
   * a fingerprint of its exact text;
@@ -377,6 +379,32 @@ adversarial fixtures.
   * `recover()` at startup.
 
   Steps are serialised per project.
+
+## Reading the coordinator (#435)
+
+The reader uses provider turn roles or a bounded transcript whose leading
+speaker labels and turn controls identify each message. An unknown newer
+turn holds the read. Hidden turns, hidden code blocks and streaming status
+are checked separately from text, so a rendered fragment cannot serve as
+a finished assignment. A hold shows fixed diagnostic codes and counts.
+
+Exact replies can name a researcher by the stable ID already saved in the
+project. Structured ID, project and provider fields must agree with the
+saved configuration. Prompt text is preserved through preview and import.
+A completed wave with the same researcher-to-prompt assignments is held
+even if the coordinator changed the surrounding explanation.
+
+When a linked structured loop sends verified receipts, it now asks for one
+`coordinator_receipts_ack` identifying the project and wave. A mismatched
+or missing reply holds `Next` before the independent register check. To
+recover, correct the assistant reply to the existing receipts message and
+resume. Older receipt messages keep the protocol they were sent with.
+
+Synthetic checks cover consecutive waves, edited replies, worker recovery
+and role-less ChatGPT layouts. Owner validation remains necessary for the
+actual coordinator layout, editor behaviour and rollover in the signed-in
+browser. Any live send needs separate authorization. Google authentication
+is coordinated separately with Session 04.
 
 ## Failure scenarios
 

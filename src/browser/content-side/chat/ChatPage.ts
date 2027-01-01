@@ -44,6 +44,19 @@ const PROVIDER_SEND_NAME = /^(?:send(?: message| prompt| query)?|submit(?: messa
 
 const providerVisible = (el: Element) => !el.closest(HIDDEN_PROVIDER_UI) && isVisible(el);
 
+const CHAT_TURN = '[data-testid^="conversation-turn-"]';
+
+/** Layout classes, accessibility state and inactive branches are independent of text content. */
+function readable(el: Element): boolean {
+  if (el.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+  const view = el.ownerDocument.defaultView;
+  for (let node: Element | null = el; node; node = node.parentElement) {
+    const style = view?.getComputedStyle(node);
+    if (style?.display === 'none' || style?.visibility === 'hidden' || style?.visibility === 'collapse') return false;
+  }
+  return true;
+}
+
 function speakerRole(el: Element): 'user' | 'assistant' | undefined {
   const role = el.getAttribute('data-message-role') ?? el.getAttribute('data-author-role');
   if (role === 'assistant' || role === 'user') return role;
@@ -85,7 +98,8 @@ const SETTLE_ARM_MAX_MS = 30 * 60_000;
 export class ChatPage {
   private readonly typer = new TypingController();
   private inserting = false;
-  private submittingResearcher = false;
+  private submitting = false;
+  private coordinatorDraft?: { address: string; history: string };
   private readonly clicker = new ClickController();
   private lastMutation = Date.now();
   private observer: MutationObserver | null = null;
@@ -103,14 +117,15 @@ export class ChatPage {
 
   /** Starts watching the page so `quietMs` can tell whether a reply is still being written. */
   private watch(): void {
-    if (this.observer || !this.doc.body) return;
+    if (this.observer || !this.doc.documentElement) return;
     // Quiet time counts from when the page is first watched, never from before (#174).
     this.lastMutation = Date.now();
     this.observer = new MutationObserver(() => {
       this.lastMutation = Date.now();
       if (this.settle) this.scheduleSettle(this.settle.quietMs);
     });
-    this.observer.observe(this.doc.body, { subtree: true, childList: true, characterData: true });
+    this.observer.observe(this.doc.documentElement, { subtree: true, childList: true, characterData: true, attributes: true,
+      attributeFilter: ['aria-busy', 'aria-hidden', 'hidden', 'inert', 'class', 'style', 'data-state', 'data-is-streaming', 'data-message-author-role', 'data-turn'] });
   }
 
   /** Arms (or re-arms) a single settle report for the reply being waited for. */
@@ -190,11 +205,17 @@ export class ChatPage {
         providerVisible(el) && !el.closest(TURN_EXCLUDED) && !el.parentElement?.closest(opposite.join(',')));
       return visible.filter((el) => !visible.some((other) => other !== el && other.contains(el)));
     }
-    const primary = this.all(role === 'user' ? p.userMessages : p.assistantMessages);
+    const coordinator = p === CHAT_PROFILES.chatgpt;
+    const eligible = (el: Element) => !coordinator || (readable(el) && !el.closest(TURN_EXCLUDED + ', textarea, input, [contenteditable="true"], iframe') &&
+      !el.parentElement?.closest('[data-message-author-role]') &&
+      (!el.closest('[data-turn="user"], [data-turn="assistant"]') || el.closest('[data-turn="user"], [data-turn="assistant"]')?.getAttribute('data-turn') === role));
+    const primary = this.all(role === 'user' ? p.userMessages : p.assistantMessages).filter(eligible);
     const alternate = p.turnMessages?.[role];
     if (!alternate) return primary;
-    const turns = this.all(alternate).filter((turn) =>
+    const turns = this.all(alternate).filter((turn) => eligible(turn) &&
       !turn.closest('[hidden], [aria-hidden="true"], aside, nav, [role="complementary"], [role="navigation"], [role="dialog"]') &&
+      !(coordinator && [...turn.querySelectorAll('[data-message-author-role]')].some(body =>
+        readable(body) && body.getAttribute('data-message-author-role') !== role && !body.closest('pre, code'))) &&
       // A quoted/example query inside a Perplexity answer is not a user turn.
       !(p === CHAT_PROFILES.perplexity && role === 'user' && p.assistantMessages.some(s => !!turn.closest(s))) &&
       !primary.some((message) => turn.contains(message) || message.contains(turn)));
@@ -274,16 +295,16 @@ export class ChatPage {
     result.assistantAnchors = Math.max(goods.length, responseCopies.length);
     this.layoutCounts = { speakerLabels: speakers.length, copyControls: copies.length,
       responseActions: responseActions.length, codeContainers: main.querySelectorAll(CODE_CONTAINER).length };
-    if (!anchors.length) return { ...result, state: 'no_controls' };
+    if (!anchors.length && !speakers.length && !responseActions.length) return { ...result, state: 'no_controls' };
     const ambiguous = (): SemanticTurns => ({ ...result, turns: [], state: 'ambiguous' });
     // Copy response is also Copy. All other roles must use distinct elements.
-    if (speakers.length > MAX_SEMANTIC_TURNS || !edits.length || goods.length !== bads.length ||
+    if (speakers.length > MAX_SEMANTIC_TURNS || (!edits.length && !speakers.length) || goods.length !== bads.length ||
         edits.length + result.assistantAnchors > MAX_SEMANTIC_TURNS ||
         new Set(anchors).size !== anchors.length ||
         copies.some(el => anchors.includes(el) && !responseCopies.includes(el))) return ambiguous();
     // Include visible control-only/attachment siblings, not only text.
-    const meaningful = (el: Element) => !!collapse(el.textContent) || !!el.matches('pre, img, canvas, video, iframe, button, [role="button"], [contenteditable="true"], textarea, input') ||
-      !!el.querySelector('pre, img, canvas, video, iframe, button, [role="button"], [contenteditable="true"], textarea, input');
+    const meaningful = (el: Element) => readable(el) && (!!collapse(el.textContent) || !!el.matches('pre, img, canvas, video, iframe, button, [role="button"], [contenteditable="true"], textarea, input') ||
+      !!el.querySelector('pre, img, canvas, video, iframe, button, [role="button"], [contenteditable="true"], textarea, input'));
     const rawText = (el: Element) => Array.from(el.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && !!collapse(node.textContent));
     const turns: SemanticTurn[] = [];
     // A speaker marker must be the leading accessibility heading or the
@@ -301,6 +322,13 @@ export class ChatPage {
       const speaker = authorAt(wrapper);
       if (speakers.some(el => wrapper.contains(el)) && speaker !== role) return;
       let children = Array.from(wrapper.children).filter(el => meaningful(el) && !speakers.includes(el));
+      if (speaker === role && wrapper.matches(CHAT_TURN) && children.length === 1 &&
+          ![...anchors, ...responseActions].some(el => children[0]!.contains(el))) {
+        const body = children[0]!;
+        if (mounted(body) && !body.matches(MESSAGE_EDITOR) && !body.querySelector(MESSAGE_EDITOR) && collapse(body.textContent)) {
+          return { role, body, wrapper };
+        }
+      }
       // Layout-only wrappers are common around the body + action row. Never
       // cross a text node, nested author, editable region or auxiliary pane.
       for (let depth = 0; children.length === 1 && depth < MAX_SEMANTIC_ANCESTORS; depth++) {
@@ -319,10 +347,12 @@ export class ChatPage {
       const copy = actions(copies);
       const edit = actions(edits);
       const special = actions(responseActions);
-      if (copy.length !== 1 || copy[0] === edit[0] || actions(goods).length !== actions(bads).length ||
+      const assistantActionsWithoutCopy = role === 'assistant' && copy.length === 0 && special.length >= 2 &&
+        new Set(special.map(el => accessibleName(el).toLowerCase())).size >= 2;
+      if ((!assistantActionsWithoutCopy && copy.length !== 1) || (copy[0] && copy[0] === edit[0]) || actions(goods).length !== actions(bads).length ||
           actions(goods).length > 1 || actions(audio).length > 1 || actions(regenerate).length > 1) return;
       if (role === 'user') {
-        if (edit.length !== 1 || special.length || actions(anchors).length !== 1) return;
+        if ((!speaker && edit.length !== 1) || special.length || actions(anchors).length !== edit.length) return;
       } else {
         if (edit.length || (speaker !== 'assistant' && !actions(goods).length &&
           !(actions(responseCopies).length && (actions(audio).length || actions(regenerate).length)) &&
@@ -333,13 +363,12 @@ export class ChatPage {
     if (speakers.length || responseActions.length) {
       // Only one linear transcript is allowed. Check every sibling, even
       // when the latest user message has no answer or an unknown tail.
-      let branch = edits[0]?.parentElement;
+      let branch = (edits[0] ?? speakers[0])?.parentElement;
       for (let depth = 0; branch && branch !== main && depth < MAX_SEMANTIC_ANCESTORS; depth++, branch = branch.parentElement) {
         const list = branch.parentElement;
         if (!list || rawText(list) || !edits.every(el => list.contains(el))) continue;
         const wrappers = Array.from(list.children).filter(meaningful);
-        if (wrappers.length < 2 || wrappers.length > MAX_SEMANTIC_TURNS || wrappers[0] !== branch ||
-            Math.ceil(wrappers.length / 2) !== edits.length) continue;
+        if (!wrappers.length || wrappers.length > MAX_SEMANTIC_TURNS || !wrappers.some(wrapper => wrapper.contains(edits[0] ?? speakers[0]!))) continue;
         const candidates = wrappers.map((wrapper, i) => paired(wrapper, i % 2 ? 'assistant' : 'user'));
         if (!candidates.every((t): t is SemanticTurn => !!t)) continue;
         if ([...anchors, ...speakers, ...responseActions].some(el => !list.contains(el))) return ambiguous();
@@ -406,7 +435,7 @@ export class ChatPage {
 
       if (matched.size !== anchors.length) return ambiguous();
     }
-    result.assistantAnchors = turns.length - edits.length;
+    result.assistantAnchors = turns.filter(t => t.role === 'assistant').length;
     turns.sort((x, y) => precedes(x.wrapper, y.wrapper) ? -1 : 1);
     // All detected turns must be siblings belonging to one conversation
     // list. Reject a hidden/virtualized fragment with a skipped or unlabelled
@@ -436,12 +465,20 @@ export class ChatPage {
   private conversationMessages(p: ChatProfile): { users: Element[]; assistants: Element[] } {
     const users = this.explicitMessages(p, 'user');
     const assistants = this.explicitMessages(p, 'assistant');
-    this.semantic = users.length || assistants.length
+    const explicit = [...users, ...assistants];
+    const wrappers = p === CHAT_PROFILES.chatgpt ? [...this.doc.querySelectorAll(CHAT_TURN)].filter(el => readable(el) && !el.closest(TURN_EXCLUDED) &&
+      !el.parentElement?.closest('[data-message-author-role]')) : [];
+    const knownWrapper = (el: Element) => explicit.some(message => el.contains(message) || message.contains(el));
+    this.semantic = explicit.length && !wrappers.some(wrapper => !knownWrapper(wrapper))
       ? { turns: [], userAnchors: 0, assistantAnchors: 0, state: 'not_applicable' }
-      : this.semanticTurns(p);
+      : p.semanticActions ? this.semanticTurns(p) : { turns: [], userAnchors: 0, assistantAnchors: 0, state: 'not_applicable' };
+    if (explicit.some(message => !this.semantic.turns.some(t => t.wrapper.contains(message) && (t.role === 'user') === users.includes(message)))) {
+      this.semantic.turns = [];
+    }
+    const unknownTail = wrappers.some(wrapper => !knownWrapper(wrapper) && assistants.every(message => !precedes(wrapper, message)));
     return this.semantic.turns.length
       ? { users: this.semantic.turns.filter((t) => t.role === 'user').map((t) => t.body), assistants: this.semantic.turns.filter((t) => t.role === 'assistant').map((t) => t.body) }
-      : { users, assistants };
+      : { users, assistants: unknownTail ? [] : assistants };
   }
 
   /**
@@ -665,6 +702,9 @@ export class ChatPage {
     // Reply counts can change as older history loads while the latest question still waits.
     const latest = lastAssistant && !users.some((u) => lastAssistant.compareDocumentPosition(u) & Node.DOCUMENT_POSITION_FOLLOWING) ? lastAssistant : undefined;
     const root = latest ? this.replyRoot(p, latest) : undefined;
+    const streaming = '[aria-busy="true"], [data-is-streaming="true"], [data-state="streaming"]';
+    const busy = platform === 'chatgpt' && (!!latest && !!(latest.closest(streaming) || latest.querySelector(streaming)) ||
+      [...this.doc.querySelectorAll(CHAT_TURN)].some(el => readable(el) && el.matches(streaming) && (!latest || precedes(latest, el))));
     const lastText = root ? this.replyText(p, root) : '';
     const markers = [...new Set(userTexts.flatMap((t) => t.match(MARKER_RE) ?? []))];
     const out: ChatInspection = {
@@ -672,7 +712,7 @@ export class ChatPage {
       title: this.doc.title,
       composer: { found: !!composer, length: composer ? composerText(composer).length : 0 },
       canSend: !!send && !isDisabled(send),
-      generating: !!this.stopButton(p) || this.providerStreaming(p, latest),
+      generating: busy || !!this.stopButton(p) || this.providerStreaming(p, latest),
       userCount: users.length,
       assistantCount: assistants.length,
       lastUserText: norm(userTexts.at(-1) ?? '').slice(0, 500),
@@ -688,7 +728,12 @@ export class ChatPage {
     this.pageLabels(p, out);
     if (latest && root) {
       this.latestSignals(p, latest, assistants, lastText, out, root);
-      const blocks = codeBlocksOf(root);
+      const code = platform === 'chatgpt' ? visibleCodeContainers(root) : undefined;
+      // The exact parser must never see a bounded prefix as a complete prompt.
+      if (code && (code.length > BOUNDS.codeBlocks || code.some(pre => ((pre.querySelector('code') ?? pre).textContent?.length ?? 0) > BOUNDS.codeBlockChars) || lastText.length > MAX_REPLY_CHARS)) {
+        out.interrupted = 'The coordinator reply is larger than the safe reading limit.';
+      }
+      const blocks = out.interrupted ? [] : codeBlocksOf(root);
       if (blocks.length) out.codeBlocks = blocks;
     }
     // No extra DOM scan on the successful/streaming fast path. Capture only
@@ -757,7 +802,8 @@ export class ChatPage {
       } catch {
         continue;
       }
-      parts = parts.filter((e) => (!p.researcher || (providerVisible(e) && !e.closest(p.researcher.replyExtras ?? HIDDEN_PROVIDER_UI))) &&
+      parts = parts.filter((e) => (p !== CHAT_PROFILES.chatgpt || readable(e)) &&
+        (!p.researcher || (providerVisible(e) && !e.closest(p.researcher.replyExtras ?? HIDDEN_PROVIDER_UI))) &&
         !parts.some((o) => o !== e && o.contains(e)));
       if (parts.length) return parts.map(textOf).filter(Boolean).join('\n\n');
     }
@@ -949,7 +995,7 @@ export class ChatPage {
   /** Puts the whole text in the composer and reads it back. Nothing is sent. */
   async insert(platform: ChatPlatform, text: string, expectedUrl?: string): Promise<ChatInsertResult> {
     // A worker timeout does not cancel the original content-side operation.
-    if (this.inserting) throw new AgentError('INVALID_STATE', 'The previous edit is still being verified.');
+    if (this.inserting || this.submitting) throw new AgentError('INVALID_STATE', 'The previous composer operation is still being verified.');
     this.inserting = true;
     try {
       this.checkWriteBinding(platform, expectedUrl);
@@ -974,13 +1020,15 @@ export class ChatPage {
   private async prepareDraft(platform: ChatPlatform, text: string, expectedUrl?: string): Promise<ChatInsertResult> {
     this.watch();
     const p = CHAT_PROFILES[platform];
+    if (platform === 'chatgpt') delete this.coordinatorDraft;
     const composer = this.writableComposer(p);
     const expected = text.replace(/\r\n?/g, '\n').length;
-    const url = this.doc.location?.href;
+    const url = this.doc.location?.href ?? '';
     const researcher = !!p.researcher;
     const read = () => {
       this.checkWriteBinding(platform, expectedUrl);
-      if (this.doc.location?.href !== url) throw new AgentError('INVALID_STATE', 'The conversation changed while preparing the prompt.');
+      const currentUrl = this.doc.location?.href ?? '';
+      if (currentUrl !== url && !sameConversation(url, currentUrl)) throw new AgentError('INVALID_STATE', 'The conversation changed while preparing the prompt.');
       return this.writableComposer(p);
     };
     const reread = async () => {
@@ -998,7 +1046,7 @@ export class ChatPage {
     let method: ChatInsertResult['method'] = 'insertText';
     const lexical = platform === 'perplexity' && composer.matches('[data-lexical-editor="true"][contenteditable="true"]');
     if (!matchesComposerText(current, text)) {
-      if (researcher && composerText(current) !== '') {
+      if (composerText(current) !== '') {
         throw new AgentError('INVALID_STATE', 'A different or duplicated draft is already in the message box. Review it before retrying. It was left unchanged.');
       }
       if (lexical) {
@@ -1017,13 +1065,17 @@ export class ChatPage {
         }
       } else {
         if (!researcher && isProseMirrorComposer(current) && text.includes('\n')) {
-          const before = composerText(current);
           const pasted = this.paste(current, text);
-          current = read();
-          if (pasted && (pasted.handled || composerText(current) !== before)) {
+          if (pasted) {
             method = 'paste';
-            await sleep(50);
-            current = read();
+            // Re-read that operation before considering the native fallback.
+            // An acknowledged paste or any changed draft permits no second write.
+            const until = Date.now() + 1_000;
+            do {
+              await sleep(50);
+              current = read();
+            } while (composerText(current) === '' && Date.now() < until);
+            if (!pasted.handled && composerText(current) === '') method = 'insertText';
           }
         }
         if (method === 'insertText' && !matchesComposerText(current, text)) {
@@ -1056,7 +1108,19 @@ export class ChatPage {
       await sleep(50);
       current = await reread();
     }
-    return { verified: matchesComposerText(current, text), method, length: composerText(current).length, expected };
+    const verified = matchesComposerText(current, text);
+    if (platform === 'chatgpt' && verified) {
+      this.coordinatorDraft = { address: url, history: this.historySeal(p, this.conversationMessages(p)) };
+    }
+    return { verified, method, length: composerText(current).length, expected };
+  }
+
+  private historySeal(p: ChatProfile, { users, assistants }: { users: Element[]; assistants: Element[] }): string {
+    const lastUser = users.at(-1);
+    const lastAssistant = assistants.at(-1);
+    const body = lastAssistant && this.replyRoot(p, lastAssistant);
+    return JSON.stringify([users.length, assistants.length, lastUser && postedFingerprint(this.userText(p, lastUser)),
+      body && postedFingerprint(this.replyText(p, body))]);
   }
 
   private paste(el: Element, text: string): { handled: boolean } | undefined {
@@ -1081,21 +1145,29 @@ export class ChatPage {
    */
   async submit(platform: ChatPlatform, expected: string, expectedUrl?: string): Promise<ChatSubmitResult> {
     this.checkWriteBinding(platform, expectedUrl);
-    if (!CHAT_PROFILES[platform].researcher) return this.submitOnce(platform, expected);
-    if (this.submittingResearcher) return { sent: 'unclear', evidence: ['[PROVIDER_SEND_IN_FLIGHT] A previous Send is still being checked.'], userCount: 0 };
-    if (this.inserting) throw new AgentError('INVALID_STATE', '[PROVIDER_EDIT_IN_FLIGHT] Wait for the message box to finish updating.');
-    this.submittingResearcher = true;
+    if (this.submitting) {
+      return { sent: 'unclear', evidence: [CHAT_PROFILES[platform].researcher ? '[PROVIDER_SEND_IN_FLIGHT] A previous Send is still being checked.' : 'A Send is already awaiting confirmation. Check the conversation before retrying.'],
+        userCount: this.conversationMessages(CHAT_PROFILES[platform]).users.length };
+    }
+    if (this.inserting) throw new AgentError('INVALID_STATE', CHAT_PROFILES[platform].researcher ? '[PROVIDER_EDIT_IN_FLIGHT] Wait for the message box to finish updating.' : 'The composer edit is still being verified.');
+    this.submitting = true;
     try {
-      return await this.submitOnce(platform, expected, expectedUrl);
+      return await this.verifySubmit(platform, expected, expectedUrl);
     } finally {
-      this.submittingResearcher = false;
+      this.submitting = false;
     }
   }
 
-  private async submitOnce(platform: ChatPlatform, expected: string, expectedUrl?: string): Promise<ChatSubmitResult> {
+  private async verifySubmit(platform: ChatPlatform, expected: string, expectedUrl?: string): Promise<ChatSubmitResult> {
     const p = CHAT_PROFILES[platform];
     this.watch();
     const composer = this.writableComposer(p);
+    const address = this.doc.location?.href ?? '';
+    const history = this.conversationMessages(p);
+    const draft = platform === 'chatgpt' ? this.coordinatorDraft : undefined;
+    if (draft && ((draft.address !== address && !sameConversation(draft.address, address)) || draft.history !== this.historySeal(p, history))) {
+      throw new AgentError('INVALID_STATE', 'The coordinator conversation changed after the draft was verified. Check the latest message before retrying.');
+    }
     if (!expected || !matchesComposerText(composer, expected)) {
       // Lengths only: never report the prompt, draft or mismatched characters.
       throw new AgentError('INVALID_STATE', `The message box does not hold the exact prompt (read ${composerText(composer).length}, expected ${expected.replace(/\r\n?/g, '\n').length} characters). Nothing was sent.`);
@@ -1103,11 +1175,12 @@ export class ChatPage {
     const send = this.sendButton(p, composer);
     if (!send) throw new AgentError('TARGET_NOT_FOUND', 'The Send button was not found.');
     if (isDisabled(send)) throw new AgentError('TARGET_NOT_INTERACTABLE', 'The Send button is disabled.');
-    const old = this.conversationMessages(p).users;
+    const old = history.users;
     const before = old.length;
     const beforeText = old.at(-1) ? normalizePostedText(this.userText(p, old.at(-1)!)) : undefined;
     const url = this.doc.location.href;
     this.checkWriteBinding(platform, expectedUrl);
+    if (platform === 'chatgpt') delete this.coordinatorDraft;
     try {
       this.clicker.click(send);
     } catch (error) {
@@ -1123,18 +1196,25 @@ export class ChatPage {
       }
       const blocker = this.blocker(p, !!this.composer(p), latest);
       if (blocker) return { sent: 'unclear', evidence: [blocker.message], userCount: users.length };
+      const observed = this.doc.location?.href ?? '';
+      // A new ChatGPT chat receives its private conversation ID after Send.
+      // Existing chats may update query/hash, but never switch conversation.
+      if (platform === 'chatgpt' && address !== observed && !sameConversation(address, observed) &&
+          (conversationIdentity(address) || conversationIdentity(observed)?.platform !== 'chatgpt' || new URL(address).origin !== new URL(observed).origin)) {
+        return { sent: 'unclear', evidence: ['The coordinator address changed after Send.'], userCount: users.length };
+      }
       const previous = users.at(-2);
       const matches = p.researcher
         ? users.length === before + 1 && (previous ? normalizePostedText(this.userText(p, previous)) : undefined) === beforeText &&
           normalizePostedText(latest ? this.userText(p, latest) : '') === normalizePostedText(expected)
-        : users.length > before && norm(latest ? this.userText(p, latest) : '') === norm(expected);
+        : !!latest && users.length > before && latest !== history.users.at(-1) && norm(this.userText(p, latest)) === norm(expected);
       if (matches) {
         return { sent: 'verified', evidence: ['the prompt appeared as a new user message'], userCount: users.length };
       }
       if (Date.now() >= until) return { sent: 'unclear', evidence: ['Send was clicked but the prompt was not found in the conversation'], userCount: users.length };
       // The background tab's timers can be throttled. A rendered query should
       // wake the confirmation on DOM evidence, rather than waiting on polls.
-      if (p.researcher) await this.waitForSubmitMutation(until);
+      if (p.researcher || platform === 'chatgpt') await this.waitForSubmitMutation(until);
       else await sleep(100);
     }
   }
@@ -1166,9 +1246,8 @@ const precedes = (a: Node, b: Node) => !!(a.compareDocumentPosition(b) & Node.DO
  * to each block can be read. Bounded (CHAT_SIGNAL_BOUNDS).
  */
 export function codeBlocksOf(root: Element): NonNullable<ChatInspection['codeBlocks']> {
-  const pres = Array.from(root.querySelectorAll(CODE_CONTAINER)).filter((pre) =>
-    !pre.parentElement?.closest(CODE_CONTAINER) && !pre.closest('[hidden], [aria-hidden="true"], [inert]'));
-  const labels = Array.from(root.querySelectorAll(LABEL_BLOCKS)).filter((el) => !el.closest(CODE_CONTAINER) && !el.querySelector(CODE_CONTAINER) && !el.querySelector(LABEL_BLOCKS));
+  const pres = visibleCodeContainers(root);
+  const labels = Array.from(root.querySelectorAll(LABEL_BLOCKS)).filter((el) => readable(el) && !el.closest(CODE_CONTAINER) && !el.querySelector(CODE_CONTAINER) && !el.querySelector(LABEL_BLOCKS));
   const out: NonNullable<ChatInspection['codeBlocks']> = [];
   let prev: Element | undefined;
   for (const pre of pres.slice(0, BOUNDS.codeBlocks)) {
@@ -1184,6 +1263,13 @@ export function codeBlocksOf(root: Element): NonNullable<ChatInspection['codeBlo
     prev = pre;
   }
   return out;
+}
+
+function visibleCodeContainers(root: Element): Element[] {
+  return [...root.querySelectorAll(CODE_CONTAINER)].filter(pre => {
+    const body = pre.querySelector('code') ?? pre;
+    return !pre.parentElement?.closest(CODE_CONTAINER) && readable(pre) && readable(body);
+  });
 }
 
 /** Affirmative answer labels `confirm` may press: the whole label, short (EN/FR/DE/ES). Mirrors AFFIRMATIVE_OPTION_RE in research/loop/confirmationPolicy.ts. */

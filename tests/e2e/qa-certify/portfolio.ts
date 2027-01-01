@@ -17,7 +17,12 @@ export interface Member { id: string; deployment: Deployment; projectId: string 
 export const MEMBER = 'Demo Member';
 export const ENVIRONMENT = 'staging';
 /** Written by somebody who had seen neither the answer key nor the page sources (docs/QA-CERTIFICATION.md). */
-export const JOURNEYS = JSON.parse(readFileSync(join(import.meta.dirname, SET.journeys), 'utf8')) as JourneyDefinition[];
+const originalJourneys = JSON.parse(readFileSync(join(import.meta.dirname, SET.journeys), 'utf8')) as JourneyDefinition[];
+// Known-defect regression additions, deliberately separate from the frozen original journeys.
+const regressions = SET.sites === 'qa-sites-2'
+  ? JSON.parse(readFileSync(join(import.meta.dirname, 'journeys-2-regressions.json'), 'utf8')) as JourneyDefinition[]
+  : [];
+export const JOURNEYS = [...originalJourneys, ...regressions];
 export const journeysOf = (site: string) => JOURNEYS.filter((j) => j.id.startsWith(`${site}-`));
 
 /** The settings of the audit on each site, chosen by somebody in the same position, before the run. */

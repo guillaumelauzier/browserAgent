@@ -12,7 +12,7 @@ import { capability } from './capabilities';
 import { resolvedForBarrier } from './orchestrationLink';
 import { LOOP_AGENTS, SESSION_LABEL, type AssignmentStatus, type ChatTurn, type LoopAssignment, type LoopPhase, type LoopProjectDetail, type LoopRound, type LoopStatus } from './types';
 import type { ConversationLease } from '../orchestration/leases';
-import type { RegistryProject, RosterEntry } from '../orchestration/registry';
+import { conversationKeyOf, type RegistryProject, type RosterEntry } from '../orchestration/registry';
 import { activeCooldown, type SchedulerState } from '../orchestration/scheduler';
 
 export type ResearcherStatus = 'idle' | 'assigned' | 'writing' | 'replied' | 'verified' | 'blocked';
@@ -146,14 +146,14 @@ export function deriveResearchers(d: LoopProjectDetail, now: number, pool?: Regi
   const current = round ? d.assignments.filter((a) => a.roundId === round.id) : [];
   if (p.orchestration) {
     const poolId = p.orchestration.registryProjectId;
-    const labelOf = (id: string) => pool?.researchers.find((r) => r.id === id)?.label ?? id;
+    const labelOf = (id: string) => pool?.researchers.find((r) => r.id === id)?.label ?? current.find((a) => a.exact?.researcherId === id)?.exact?.researcherLabel ?? id;
     const roster: Pick<RosterEntry, 'agentId' | 'provider' | 'required' | 'conversationKey'>[] =
       round?.wave?.roster.agents.map((a) => ({ ...a })) ??
       (pool?.researchers ?? [])
         .filter((r) => r.enabled && r.conversationUrl)
-        .map((r) => ({ agentId: r.id, provider: r.provider, required: r.required, conversationKey: '' }));
+        .map((r) => ({ agentId: r.id, provider: r.provider, required: r.required, conversationKey: conversationKeyOf(r.conversationUrl) ?? '' }));
     return roster.map((r) => {
-      const a = latest(current.filter((x) => x.v2?.agentId === r.agentId));
+      const a = latest(current.filter((x) => (x.v2?.agentId ?? x.exact?.researcherId) === r.agentId));
       const out: ResearcherOverview = { id: r.agentId, label: labelOf(r.agentId), provider: r.provider, required: r.required, status: statusOf(a) };
       if (a) out.assignmentStatus = a.status;
       const blocked = ctx.scheduler?.blockedAgents.find((b) => b.projectId === poolId && b.agentId === r.agentId);
@@ -165,7 +165,7 @@ export function deriveResearchers(d: LoopProjectDetail, now: number, pool?: Regi
         out.status = 'blocked';
         if (turn.error) out.problem = safeText(turn.error)!;
       } else if (out.status === 'blocked' && a?.error) out.problem = safeText(a.error)!;
-      const key = r.conversationKey || a?.v2?.conversationKey;
+      const key = r.conversationKey || a?.v2?.conversationKey || conversationKeyOf(turn?.url);
       const cd = key && ctx.scheduler ? activeCooldown(ctx.scheduler, key, r.provider, now) : undefined;
       if (cd) {
         out.cooldownUntil = cd.until;

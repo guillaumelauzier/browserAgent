@@ -260,14 +260,13 @@ function classify(e: unknown, what: string): { reason: InaccessibleReason; messa
 type Ancestry = { ok: true; chain: string[]; root: string } | { ok: false; trashed?: boolean; inaccessible?: { reason: InaccessibleReason; message: string } };
 
 /**
- * Walks parents from `file` until one of `roots` is reached. Only the first
- * parent is followed (Drive files have a single parent since 2020). An
+ * Walks a single verified parent chain from `file` until one of `roots` is reached. An
  * ancestor that cannot be read means the ancestry is not proven; an auth
  * failure is reported as inaccessible.
  */
 export async function walkAncestry(port: Pick<DriveReadPort, 'fileMeta'>, file: Pick<DriveFileMeta, 'parents'>, roots: ReadonlySet<string>, maxDepth: number): Promise<Ancestry> {
   const chain: string[] = [];
-  let parent = file.parents?.[0];
+  let parent = file.parents?.length === 1 ? file.parents[0] : undefined;
   for (let depth = 0; parent && depth < maxDepth; depth++) {
     if (chain.includes(parent)) return { ok: false };
     chain.push(parent);
@@ -280,7 +279,8 @@ export async function walkAncestry(port: Pick<DriveReadPort, 'fileMeta'>, file: 
       return c.reason === 'auth' ? { ok: false, inaccessible: c } : { ok: false };
     }
     if (meta.trashed) return { ok: false, trashed: true };
-    parent = meta.parents?.[0];
+    if (meta.id !== parent || meta.mimeType !== FOLDER_MIME || meta.parents?.length !== 1) return { ok: false };
+    parent = meta.parents[0];
   }
   return { ok: false };
 }
@@ -304,14 +304,15 @@ export async function listFolderComplete(port: Pick<DriveReadPort, 'listFolder' 
  * satisfy an assignment only if its revision changed after dispatch and its
  * content carries the assignment's marker.
  */
-export async function baselineFolder(port: Pick<DriveReadPort, 'listFolder' | 'listFolderPaged'>, folderIds: readonly string[], now: number, opts: { maxDepth?: number; maxFiles?: number } = {}): Promise<BaselineResult> {
+export async function baselineFolder(port: Pick<DriveReadPort, 'listFolder' | 'listFolderPaged'>, folderIds: readonly string[], now: number, opts: { maxDepth?: number; maxFiles?: number; excludedFolders?: ReadonlySet<string> } = {}): Promise<BaselineResult> {
   const maxDepth = opts.maxDepth ?? RECEIPT_LIMITS.maxDepth;
   const maxFiles = opts.maxFiles ?? RECEIPT_LIMITS.maxBaselineFiles;
   const files: Record<string, string> = {};
   let count = 0;
   let truncated = false;
   const seen = new Set<string>();
-  let level = [...new Set(folderIds)];
+  const included = [...new Set(folderIds)].filter((id) => !opts.excludedFolders?.has(id));
+  let level = included;
   try {
     for (let depth = 0; level.length; depth++) {
       if (depth >= maxDepth) {
@@ -327,7 +328,7 @@ export async function baselineFolder(port: Pick<DriveReadPort, 'listFolder' | 'l
         if (listed.truncated) truncated = true;
         for (const f of listed.files) {
           if (f.mimeType === FOLDER_MIME) {
-            next.push(f.id);
+            if (!opts.excludedFolders?.has(f.id)) next.push(f.id);
             continue;
           }
           if (count >= maxFiles) {
@@ -343,7 +344,7 @@ export async function baselineFolder(port: Pick<DriveReadPort, 'listFolder' | 'l
   } catch (e) {
     return { ok: false, ...classify(e, 'The authorized Drive folder') };
   }
-  return { ok: true, baseline: { folderIds: [...new Set(folderIds)], takenAt: now, files, truncated } };
+  return { ok: true, baseline: { folderIds: included, takenAt: now, files, truncated } };
 }
 
 /* ------------------------------------------------------------------ */

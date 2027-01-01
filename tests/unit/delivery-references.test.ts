@@ -1,7 +1,7 @@
 /** M03: free-text Drive references are strict, bounded pointers. Synthetic IDs only. */
 import { describe, expect, it } from 'vitest';
 import { describeReferences, extractDeliveryReferences, parseDeliveryUrl, pointerReport, REFERENCE_LIMITS } from '../../src/research/orchestration/deliveryReferences';
-import { replyDriveLinks } from '../../src/research/loop/deliveryFlow';
+import { readDeliveryPointer, replyDriveLinks } from '../../src/research/loop/deliveryFlow';
 
 const ID = 'fixtureDoc0000001AbCd';
 const ID2 = 'fixtureSheet00002AbCd';
@@ -28,6 +28,7 @@ describe('parseDeliveryUrl', () => {
     `https://docs.google.com:8443/document/d/${ID}/edit`,
     `https://drive.google.com/document/d/${ID}/edit`,
     `https://docs.google.com/file/d/${ID}/view`,
+    `https://drive.google.com/open?id=${ID}&id=${ID2}`,
     'https://docs.google.com/document/d/short/edit',
     'https://docs.google.com/document/create',
     `javascript:alert('${ID}')`,
@@ -76,12 +77,57 @@ describe('extractDeliveryReferences', () => {
 });
 
 describe('pointerReport', () => {
-  it('prefers the first Doc, never a folder, and marks the pointer as free text', () => {
+  it('prefers a unique Doc, never a folder, and marks the pointer as free text', () => {
     const refs = extractDeliveryReferences(`Folder https://drive.google.com/drive/folders/${ID2} sheet https://docs.google.com/spreadsheets/d/fixtureSheet0003AbCd/edit doc https://docs.google.com/document/d/${ID}/edit`);
     expect(pointerReport('W-001-A1', refs)).toEqual({ assignmentId: 'W-001-A1', status: 'other', evidenceIds: [], fileId: ID, source: 'free_text' });
     expect(pointerReport('W-001-A1', extractDeliveryReferences(`https://drive.google.com/drive/folders/${ID2}`))).toBeUndefined();
     expect(describeReferences(refs)).toBe('1 Google Doc link(s), 1 Google Sheet link(s)');
     expect(describeReferences(refs)).not.toContain(ID);
+  });
+
+  it('leaves competing document links for independent discovery', () => {
+    const reply = [ID, ID2].map((id) => `https://docs.google.com/document/d/${id}/edit`).join('\n');
+    expect(readDeliveryPointer({ reply }, 'W-001-A1', { v2: true })).toMatchObject({
+      problem: expect.stringContaining('PROVIDER_RECEIPT_UNVERIFIED'), freeText: false, references: [],
+    });
+  });
+});
+
+describe('browser delivery receipt binding', () => {
+  const task = { type: 'delivery_receipt', assignment_id: 'W-001-A1', agent_id: 'px-fixture01', wave_id: 'W-001', status: 'published', file_id: ID };
+  const binding = { agentId: task.agent_id, waveId: task.wave_id };
+  const url = `https://docs.google.com/document/d/${ID}/edit`;
+  const read = (reply: string) => readDeliveryPointer({ reply, replyLinks: [{ href: url, text: 'Document' }] }, task.assignment_id, { v2: true, binding });
+
+  it('accepts equivalent structured evidence and sends only a pointer to the Drive gate', () => {
+    const raw = JSON.stringify({ ...task, drive_url: url });
+    const result = read(`Copied report:\n\`\`\`json\n${raw}\n\`\`\`\n${raw}`);
+    expect(result.report).toMatchObject({ fileId: ID, status: 'published', source: 'json' });
+    expect(result.report).not.toHaveProperty('verified');
+  });
+
+  it.each([
+    { assignment_id: 'W-001-A2' },
+    { agent_id: 'gem-fixture02' },
+    { wave_id: 'W-002' },
+    { wave_id: 1 },
+    { drive_url: `https://docs.google.com/document/d/${ID2}/edit` },
+    { drive_url: `https://drive.google.com/drive/folders/${ID}` },
+    { drive_url: `https://drive.google.com/open?id=${ID}&id=${ID2}` },
+    { drive_url: `https://docs.google.com.example.test/document/d/${ID}/edit` },
+  ])('does not repurpose the visible link when the receipt is scoped or shaped incorrectly (%j)', (change) => {
+    const result = read(JSON.stringify({ ...task, ...change }));
+    expect(result.problem).toMatch(/^\[PROVIDER_RECEIPT_UNVERIFIED\]/);
+    expect(result.references).toEqual([]);
+    expect(result.report).toBeUndefined();
+    expect(result.problem).not.toContain(ID);
+  });
+
+  it('rejects conflicting bare and fenced receipts and refuses a broken structured receipt', () => {
+    const good = JSON.stringify(task);
+    const other = JSON.stringify({ ...task, file_id: ID2 });
+    expect(read(`\`\`\`json\n${good}\n\`\`\`\n${other}`).problem).toContain('competing delivery receipts');
+    expect(read(`{"type":"delivery_receipt","file_id":"${ID}"`).problem).toContain('could not be read');
   });
 });
 

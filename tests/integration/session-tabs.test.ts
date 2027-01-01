@@ -315,6 +315,27 @@ describe('SessionTabService', () => {
     expect((await svc.status('alpha')).every((s) => s.tabId !== undefined && ids.has(s.tabId))).toBe(true);
   });
 
+  it('drops ownership of reused tab IDs and adopts only an exact restored conversation', async () => {
+    const project = roster('alpha', 1);
+    const h = harness([project]);
+    await h.svc.open({ kind: 'project', projectId: 'alpha' });
+    const before = await h.svc.status('alpha');
+    const coordinator = before.find((s) => s.sessionId === 'coordinator')!;
+    const researcher = before.find((s) => s.sessionId === 'gemini-0')!;
+    const unrelated = 'https://gemini.google.com/app/fixture-other-project';
+    h.tabs.tabs.set(coordinator.tabId!, unrelated);
+    h.tabs.tabs.set(researcher.tabId!, unrelated);
+    const restored = h.tabs.userOpen(project.sessions[0]!.url);
+    const service = h.make();
+    const ops = [...h.tabs.ops];
+    const after = await service.status('alpha');
+    expect(after.find((s) => s.sessionId === 'coordinator')).toMatchObject({ tabId: restored, owned: false, state: 'open' });
+    const held = after.find((s) => s.sessionId === 'gemini-0')!;
+    expect(held).toMatchObject({ owned: false, state: 'needs_attention', attention: 'unexpected_navigation' });
+    expect(held.tabId).toBeUndefined();
+    expect(h.tabs.ops).toEqual(ops);
+  });
+
   it('sign-in, CAPTCHA and unexpected navigation mark the session as needing attention', async () => {
     const h = harness([roster('alpha', 1)]);
     h.tabs.redirects.set('https://chatgpt.com/c/fixture-alpha-coord', 'https://auth.example.test/login');

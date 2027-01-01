@@ -11,6 +11,9 @@ export function driveAccessDiagnostic(code: string, details: Record<string, unkn
   if (kind === 'disconnected') {
     return { reason: 'auth', message: 'Google was explicitly disconnected. Use Resolve Google Drive access to reconnect before resuming.' };
   }
+  if (kind === 'connection_changed') {
+    return { reason: 'auth', message: 'The Google connection changed during sign-in. Review the selected OAuth client and reconnect the authorized account.' };
+  }
   if (kind === 'not_signed_in' || kind === 'session_expired') {
     return { reason: 'auth', message: 'The Google session is missing or expired and silent sign-in did not succeed. Use Resolve Google Drive access to reconnect the authorized account.' };
   }

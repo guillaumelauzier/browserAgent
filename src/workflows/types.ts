@@ -33,7 +33,7 @@ export interface RetryRule {
 export type StepCheck =
   | { kind: 'url'; equals?: string; host?: string }
   | { kind: 'title'; contains: string }
-  | { kind: 'element'; target: ElementTarget; count?: number; added?: number; absent?: boolean; value?: string; checked?: boolean; expanded?: boolean };
+  | { kind: 'element'; target: ElementTarget; count?: number; added?: number; absent?: boolean; value?: string; checked?: boolean; expanded?: boolean; disabled?: boolean };
 
 export type WorkflowStep =
   | {

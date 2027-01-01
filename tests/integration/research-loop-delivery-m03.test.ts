@@ -126,6 +126,31 @@ describe('M03 delivery: free-text Drive references', () => {
     await nextHeld(s);
   });
 
+  it('ignores a contradictory structured receipt and advances only after the assigned document exists in Drive', async () => {
+    const s = await setup();
+    let task: Task | undefined;
+    researchers(s, (t, agentId, i) => {
+      if (i !== 0) return { text: `Done: ${docUrl(s.drive.doc(t.file, FOLDER_ID, body(t)))}` };
+      task = t;
+      const wrong = s.drive.doc(t.file, OTHER, body(t));
+      const competing = s.drive.doc('Different synthetic document', FOLDER_ID, 'Unrelated synthetic findings.'.repeat(20));
+      return { text: JSON.stringify({ type: 'delivery_receipt', assignment_id: t.assignmentId, agent_id: agentId, wave_id: t.waveId,
+        status: 'published', file_id: wrong, drive_url: docUrl(competing) }) };
+    });
+    await settle(s);
+    const [held, finished] = await assignments(s);
+    expect(held).toMatchObject({ status: 'waiting_for_publication' });
+    expect(held!.artifact).toBeUndefined();
+    expect(held!.deliveryHold).toBeUndefined();
+    expect(held!.v2!.report).toBeUndefined();
+    expect(finished!.status).toBe('completed');
+    await nextHeld(s);
+    s.drive.now = s.clock.t;
+    const id = s.drive.doc(task!.file, FOLDER_ID, body(task!));
+    await s.until((p) => p.status === 'awaiting_user' && p.phase === 'ready');
+    expect((await assignments(s))[0]).toMatchObject({ status: 'completed', artifact: { fileId: id } });
+  });
+
   it('holds a reported delivery blocker (FR) for the owner and sends nothing', async () => {
     const s = await setup();
     researchers(s, (t, _a, i) => (i === 0 ? { text: "Je n'ai pas pu créer le document : je n'ai pas accès à votre dossier Google Drive." } : { text: `Done: ${docUrl(s.drive.doc(t.file, FOLDER_ID, body(t)))}` }));

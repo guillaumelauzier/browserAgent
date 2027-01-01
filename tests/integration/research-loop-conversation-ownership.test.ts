@@ -5,6 +5,7 @@
  * Synthetic only.
  */
 import { describe, expect, it } from 'vitest';
+import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
 import { freeStaleBinding } from '../../src/research/loop/durability';
 import { MemoryLeaseStore } from '../../src/research/orchestration/leases';
 import { conversationKeyOf, createProject, type RegistryProject } from '../../src/research/orchestration/registry';
@@ -105,6 +106,22 @@ describe('freeStaleBinding', () => {
 
 describe('unlinked and linked loops', () => {
   const unlinked = (url: string) => ({ projectName: 'Project U', coordinatorUrl: chatgptUrl('unl-coord-1'), protocol: 'exact' as const, perplexity: { enabled: true, url }, gemini: { enabled: false } });
+
+  it('only one concurrent save across workers can claim a conversation', async () => {
+    const h = await setup();
+    const one = new ResearchLoopEngine(h.deps);
+    const two = new ResearchLoopEngine(h.deps);
+    const url = roster(1, 0, 'race')[0]!.conversationUrl!;
+    const config = unlinked(url);
+    const results = await Promise.allSettled([
+      one.create(config),
+      two.create({ ...unlinked(url + '#anchor'), coordinatorUrl: chatgptUrl('race-other'), projectName: 'Second fixture' }),
+    ]);
+    const accepted = results.filter((r) => r.status === 'fulfilled');
+    expect(accepted).toHaveLength(1);
+    expect(results.find((r) => r.status === 'rejected')?.reason).toMatchObject({ code: 'INVALID_STATE' });
+    expect(h.world.calls.filter((c) => c.op === 'submit')).toEqual([]);
+  });
 
   it('an unlinked loop is refused a conversation of another loop\'s researcher pool', async () => {
     const h = await setup();

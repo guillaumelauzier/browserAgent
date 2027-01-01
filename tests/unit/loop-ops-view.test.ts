@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { fixtureProject } from '../orchestrationFixtures';
 import { deriveOps } from '../../src/research/loop/opsView';
 import type { ChatTurn, LoopAssignment, LoopProjectDetail } from '../../src/research/loop/types';
 
@@ -80,4 +81,22 @@ it('identifies different missing Exact deliveries without inventing filenames or
   ];
   expect(deriveOps(d, NOW).verification.missing).toEqual(['Prompt #1 · Researcher A', 'Prompt #2 · Researcher A', 'third.doc']);
   expect(d.assignments.map(a => a.expectedFile)).toEqual(['', '  ', 'third.doc']);
+});
+
+it('shows linked Exact researchers by saved ID with their own progress and cooldown', () => {
+  const pool = fixtureProject({ perplexity: 0, gemini: 2 });
+  const [delivered, queued] = pool.researchers;
+  const d = detail({ orchestration: { registryProjectId: pool.id, linkedAt: 0 } });
+  d.assignments = [
+    { ...asg('verified', 'completed', art('drive_api', 'checked')), agent: 'gemini', exact: { index: 0, source: 'code_block', researcherId: delivered!.id } },
+    { ...asg('pending', 'prompt_prepared'), agent: 'gemini', exact: { index: 1, source: 'code_block', researcherId: queued!.id } },
+  ];
+  const result = deriveOps(d, NOW, undefined, pool, { scheduler: {
+    blockedAgents: [], cooldowns: [{ scope: 'provider', key: 'gemini', until: NOW + 1000, reason: 'fixture' }],
+  } });
+  expect(result.sessions.map((session) => session.session)).toEqual(['coordinator']);
+  expect(result.researchers).toMatchObject([
+    { id: delivered!.id, label: delivered!.label, status: 'verified' },
+    { id: queued!.id, label: queued!.label, status: 'assigned', cooldownUntil: NOW + 1000 },
+  ]);
 });

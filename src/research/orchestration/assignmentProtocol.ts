@@ -21,6 +21,7 @@
  */
 import { clean, isRecord, jsonCandidates } from '../delegation';
 import { parseDriveFileId, parseDriveFolder } from '../loop/identity';
+import { parseDeliveryUrl } from './deliveryReferences';
 import type { ResearcherProvider, RosterSnapshot } from './registry';
 
 export const ASSIGNMENT_PROTOCOL = 'bia.assignments/v2';
@@ -220,7 +221,7 @@ export function parseWaveEnvelope(reply: string, ctx: EnvelopeContext): Envelope
     if (usedAssignments.has(key)) return invalid(`Assignment ID "${assignmentId}" was used in an earlier wave.`);
     seenAssignments.add(key);
 
-    const agentId = typeof a.agent_id === 'string' ? a.agent_id.trim() : '';
+    const agentId = typeof a.agent_id === 'string' ? a.agent_id : '';
     const entry = byAgent.get(agentId);
     if (!entry) return invalid(`${n}: researcher "${agentId.slice(0, 64)}" is not in this wave's roster.`);
     if (a.provider !== undefined && a.provider !== entry.provider) return invalid(`${n}: researcher "${agentId}" is a ${entry.provider} researcher, not ${String(a.provider).slice(0, 20)}.`);
@@ -228,8 +229,10 @@ export function parseWaveEnvelope(reply: string, ctx: EnvelopeContext): Envelope
     if (count > ENVELOPE_LIMITS.maxPerAgent) return invalid(`More than ${ENVELOPE_LIMITS.maxPerAgent} assignments for researcher "${agentId}" in one wave.`);
     perAgent.set(agentId, count);
 
-    if (typeof a.prompt !== 'string' || !clean(a.prompt)) return invalid(`${n} has no prompt.`);
-    const prompt = clean(a.prompt);
+    if (typeof a.prompt !== 'string' || !a.prompt.trim()) return invalid(`${n} has no prompt.`);
+    const prompt = a.prompt;
+    // eslint-disable-next-line no-control-regex
+    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(prompt)) return invalid(`${n}'s prompt contains unsupported control characters.`);
     if (prompt.length > ENVELOPE_LIMITS.maxPromptChars) return invalid(`${n}'s prompt is longer than ${ENVELOPE_LIMITS.maxPromptChars} characters.`);
     const objective = str(a.objective, ENVELOPE_LIMITS.maxObjectiveChars) ?? prompt.split('\n')[0]!.slice(0, 200);
 
@@ -343,6 +346,8 @@ export interface DeliveryReportV2 {
 }
 
 const isDelivery = (v: unknown) => isRecord(v) && (v.type === 'delivery_receipt' || v.type === 'publication_report') && 'assignment_id' in v;
+const matchesAssignment = (o: Record<string, unknown>, id: string) =>
+  typeof o.assignment_id === 'string' && o.assignment_id.trim().toLowerCase() === id.toLowerCase();
 
 /**
  * The researcher's own delivery claim for an assignment: untrusted, only a
@@ -352,12 +357,14 @@ const isDelivery = (v: unknown) => isRecord(v) && (v.type === 'delivery_receipt'
  */
 export function parseDeliveryReport(reply: string, assignmentId: string): DeliveryReportV2 | undefined {
   if (!reply?.trim() || reply.length > ENVELOPE_LIMITS.maxReplyChars) return undefined;
-  const o = jsonCandidates(reply.trim(), isDelivery)
-    .filter((c) => typeof c.assignment_id === 'string' && c.assignment_id.trim().toLowerCase() === assignmentId.toLowerCase())
-    .at(-1);
+  const o = jsonCandidates(reply.trim(), isDelivery).filter((c) => matchesAssignment(c, assignmentId)).at(-1);
   if (!o) return undefined;
   const url = typeof o.drive_url === 'string' ? o.drive_url.trim() : '';
   const fileId = parseDriveFileId(typeof o.file_id === 'string' ? o.file_id : undefined) ?? parseDriveFileId(url);
+  return deliveryReportOf(o, assignmentId, fileId, parseDriveFileId(url) ? url : undefined);
+}
+
+function deliveryReportOf(o: Record<string, unknown>, assignmentId: string, fileId?: string, url?: string): DeliveryReportV2 {
   const status = typeof o.status === 'string' ? o.status.trim().toLowerCase() : '';
   const r: DeliveryReportV2 = {
     assignmentId,
@@ -372,6 +379,64 @@ export function parseDeliveryReport(reply: string, assignmentId: string): Delive
   const title = str(o.document_title, ENVELOPE_LIMITS.maxFileNameChars);
   if (title) r.title = title;
   if (fileId) r.fileId = fileId;
-  if (url && parseDriveFileId(url)) r.url = url;
+  if (url) r.url = url;
   return r;
+}
+
+export interface DeliveryReportBinding {
+  assignmentId: string;
+  agentId?: string;
+  waveId?: string;
+}
+
+type BoundReport =
+  | { kind: 'receipt'; report: DeliveryReportV2 }
+  | { kind: 'none' | 'other_assignment' }
+  | { kind: 'rejected'; reason: string };
+
+function documentId(url: string): string | undefined {
+  const ref = parseDeliveryUrl(url);
+  return ref?.kind !== 'folder' ? ref?.id : undefined;
+}
+
+/**
+ * Browser receipt evidence must agree before it can supply a file pointer.
+ * The legacy parser above still supports historical template/report pairs
+ * for callers that only parse protocol examples.
+ */
+export function readBoundDeliveryReport(reply: string, binding: DeliveryReportBinding): BoundReport {
+  const rejected = (reason: string): BoundReport => ({ kind: 'rejected', reason: `[PROVIDER_RECEIPT_UNVERIFIED] ${reason}` });
+  if (!reply.trim()) return { kind: 'none' };
+  if (reply.length >= ENVELOPE_LIMITS.maxReplyChars) return rejected('The full reply could not be read within the receipt reader limit.');
+  const candidates = jsonCandidates(reply, isDelivery, true);
+  const matching = candidates.filter((c) => matchesAssignment(c, binding.assignmentId));
+  if (!matching.length) {
+    if (candidates.length) return { kind: 'other_assignment' };
+    return /"type"\s*:\s*"(?:delivery_receipt|publication_report)"/.test(reply)
+      ? rejected('The structured delivery receipt could not be read.') : { kind: 'none' };
+  }
+  let observed: { key: string; report: DeliveryReportV2 } | undefined;
+  for (const raw of matching) {
+    const agent = typeof raw.agent_id === 'string' ? raw.agent_id.trim() : undefined;
+    const wave = typeof raw.wave_id === 'string' ? raw.wave_id.trim() : undefined;
+    if (raw.agent_id !== undefined && (!agent || agent.length > 64 || (binding.agentId !== undefined && agent !== binding.agentId))) {
+      return rejected('The receipt does not identify the assigned researcher.');
+    }
+    if (raw.wave_id !== undefined && (!wave || !WAVE_ID_RE.test(wave) || (binding.waveId !== undefined && wave.toLowerCase() !== binding.waveId.toLowerCase()))) {
+      return rejected('The receipt does not identify the current wave.');
+    }
+    const file = typeof raw.file_id === 'string' ? raw.file_id.trim() : '';
+    const url = typeof raw.drive_url === 'string' ? raw.drive_url.trim() : '';
+    const fileId = /^[A-Za-z0-9_-]{10,200}$/.test(file) ? file : documentId(file);
+    const urlId = documentId(url);
+    if ((raw.file_id !== undefined && (raw.file_id !== '' && !fileId)) ||
+        (raw.drive_url !== undefined && (raw.drive_url !== '' && !urlId)) || (fileId && urlId && fileId !== urlId)) {
+      return rejected('The receipt file ID and recognized Drive document link could not be reconciled.');
+    }
+    const report = deliveryReportOf(raw, binding.assignmentId, fileId ?? urlId, urlId ? url : undefined);
+    const key = JSON.stringify([report.status, report.fileId, report.agentId, report.waveId?.toLowerCase(), [...report.evidenceIds].sort()]);
+    if (observed && observed.key !== key) return rejected('The reply contains competing delivery receipts for this assignment.');
+    observed = { key, report };
+  }
+  return observed ? { kind: 'receipt', report: observed.report } : { kind: 'none' };
 }

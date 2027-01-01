@@ -16,7 +16,7 @@ import { coordinatorReplyCutOff, noteReplyPage, readWaveReply } from './coordina
 import { captureConversationUrl } from '../orchestration/adapters/chatgpt';
 import type { FolderCheck, PublicationVerifier } from './DriveVerifier';
 import { driveAccessDiagnostic } from './driveAccessDiagnostic';
-import { baselineFolders } from './exactDelivery';
+import { baselineFolders, exactFolderScopeProblem } from './exactDelivery';
 import { adaptLegacyRegister, assignmentLabel, deliveryGateProblem, freezeLegacyWave, fromEnvelope, lastFrozenWave, legacyEnvelopeContext, legacyReceipt, legacyRegistry, legacyRoster, legacyWaveInput, receiptOf, requiredLegacyAgents, waveBinding, type LegacyCoordinatorReply } from './legacyPool';
 import { claimedFiles, conversationConflict, redactConversationUrls, redactedConversationUrl } from './isolation';
 import { deriveOps } from './opsView';
@@ -33,7 +33,7 @@ import type { LoopRepository } from './LoopRepository';
 import { StepLeases, acquireOrTakeOver, acquiringOwned, claimRecordedLease, findOrphanedDispatch, instanceHolder, isEngineHolder, mutateSchedulerState, newDurabilityStats, refreshInPlace, transientStepError, withSchedulerLock, type DurabilityStats } from './durability';
 import { ASSIGNMENT_PROTOCOL, newWaveNonce, nextMessage } from '../orchestration/assignmentProtocol';
 import { baselineFolder, evaluateWaveDeliveries, recheckReceipt, verifyDelivery, waveGateMessage, type DeliveryReceipt as PoolReceipt, type DriveReadPort } from '../orchestration/deliveryReceipt';
-import { receiptsMessage, runRegisterGate, type GateResult, type SheetsReadPort } from '../orchestration/registerGate';
+import { receiptsMessage, receiptAcknowledgementProblem, runRegisterGate, type GateResult, type SheetsReadPort } from '../orchestration/registerGate';
 import { hubAccountCheck, hubRegisterProblems, hubVerifyDelivery, withScopeHolds, withdrawReceipt, type HubDeliveryResult, type LoopVerificationHook, type VerificationPass } from './hubGate';
 import type { ChangeCheckPlan } from '../verification/changeHints';
 import { blockerHold, duplicateHold, scopeHold, type DeliveryHold } from '../orchestration/deliveryHolds';
@@ -229,8 +229,10 @@ const fnv = (s: string) => {
 function newPromptInHistory(turn: ChatTurn, ins: ChatInspection): boolean {
   if (!turn.baseline || ins.userCount !== turn.baseline.userCount + 1) return false;
   if (turn.marker) {
-    if (!ins.markers.includes(turn.marker) || !ins.lastUserText.includes(turn.marker)) return false;
-    if (turn.session === 'coordinator') return true;
+    if (!ins.markers.includes(turn.marker)) return false;
+    if (turn.session === 'coordinator') return ins.lastUserFingerprint !== undefined
+      ? submittedMatches(ins.lastUserText, turn.text, ins.lastUserFingerprint) : ins.lastUserText.includes(turn.marker);
+    if (!ins.lastUserText.includes(turn.marker)) return false;
   }
   // A full-message fingerprint detects long-message changes beyond the preview.
   return submittedMatches(ins.lastUserText, turn.text, ins.lastUserFingerprint);
@@ -249,6 +251,17 @@ const clampMinutes = (m: number | undefined, def: number, min: number, max: numb
  * (write-ahead) and carries a marker, so after a crash the page is checked
  * instead of the message being sent twice.
  */
+// Claim checks and writes span multiple records. Serialize them across loop
+// IDs and extension contexts, with a same-process queue for non-browser ports.
+let configurationQueue: Promise<void> = Promise.resolve();
+function withConfigurationLock<T>(fn: () => Promise<T>): Promise<T> {
+  const locks = globalThis.navigator?.locks;
+  if (locks) return locks.request('browser-agent:loop-configuration', fn);
+  const run = configurationQueue.then(fn);
+  configurationQueue = run.then(() => undefined, () => undefined);
+  return run;
+}
+
 export class ResearchLoopEngine {
   private readonly locks = new Map<string, Promise<unknown>>();
   /** Stop intents (#265), recorded outside the step lock and read at every side-effect checkpoint. */
@@ -297,8 +310,7 @@ export class ResearchLoopEngine {
       updatedAt: t,
     };
     return this.locked(p.id, async () => {
-      await this.assertIsolated(p.id, p.config);
-      await this.save(p);
+      await this.saveIsolatedConfig(p);
       await this.event(p, 'info', `Project "${p.config.projectName}" configured.`);
       await this.afterSaveTabs(p);
       return p;
@@ -320,7 +332,6 @@ export class ResearchLoopEngine {
       if (!p.orchestration && localRolloverHolds(p) && !sameConversation(p.config.coordinatorUrl, next.coordinatorUrl)) {
         throw new AgentError('INVALID_STATE', 'A coordinator rollover is in progress: finish or cancel it before changing the coordinator conversation.');
       }
-      await this.assertIsolated(id, next);
       const detail = (await this.d.repo.detail(id))!;
       // A message in flight belongs to its conversation: that conversation cannot be swapped underneath it.
       for (const key of ['coordinator', ...LOOP_AGENTS] as LoopSessionKey[]) {
@@ -331,12 +342,11 @@ export class ResearchLoopEngine {
         delete p.sessionChecks[key];
         delete p.tabs[key];
       }
-      if (p.config.coordinatorUrl !== next.coordinatorUrl && p.initializedAt) {
-        await this.event(p, 'warning', 'The coordinator conversation was changed. The new conversation has not been initialised; use "Initialize again" if it needs the setup message.');
-      }
+      const changedCoordinator = p.config.coordinatorUrl !== next.coordinatorUrl && p.initializedAt;
       // A user explicitly switching from the legacy setup flow to verbatim
       // copying must not resume a queued legacy setup or correction.
-      if (!isExactMode(p.config) && isExactMode(next) && (p.phase === 'initializing' || p.phase === 'confirming_config')) {
+      const switchedToExact = !isExactMode(p.config) && isExactMode(next) && (p.phase === 'initializing' || p.phase === 'confirming_config');
+      if (switchedToExact) {
         delete p.pendingTurnId;
         delete p.proposed;
         delete p.initializedAt;
@@ -344,13 +354,18 @@ export class ResearchLoopEngine {
         p.corrections = 0;
         p.phase = 'configured';
         p.status = 'draft';
-        await this.event(p, 'info', 'Switched to Exact mode before the first wave: the legacy setup is no longer active. Start reads the latest coordinator reply without typing.');
       }
       p.config = next;
       if (input.autoContinue !== undefined) p.autoContinue = input.autoContinue;
       if (input.autoOpenOnSave !== undefined) p.autoOpenOnSave = input.autoOpenOnSave === true;
       delete p.blockedReason;
-      await this.save(p);
+      await this.saveIsolatedConfig(p);
+      if (changedCoordinator) {
+        await this.event(p, 'warning', 'The coordinator conversation was changed. The new conversation has not been initialised; use "Initialize again" if it needs the setup message.');
+      }
+      if (switchedToExact) {
+        await this.event(p, 'info', 'Switched to Exact mode before the first wave: the legacy setup is no longer active. Start reads the latest coordinator reply without typing.');
+      }
       await this.event(p, 'info', 'Configuration updated.');
       await this.afterSaveTabs(p);
       return p;
@@ -371,13 +386,13 @@ export class ResearchLoopEngine {
     if (!detail) throw new AgentError('NOT_FOUND', 'Research loop not found.');
     const round = detail.rounds.find((r) => r.id === detail.project.currentRoundId);
     const current = round ? detail.assignments.filter((a) => a.roundId === round.id) : [];
-    const ops = deriveOps(detail, this.now());
     // A linked loop's coordinator generation is the pool's active one (rollover, #31).
     const link = detail.project.orchestration;
     const rp = link && (await this.d.orchestration?.registry.get(link.registryProjectId).catch(() => undefined));
     const folderId = link ? rp?.drive.folderId : detail.project.config.driveFolderId;
-    if (rp) ops.coordinatorGeneration = rp.coordinator.active.generation;
-    else if (!link) ops.coordinatorGeneration = detail.project.coordinatorGeneration ?? 1;
+    const scheduler = link && this.d.orchestration?.scheduler;
+    const state = scheduler ? await scheduler.store.load(scheduler.poolId).catch(() => undefined) : undefined;
+    const ops = deriveOps(detail, this.now(), undefined, rp || undefined, { scheduler: state });
     // EXACT MODE HOOK: the roster the owner can assign a held prompt to (labels and IDs only).
     const exactRoster = isExactMode(detail.project.config) ? (await this.exactLoop().roster(detail.project).catch(() => [])).map((r) => ({ id: r.id, label: r.label, provider: r.provider, usable: r.usable })) : undefined;
     const p = detail.project;
@@ -491,10 +506,9 @@ export class ResearchLoopEngine {
         p.config.driveFolderSource = 'coordinator';
       }
       // AI-proposed conversations get the same isolation check as typed ones (#43); nothing is saved if it fails.
-      await this.assertIsolated(p.id, p.config);
       delete p.proposed;
+      await this.saveIsolatedConfig(p);
       await this.event(p, 'success', 'Configuration from the coordinator accepted.');
-      await this.save(p);
       await this.d.sessionTabs?.reconcile().catch(() => undefined);
       return this.beginSessionCheck(p);
     });
@@ -516,7 +530,7 @@ export class ResearchLoopEngine {
       await this.assertIsolated(id, p.config, rp);
       if (await rolloverHolds(p, this.d.orchestration?.rollover))
         throw new AgentError('INVALID_STATE', 'Finish the coordinator rollover before importing.');
-      const preview = previewReply(input.reply, await this.exactLoop().roster(p));
+      const preview = previewReply(input.reply, await this.exactLoop().roster(p), rp.id);
       if (!preview.prompts) throw new AgentError('INVALID_ACTION', preview.error);
       p.exactPoolLaunch = { registryProjectId: rp.id, registryRevision: rp.revision,
         requiredIds: rp.researchers.map(r => r.id), pendingReply: input.reply };
@@ -754,6 +768,7 @@ export class ResearchLoopEngine {
       const open = await this.blocking(p);
       if (open.length) throw new AgentError('INVALID_STATE', `Not yet: ${open.map((a) => `${SESSION_LABEL[a.agent]} (${a.researchId})`).join(', ')} still ${open.length === 1 ? 'has' : 'have'} no verified document.`);
       const round = p.currentRoundId ? await this.d.repo.getRound(p.currentRoundId) : undefined;
+      if (round?.state === 'reconciling' && p.blockedReason?.startsWith('[COORDINATOR_WAVE_ACK]')) throw new AgentError('INVALID_STATE', p.blockedReason);
       if (round?.state === 'reconciling') throw new AgentError('INVALID_STATE', `Wave ${round.researchId ?? ''} waits for the master register to record its verified documents. Fix the register, then resume to check it again.`);
       if (awaitingImportedDispatch(p, round)) throw new AgentError('INVALID_STATE', 'An approved reply is saved. Resume it before requesting another wave.');
       if (round && round.state !== 'completed') throw new AgentError('INVALID_STATE', 'The coordinator has already been asked; wait for its reply.');
@@ -975,14 +990,15 @@ export class ResearchLoopEngine {
     });
   }
 
-  /** Checks Drive now for every assignment still waiting for its document. */
+  /** Read-only Drive recheck. An explicit Resume is required to release a held loop. */
   verifyNow(id: string): Promise<LoopProject> {
     return this.locked(id, async () => {
       const p = await this.project(id);
       // A rejected first round can also have a saved approval in preflight.
       // Verify is read-only even then: never release the hold or dispatch.
       const current = p.currentRoundId ? await this.d.repo.getRound(p.currentRoundId) : undefined;
-      if (awaitingImportedDispatch(p, current) || (!p.currentRoundId && !(await this.d.repo.detail(id))?.rounds.length)) {
+      const beforeDispatch = current?.state === 'requesting' && current.exact && current.exact.recordedAt === undefined;
+      if (beforeDispatch || awaitingImportedDispatch(p, current) || (!p.currentRoundId && !(await this.d.repo.detail(id))?.rounds.length)) {
         const check = await this.checkDriveDestination(p);
         if (!check.ok) throw new AgentError('DATA_SOURCE_ERROR', check.message);
         return p;
@@ -999,17 +1015,8 @@ export class ResearchLoopEngine {
           await this.d.repo.putAssignment(a);
         }
       }
-      if (p.status === 'awaiting_user' && p.blockedReason) {
-        p.status = 'running';
-        delete p.blockedReason;
-      }
-      await this.save(p);
-      if (p.status !== 'running') {
-        // Checking Drive sends nothing, so it is allowed while paused.
-        await this.verifyPending(p, true);
-        return this.project(id);
-      }
-      return this.step(p);
+      await this.verifyPending(p, true);
+      return this.project(id);
     });
   }
 
@@ -1098,6 +1105,13 @@ export class ResearchLoopEngine {
     const url = urlOf(p.config, session);
     if (!url) throw new AgentError('INVALID_STATE', `No ${SESSION_LABEL[session]} conversation is configured.`);
     return this.d.chat.show(url, p.tabs[session]);
+  }
+
+  private saveIsolatedConfig(p: LoopProject): Promise<void> {
+    return withConfigurationLock(async () => {
+      await this.assertIsolated(p.id, p.config);
+      await this.save(p);
+    });
   }
 
   /** Refuses a configuration that shares a conversation with another unfinished project (#43). */
@@ -1224,7 +1238,11 @@ export class ResearchLoopEngine {
    */
   async tick(): Promise<void> {
     const projects = await this.d.repo.listProjects();
-    await this.d.admission?.sync(projects, this.now(), (p) => this.waitsForOwner(p));
+    const scheduler = this.d.orchestration?.scheduler;
+    let schedulerState: Promise<SchedulerState | undefined> | undefined;
+    await this.d.admission?.sync(projects, this.now(), (p) =>
+      this.waitsForResearcher(p, () => schedulerState ??= scheduler?.store.load(scheduler.poolId) ?? Promise.resolve(undefined)),
+    );
     await Promise.all(
       projects.map(async (p) => {
         // A stop requested before a restart (#265) is finished first; the loop takes no other step.
@@ -1244,15 +1262,28 @@ export class ResearchLoopEngine {
   }
 
   /**
-   * Whether a running loop can only wait for the owner: it is in a wave and
-   * every unfinished assignment needs them (a misplaced document, a sign-in, a
-   * failed or timed-out turn). Such a loop does not keep a project slot from
-   * one that can work (./projectAdmission.ts). Reads stored state only.
+   * A wave yields its slot if all unfinished work requires the owner or has a
+   * live cooldown on a turn that has never been submitted. An in-flight send
+   * still gets its normal reconciliation and polling.
    */
-  private async waitsForOwner(p: LoopProject): Promise<boolean> {
+  private async waitsForResearcher(p: LoopProject, schedulerState: () => Promise<SchedulerState | undefined>): Promise<boolean> {
     if (p.phase !== 'researching' || !p.currentRoundId) return false;
-    const open = ((await this.d.repo.detail(p.id, 1))?.assignments ?? []).filter((a) => a.roundId === p.currentRoundId && !a.exact?.skipped && !resolvedForBarrier(a));
-    return open.length > 0 && open.every((a) => FAILED_ASSIGNMENT.includes(a.status));
+    const detail = await this.d.repo.detail(p.id, 1);
+    if (!detail) return false;
+    const open = detail.assignments.filter((a) => a.roundId === p.currentRoundId && !a.exact?.skipped && !resolvedForBarrier(a));
+    if (!open.length) return false;
+    const waiting = open.filter((a) => !FAILED_ASSIGNMENT.includes(a.status));
+    if (!waiting.length) return true;
+    if (!p.orchestration) return false;
+    const state = await schedulerState();
+    if (!state?.cooldowns.length) return false;
+    const now = this.now();
+    return waiting.every((a) => {
+      if (a.status !== 'prompt_prepared' || a.submittedAt !== undefined || a.exact?.send?.state === 'unknown') return false;
+      const turn = detail.turns.find((t) => t.id === a.turnIds.at(-1));
+      const key = turn && conversationKeyOf(turn.url) || a.v2?.conversationKey;
+      return !!key && (!turn || turn.state === 'pending' && neverTyped(turn)) && !!activeCooldown(state, key, a.agent, now);
+    });
   }
 
   /** After a restart: running loops continue from their stored state. Interrupted sends are checked on the page. */
@@ -1465,10 +1496,12 @@ export class ResearchLoopEngine {
     const port = this.d.orchestration?.drive ?? this.recheckPort();
     if (!port) return { ok: false, reason: 'auth', message: 'Connect Google Drive so the research folder can be listed.' };
     try {
-      const folders = exact ? baselineFolders((await this.exactLoop().scope(p)) ?? { rootFolderId: folderId }) : [folderId];
-      const b = await baselineFolder(port, folders, this.now());
+      const scope = (exact && await this.exactLoop().scope(p)) || { rootFolderId: folderId };
+      const problem = await exactFolderScopeProblem(port, scope);
+      if (problem) return { ok: false, reason: 'error', message: problem };
+      const b = await baselineFolder(port, baselineFolders(scope), this.now(), { excludedFolders: scope.excludedFolders });
       if (!b.ok) return { ok: false, reason: b.reason === 'not_found' ? 'missing' : b.reason, message: b.message };
-      if (exact && b.baseline.truncated) return { ok: false, reason: 'error', message: 'The Google Drive folder listing is incomplete, so a wave could not be dispatched.' };
+      if (b.baseline.truncated) return { ok: false, reason: 'error', message: 'The Google Drive folder listing is incomplete, so a wave could not be dispatched.' };
       return check;
     } catch (e) {
       const err = toActionError(e);
@@ -1954,8 +1987,19 @@ export class ResearchLoopEngine {
         const v2 = a.v2 ?? a.envelope;
         let report = v2 ? undefined : parsePublicationReport(turn.reply ?? '');
         // M03: a JSON receipt, else a Drive link in prose (a pointer only), else a stated blocker.
-        const ptr = readDeliveryPointer(turn, v2?.assignmentId ?? a.researchId, { v2: !!v2, hasJsonReport: !!report });
+        const ptr = readDeliveryPointer(turn, v2?.assignmentId ?? a.researchId, {
+          v2: !!v2,
+          hasJsonReport: !!report,
+          ...(v2 && { binding: { waveId: v2.waveId, ...(a.v2 && { agentId: a.v2.agentId }) } }),
+        });
         delete a.deliveryHold;
+        if (ptr.problem) {
+          if (v2) delete v2.report;
+          delete a.report;
+          a.verification.startedAt = this.now();
+          a.verification.nextAt = this.now();
+          return set('waiting_for_publication', ptr.problem, 'warning', `${who}: ${ptr.problem} Checking the assigned Google Drive folder independently.`);
+        }
         if (v2 && ptr.report) {
           v2.report = ptr.report;
           report = legacyReport(ptr.report);
@@ -2151,7 +2195,7 @@ export class ResearchLoopEngine {
         ...(detail.rounds.find((x) => x.id === a.roundId)?.wave?.baseline && { baseline: detail.rounds.find((x) => x.id === a.roundId)!.wave!.baseline! }),
         // Package parts of this project's other assignments count as claimed too (one file proves one assignment).
         claimed: [...claimed, ...detail.assignments.filter((x) => x.id !== a.id).flatMap((x) => x.v2?.package?.parts.map((y) => y.fileId) ?? [])],
-        references: turn ? readDeliveryPointer(turn, a.v2.assignmentId, { v2: true }).references : [],
+        references: turn ? readDeliveryPointer(turn, a.v2.assignmentId, { v2: true, binding: { agentId: a.v2.agentId, waveId: a.v2.waveId } }).references : [],
         sheets: this.orch().sheets,
         now: this.now(),
       });
@@ -2283,7 +2327,8 @@ export class ResearchLoopEngine {
     if (observeInspection(p, turn.session, seen, this.now())) await this.save(p);
     if (attention) return this.needsObservedAttention(p, turn, attention, { tabId, url: ins.url });
     // A full coordinator conversation (#31) only proposes a rollover to the owner; it never starts one.
-    const full = exhaustionProposal(p, turn, ins, this.now());
+    const full = exhaustionProposal(p, turn, turn.session === 'coordinator' && turn.state === 'submitted' && turn.kind !== 'adopt' && !newPromptInHistory(turn, ins)
+      ? { ...ins, lastAssistantText: '' } : ins, this.now());
     if (full) {
       await this.save(p);
       return this.blockTurn(p, turn, full, 'other');
@@ -2312,8 +2357,7 @@ export class ResearchLoopEngine {
 
     if (turn.state === 'submitting') {
       // Interrupted while sending (worker or browser restart). The page decides.
-      const seen = researcher ? newPromptInHistory(turn, ins) :
-        turn.marker ? ins.markers.includes(turn.marker) : !!turn.baseline && ins.userCount > turn.baseline.userCount && submittedMatches(ins.lastUserText, turn.text, ins.lastUserFingerprint);
+      const seen = newPromptInHistory(turn, ins);
       recordAttempt(turn, 'interrupted', this.now());
       recordAttempt(turn, seen ? 'found_in_history' : 'not_found_after_restart', this.now());
       if (seen) acknowledge(turn, 'found_in_history', this.now());
@@ -2420,7 +2464,12 @@ export class ResearchLoopEngine {
     // submitted: wait for a finished reply.
     const base = turn.baseline ?? { userCount: 0, assistantCount: 0 };
     const text = ins.lastAssistantText;
-    const boundReply = !researcher || newPromptInHistory(turn, ins);
+    // A reply count alone is not evidence that the reply answers the saved prompt.
+    const boundReply = turn.kind === 'adopt' && !researcher || newPromptInHistory(turn, ins);
+    const newQuietAnswer = ins.assistantCount > base.assistantCount && !ins.generating && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000);
+    if (!researcher && !boundReply && newQuietAnswer && ins.lastUserText && text.trim()) {
+      return this.blockTurn(p, turn, '[COORDINATOR_REPLY_UNBOUND] The newest reply could not be tied to the submitted prompt. Check the latest exchange in the saved conversation, then resume to read again.', 'other');
+    }
     const hasReply = boundReply && ins.assistantCount > base.assistantCount && text.trim().length > 0;
     const researching = researcher && ins.research?.state === 'running';
     const providerError = researcher && (ins.blocker?.kind === 'error' || quota ||
@@ -2462,7 +2511,7 @@ export class ResearchLoopEngine {
     }
     if (hasReply && !ins.generating && (!researcher || (!researching && ins.research?.state !== 'plan' && !ins.blocker && !providerError))) {
       const links = replyDriveLinks(ins);
-      const hash = fnv(researcher ? JSON.stringify([text, links]) : text);
+      const hash = fnv(researcher ? JSON.stringify([text, links]) : ins.codeBlocks?.length ? JSON.stringify([text, ins.codeBlocks]) : text);
       // The page has not changed for `quietMs`, so this text has been there at least that long (#174):
       // the quiet window may start then instead of at this step. The rule itself is unchanged.
       // Only for the first text seen or the same text: a text that changed since the last step starts now.
@@ -2558,7 +2607,7 @@ export class ResearchLoopEngine {
       recordAttempt(turn, 'not_sent', this.now(), 'typing not verified');
       // A transport timeout does not cancel the page's pending edit. Avoid
       // automatically replaying a write or inventing a zero-length readback.
-      const editorFailure = turn.kind === 'research' && 'error' in typed;
+      const editorFailure = (turn.kind === 'research' || turn.session === 'coordinator') && 'error' in typed;
       turn.state = editorFailure || turn.attempts >= this.t.maxTypingAttempts ? 'failed' : 'pending';
       if ('error' in typed) {
         turn.error = typed.error.code === 'TIMEOUT'
@@ -2587,6 +2636,16 @@ export class ResearchLoopEngine {
         turn.error = '[PROVIDER_THREAD_CHANGED] The conversation could not be rechecked before Send. Nothing was clicked. Review the conversation and the draft before retrying.';
         await save();
         return;
+      }
+    }
+    if (turn.session === 'coordinator') {
+      const current = await chat.inspect(tabId, platform).catch(() => undefined);
+      if (!current || !sameConversation(current.url, turn.url) || current.generating || current.blocker ||
+          current.userCount !== ins.userCount || current.assistantCount !== ins.assistantCount ||
+          current.lastUserFingerprint !== ins.lastUserFingerprint || current.lastUserText !== ins.lastUserText ||
+          current.lastAssistantText !== ins.lastAssistantText) {
+        recordAttempt(turn, 'not_sent', this.now());
+        return this.blockTurn(p, turn, '[COORDINATOR_CHANGED_BEFORE_SEND] Review the latest exchange and draft in the saved conversation, then resume. Nothing was sent.', 'other');
       }
     }
     // The step lease (#174 D1) is checked again right before Send: a worker that lost it sends nothing.
@@ -2929,11 +2988,23 @@ export class ResearchLoopEngine {
       deliveryScope: async (p) => {
         const suppliedFolders = await this.d.exactScope?.(p);
         const projectId = p.orchestration?.registryProjectId;
-        if (!projectId || !this.d.verification) return { submissionFolders: suppliedFolders };
-        const verifier = await this.d.verification.verifierFor(projectId);
-        const account = await verifier.accountOk();
-        if (!account.ok) throw new AgentError('AUTH_REQUIRED', account.message);
-        return { submissionFolders: suppliedFolders ?? verifier.submissionFolders(), policy: verifier.deliveryPolicy() };
+        const verifier = projectId ? await this.d.verification?.verifierFor(projectId) : undefined;
+        const account = await verifier?.accountOk();
+        if (account && !account.ok) throw new AgentError('AUTH_REQUIRED', account.message);
+        const excludedFolders = new Set(
+          (await this.d.repo.listProjects()).flatMap((loop) => loop.id !== p.id && !loop.orchestration && loop.config.driveFolderId ? [loop.config.driveFolderId] : []),
+        );
+        const reserved = await verifier?.excludedDeliveryFolders?.() ??
+          (await this.d.orchestration?.registry.list() ?? []).flatMap((project) => [
+            ...project.drive.libraryFolderIds,
+            ...(project.id !== projectId && project.drive.folderId ? [project.drive.folderId] : []),
+          ]);
+        for (const id of reserved) excludedFolders.add(id);
+        return {
+          excludedFolders,
+          submissionFolders: suppliedFolders ?? verifier?.submissionFolders(),
+          ...(verifier && { policy: verifier.deliveryPolicy() }),
+        };
       },
       claimed: async (p, exceptRoundId) => {
         const all = await Promise.all((await this.d.repo.listProjects()).map((o) => this.d.repo.detail(o.id, o.id === p.id ? undefined : 0)));
@@ -3323,12 +3394,17 @@ export class ResearchLoopEngine {
       const problem = linkProblem(rp, p.config.coordinatorUrl, sameConversation);
       if (problem) throw new AgentError('INVALID_ACTION', problem);
       if (rp!.legacy && rp!.legacy.loopProjectId !== p.id) throw new AgentError('INVALID_ACTION', 'That pool was migrated from another research loop.');
-      const other = (await this.d.repo.listProjects()).find((x) => x.id !== p.id && x.orchestration?.registryProjectId === registryProjectId);
-      if (other) throw new AgentError('INVALID_ACTION', 'That pool already drives another research loop.');
-      await this.assertIsolated(p.id, p.config, rp!);
-      p.orchestration = { registryProjectId, linkedAt: this.now() };
-      delete p.protocolV2BriefedAt;
-      await this.save(p);
+      await withConfigurationLock(async () => {
+        const other = (await this.d.repo.listProjects()).find((x) => x.id !== p.id && x.orchestration?.registryProjectId === registryProjectId);
+        if (other) throw new AgentError('INVALID_ACTION', 'That pool already drives another research loop.');
+        // Re-read inside the same critical section used by configuration saves.
+        const current = await o.registry.get(registryProjectId);
+        if (!current || current.revision !== rp!.revision) throw new AgentError('INVALID_STATE', 'The saved pool changed. Review it before linking.');
+        await this.assertIsolated(p.id, p.config, current);
+        p.orchestration = { registryProjectId, linkedAt: this.now() };
+        delete p.protocolV2BriefedAt;
+        await this.save(p);
+      });
       const n = rp!.researchers.filter((r) => r.enabled && r.conversationUrl).length;
       await this.event(p, 'info', `Linked to the researcher pool "${rp!.name}" (${n} researcher(s)). The next "${NEXT_MESSAGE}" briefs the coordinator on the ${ASSIGNMENT_PROTOCOL} protocol.`);
       return p;
@@ -3440,8 +3516,17 @@ export class ResearchLoopEngine {
       const held = await this.accountHold(p, rp.id);
       if (held === 'busy') return; // the hub's queue is full: the reply is read again on the next step
       if (held) return this.block(p, `Google Drive: ${held} Nothing was dispatched.`);
+      try {
+        const problem = await exactFolderScopeProblem(o.drive, { rootFolderId: rp.drive.folderId! });
+        if (problem) return this.block(p, `Google Drive: ${problem} Nothing was dispatched.`);
+      } catch (e) {
+        const error = toActionError(e);
+        const diagnostic = driveAccessDiagnostic(error.code, error.details, 'The Google Drive project folder');
+        return this.block(p, `Google Drive: ${diagnostic.message} Nothing was dispatched.`);
+      }
       const b = await baselineFolder(o.drive, [rp.drive.folderId!], this.now());
       if (!b.ok) return this.block(p, `Google Drive: ${b.message} Nothing was dispatched.`);
+      if (b.baseline.truncated) return this.block(p, 'Google Drive: the pre-dispatch folder listing is incomplete. Nothing was dispatched.');
       wave.baseline = b.baseline;
     }
     wave.waveId = env.waveId;
@@ -3753,7 +3838,7 @@ export class ResearchLoopEngine {
       const rp = await this.pool(p);
       const receipts = after.filter((a) => a.v2?.receipt).map((a) => a.v2!.receipt!);
       const missing = after.filter((a) => a.v2 && !a.v2.receipt).map((a) => a.v2!.assignmentId);
-      const body = receiptsMessage(rp.id, wave.waveId!, receipts) + (missing.length ? `\nNot delivered (optional researchers, do not record): ${missing.join(', ')}.` : '');
+      const body = receiptsMessage(rp.id, wave.waveId!, receipts, { requireAcknowledgement: true }) + (missing.length ? `\nNot delivered (optional researchers, do not record): ${missing.join(', ')}.` : '');
       const turn = await this.newTurn(p, 'coordinator', 'receipts', (m) => `[Browser Agent · ref ${m}]\n${body}`, { roundId: round.id, key: `${round.id}:receipts` });
       wave.receiptsTurnId = turn.id;
       round.turnIds.push(turn.id);
@@ -3777,6 +3862,17 @@ export class ResearchLoopEngine {
     await this.stepTurn(p, turn);
     if (turn.state === 'blocked' || turn.state === 'uncertain' || turn.state === 'failed' || turn.state === 'timed_out') return this.coordinatorProblem(p, turn);
     if (turn.state !== 'replied') return;
+    if (receiptAcknowledgementProblem(turn, (await this.pool(p)).id, round.wave!.waveId!)) {
+      turn.state = 'submitted';
+      delete turn.reply;
+      delete turn.replyBlocks;
+      delete turn.replyPage;
+      delete turn.repliedAt;
+      turn.deadline = this.now() + this.timeoutFor(p, turn);
+      turn.updatedAt = this.now();
+      await this.d.repo.putTurn(turn);
+      return this.block(p, '[COORDINATOR_WAVE_ACK] The coordinator did not acknowledge the verified receipts for this project and wave. Regenerate or correct the reply to that receipts message in the saved conversation, then resume. The receipts will not be resent.');
+    }
     await this.runGate(p, round);
   }
 

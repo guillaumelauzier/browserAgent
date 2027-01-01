@@ -13,6 +13,16 @@ const fence = (body: string, lang = 'text') => `\`\`\`${lang}\n${body}\n\`\`\``;
 const map = (r: ReturnType<typeof extractExactPrompts>) => r.prompts.map((p) => [p.researcherId ?? null, p.text, p.problem ?? null]);
 
 describe('exact extraction: formats', () => {
+  it('uses the exact stable ID and keeps all prompt characters in a structured assignment', () => {
+    const id = 'North-Amérique/fixture:researcher+alpha';
+    const roster = [{ ...ROSTER[0]!, id }];
+    const prompt = '\n  Go first.  \r\n\tNext.\n';
+    const reply = (agent_id: string, project_id = 'fixture-project') => JSON.stringify({ project_id, assignments: [{ agent_id, prompt }] });
+    expect(map(extractExactPrompts({ text: reply(id), projectId: 'fixture-project' }, roster))).toEqual([[id, prompt, null]]);
+    expect(extractExactPrompts({ text: reply(`notes ${id}`), projectId: 'fixture-project' }, roster).prompts[0]?.problem).toContain('exact researcher ID');
+    expect(extractExactPrompts({ text: reply(id, 'fixture-other'), projectId: 'fixture-project' }, roster).error).toContain('different project');
+    expect(extractExactPrompts({ text: JSON.stringify({ assignments: [{ agent_id: id, researcher: 'Someone else', prompt }] }) }, roster).prompts[0]?.problem).toContain('disagree');
+  });
   it('reads labelled markdown code blocks (Perplexity 01 … Gemini 04)', () => {
     const labels = ['Perplexity 01', 'Perplexity 02', 'Perplexity 03', 'Perplexity 04', 'Gemini 01', 'Gemini 02', 'Gemini 03', 'Gemini 04'];
     const reply = `Wave intro.\n\n${labels.map((l, i) => `### ${l}\n\n${fence(`Task ${i + 1}.`)}\n`).join('\n')}\nReply Next when done.`;
