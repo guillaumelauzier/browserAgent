@@ -220,7 +220,7 @@ export function parseWaveEnvelope(reply: string, ctx: EnvelopeContext): Envelope
     if (usedAssignments.has(key)) return invalid(`Assignment ID "${assignmentId}" was used in an earlier wave.`);
     seenAssignments.add(key);
 
-    const agentId = typeof a.agent_id === 'string' ? a.agent_id.trim() : '';
+    const agentId = typeof a.agent_id === 'string' ? a.agent_id : '';
     const entry = byAgent.get(agentId);
     if (!entry) return invalid(`${n}: researcher "${agentId.slice(0, 64)}" is not in this wave's roster.`);
     if (a.provider !== undefined && a.provider !== entry.provider) return invalid(`${n}: researcher "${agentId}" is a ${entry.provider} researcher, not ${String(a.provider).slice(0, 20)}.`);
@@ -228,8 +228,10 @@ export function parseWaveEnvelope(reply: string, ctx: EnvelopeContext): Envelope
     if (count > ENVELOPE_LIMITS.maxPerAgent) return invalid(`More than ${ENVELOPE_LIMITS.maxPerAgent} assignments for researcher "${agentId}" in one wave.`);
     perAgent.set(agentId, count);
 
-    if (typeof a.prompt !== 'string' || !clean(a.prompt)) return invalid(`${n} has no prompt.`);
-    const prompt = clean(a.prompt);
+    if (typeof a.prompt !== 'string' || !a.prompt.trim()) return invalid(`${n} has no prompt.`);
+    const prompt = a.prompt;
+    // eslint-disable-next-line no-control-regex
+    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(prompt)) return invalid(`${n}'s prompt contains unsupported control characters.`);
     if (prompt.length > ENVELOPE_LIMITS.maxPromptChars) return invalid(`${n}'s prompt is longer than ${ENVELOPE_LIMITS.maxPromptChars} characters.`);
     const objective = str(a.objective, ENVELOPE_LIMITS.maxObjectiveChars) ?? prompt.split('\n')[0]!.slice(0, 200);
 

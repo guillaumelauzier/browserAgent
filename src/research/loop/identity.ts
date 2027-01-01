@@ -63,7 +63,7 @@ export function conversationIdentity(raw: string | undefined): ConversationIdent
     const m = u.pathname.match(new RegExp(`^/mock-chat/(chatgpt|perplexity|gemini)/c/(${ID})$`));
     return m ? { platform: m[1] as LoopPlatform, key: `mock:${m[2]}` } : undefined;
   }
-  if (u.protocol !== 'https:') return undefined;
+  if (u.protocol !== 'https:' || u.port) return undefined;
   const host = u.hostname.toLowerCase();
   for (const platform of Object.keys(HOSTS) as LoopPlatform[]) {
     if (!HOSTS[platform].includes(host)) continue;

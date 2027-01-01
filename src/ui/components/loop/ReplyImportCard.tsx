@@ -50,7 +50,7 @@ export function ReplyImportCard({ view, busy, act }: {
           disabled={busy} value={reply} onChange={e => { setReply(e.target.value); setReview(undefined); }} />
       </>}
       <Button size="sm" disabled={busy || (individual ? filled !== 8 : !reply.trim())}
-        onClick={() => { setReviewedAt(view.project.updatedAt); setReview(previewReply(candidate, roster)); }}>Preview assignments</Button>
+        onClick={() => { setReviewedAt(view.project.updatedAt); setReview(previewReply(candidate, roster, view.project.orchestration?.registryProjectId)); }}>Preview assignments</Button>
       {review?.error && <p role="alert">{review.error} Nothing was sent. Try the individual prompt fields.</p>}
       {review?.prompts && <>
         <p role="status">8 of 8 assignments matched. Nothing has been sent yet.</p>

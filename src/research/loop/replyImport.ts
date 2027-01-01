@@ -56,14 +56,14 @@ export function canImportFirstReply(detail: LoopProjectDetail): boolean {
 }
 
 /** Both the local preview and the worker parse the original string. Never trust client assignments. */
-export function previewReply(reply: string, roster: readonly ExactRosterEntry[]) {
+export function previewReply(reply: string, roster: readonly ExactRosterEntry[], projectId?: string) {
   if (typeof reply !== 'string' || !reply.trim() || reply.length > MAX_INSPECTED_REPLY_CHARS)
     return { error: 'Paste a complete coordinator reply of up to one million characters.' };
   if (roster.length !== 8 || roster.some(r => !r.usable) || new Set(roster.map(r => r.id)).size !== 8)
     return { error: 'Review the eight enabled researcher conversations first.' };
   // splitFences ends with a text segment for every closed fence, even at EOF.
   if (splitFences(reply).at(-1)?.kind === 'block') return { error: 'A code block is unfinished. Copy the complete reply.' };
-  const result = extractExactPrompts({ text: reply }, roster);
+  const result = extractExactPrompts({ text: reply, ...(projectId !== undefined && { projectId }) }, roster);
   const problem = fullWaveProblem(result, roster.map(r => r.id));
   if (problem) return { error: problem };
   if (result.warnings.length || !['json', 'code_block'].includes(result.format))
