@@ -23,6 +23,8 @@ export interface AuditLog {
  */
 export function redactAction(action: BrowserAction): Record<string, unknown> {
   const copy: Record<string, unknown> = { ...action };
+  // The form destination and fingerprint belong to the private application review only.
+  if (action.type === 'click') delete copy.expectedApplication;
   if (action.type === 'type') {
     copy.text = `[${action.text.length} chars]`;
   }

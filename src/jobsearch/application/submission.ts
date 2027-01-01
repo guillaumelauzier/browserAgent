@@ -9,7 +9,7 @@ import { AgentError, type ApplicationFormGuard, type ErrorCode } from '../../sha
 import type { KeyValueArea } from '../../storage/settings/SettingsStore';
 import { fold } from '../locale';
 import { employerKey, requisitionKey } from '../listing';
-import { accountsOn, checkPage, type ApplicationTarget, type ApprovedDocument, type FormPage, type FormPort } from './draft';
+import { accountsOn, checkPage, identifiesJob, type ApplicationTarget, type ApprovedDocument, type FormPage, type FormPort } from './draft';
 import { isFinalSubmit } from './fields';
 
 /** Everything the owner sees before approving, and everything the approval is bound to. */
@@ -364,6 +364,12 @@ const NOT_YET = /\b(?:not|n't|never|once|when|if|after|until|before|unless|will|
 const REFERENCE = /\b(?:(?:application|confirmation|candidature|reference|referenz|bewerbungs?|riferimento)[\s-]*(?:id|number|no|nummer|nr|numero|code)?|reference|referenz|riferimento)\s*[.:#°]*\s*([a-z0-9][a-z0-9-]{3,30})/g;
 
 const RECEIPT_FAILURE = /\b(?:application|bewerbung|candidature|candidatura)\b[^.\n]{0,80}(?:\b(?:not received|not submitted|not sent|failed|incomplete|nicht gesendet|fehlgeschlagen|non envoyee|non recue|non inviata)\b)|(?:لم يتم ارسال|تعذر ارسال|فشل تقديم)/u;
+const RECEIPT_ROLE = [
+  /\bapplication (?:for|to) (?:(?:the )?(?:position|role|job) (?:of )?)?(.+?) (?:at|with|has been|was|is)\b/u,
+  /\bbewerbung (?:als|fur die stelle) (.+?) (?:bei|ist|wurde)\b/u,
+  /\bcandidature (?:au poste de|pour) (.+?) (?:chez|a (?:bien )?ete|est (?:bien )?)\b/u,
+  /\bcandidatura per (.+?) (?:presso|e stata)\b/u,
+];
 const receiptLine = (text: string) => fold(text).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
 function receivedSentences(page: FormPage): string[] {
@@ -390,10 +396,16 @@ export function readReceipt(page: FormPage, record: Pick<ApplicationRecord, 'emp
   const old = new Set(before ? receivedSentences(before).map(receiptLine) : []);
   const found = receivedSentences(page).filter((s) => !old.has(receiptLine(s)));
   if (!found.length) return uncertain('The page does not say that the application was received.');
+  for (const sentence of found) {
+    const role = RECEIPT_ROLE.map((pattern) => pattern.exec(fold(sentence))?.[1]).find(Boolean);
+    if (role && employerKey(role) !== employerKey(record.title) && requisitionKey(role) !== requisitionKey(record.requisitionId)) {
+      return uncertain('The acknowledgement names a different role.');
+    }
+  }
   const text = ` ${employerKey(`${page.title}\n${page.text}`)} `;
   const names = (s: string | undefined) => !!s && !!employerKey(s) && text.includes(` ${employerKey(s)} `);
   const quote = found[0]!.slice(0, 160);
-  if (!names(record.employer) || !(names(record.title) || names(record.requisitionId))) return { status: 'submitted', evidence: `“${quote}”, without naming this job.` };
+  if (!names(record.employer) || !identifiesJob(page, record)) return { status: 'submitted', evidence: `“${quote}”, without naming this job.` };
   const reference = [...fold(page.text).matchAll(REFERENCE)].map((m) => m[1]!).find((r) => /\d/.test(r) && requisitionKey(r) !== requisitionKey(record.requisitionId))?.toUpperCase();
   return { status: 'confirmed', evidence: `“${quote}”`, ...(reference && { reference }) };
 }

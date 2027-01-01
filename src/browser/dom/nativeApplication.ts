@@ -80,7 +80,7 @@ export async function inspectNativeApplications(snapshot: PageSnapshot, resolve:
         const fieldRef = refs.get(control);
         if (!fieldRef || control.matches(':disabled') || control.tagName === 'BUTTON' || ['submit', 'reset', 'button', 'image'].includes(control.type)) return [];
         const files = uploads.flatMap(({ control: owner, file }, index) => owner === control ? [{ name: file.name, sha256: hashes[index]! }] : []);
-        return [{ ref: fieldRef, required: !!'required' in control && control.required, ...(control.tagName === 'INPUT' && control.type === 'radio' && { radioGroup: control.name }), ...(files.length > 0 && { files }) }];
+        return [{ ref: fieldRef, required: 'required' in control && control.required, ...(control.tagName === 'INPUT' && control.type === 'radio' && { radioGroup: control.name }), ...(files.length > 0 && { files }) }];
       }),
     });
   }

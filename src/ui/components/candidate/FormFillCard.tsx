@@ -3,7 +3,7 @@ import { localDay } from '../../../candidate/facts';
 import type { CandidateView } from '../../../candidate/service';
 import { DRAFT_LANGUAGES, type DraftLanguage } from '../../../candidate/types';
 import { checkPage, fillStep, planStep, withoutFields, type ApplicationTarget, type FormPort, type PlanEntry, type StepPlan, type StepResult } from '../../../jobsearch/application/draft';
-import { formSite, type FormSite } from '../../../jobsearch/application/site';
+import { formSite, type FormSite, type FormSourceScope } from '../../../jobsearch/application/site';
 import { reviewPayload, submitApproved, type ApplicationRecord, type JobContext, type PayloadReview, type SubmitResult } from '../../../jobsearch/application/submission';
 import { AgentError } from '../../../shared/types/results';
 import { request } from '../../api/client';
@@ -21,7 +21,7 @@ export interface JobToApply {
   jobKeys: string[];
   /** The listing's claimed application page is informational until the owner verifies it. */
   advertisedUrl?: string;
-  formLocale?: string;
+  sourceScope?: FormSourceScope;
   manualReason?: string;
   /** Last day the listing accepts applications. */
   deadline?: string;
@@ -63,8 +63,8 @@ function Sent({ result }: { result: SubmitResult }) {
  * are not saved and stay out of the timeline and the logs (`confidential`).
  */
 export function FormFillCard({ view, job, onChanged, onClose }: { view: CandidateView; job: JobToApply; /** An application was recorded. */ onChanged: () => Promise<void>; onClose: () => void }) {
-  const [language, setLanguage] = useState<DraftLanguage>(() => DRAFT_LANGUAGES.find((item) => item === job.formLocale?.split('-')[0]) ?? 'en');
-  const [tab, setTab] = useState<{ id: number; site: FormSite } | null>(null);
+  const [language, setLanguage] = useState<DraftLanguage>(() => DRAFT_LANGUAGES.find((item) => item === job.sourceScope?.locale.split('-')[0]) ?? 'en');
+  const [tab, setTab] = useState<{ id: number; url?: string; site: FormSite } | null>(null);
   const [origins, setOrigins] = useState<readonly string[]>([]);
   const [plan, setPlan] = useState<StepPlan | null>(null);
   const [skip, setSkip] = useState<ReadonlySet<string>>(new Set());
@@ -124,7 +124,7 @@ export function FormFillCard({ view, job, onChanged, onClose }: { view: Candidat
         return;
       }
       const t = await request({ type: 'getActiveTab' });
-      setTab(t ? { id: t.id, site: formSite(t.url, job.employer, Date.now()) } : { id: -1, site: formSite(undefined, job.employer, Date.now()) });
+      setTab(t ? { id: t.id, url: t.url, site: formSite(t.url, job.employer, Date.now(), 'draft_form', job.sourceScope) } : { id: -1, site: formSite(undefined, job.employer, Date.now()) });
     });
   const read = () =>
     run('reading', async () => {
@@ -150,10 +150,12 @@ export function FormFillCard({ view, job, onChanged, onClose }: { view: Candidat
       show(null);
       setResult(null);
       const { id: tabId } = tab!;
-      const allowed = formSite((tab!.site as { origin?: string }).origin, job.employer, Date.now(), 'submit_application');
+      const allowed = formSite(tab!.url, job.employer, Date.now(), 'submit_application', job.sourceScope);
       if (allowed.mode === 'manual') throw new AgentError('POLICY_BLOCKED', allowed.reason, false);
       const port = pageInTab(tabId);
       const page = await (port.readForSubmit?.() ?? port.read());
+      const liveSite = formSite(page.url, job.employer, Date.now(), 'submit_application', job.sourceScope);
+      if (liveSite.mode === 'manual') throw new AgentError('POLICY_BLOCKED', liveSite.reason, false);
       const problem = checkPage(page, target);
       if (problem) throw new AgentError('INVALID_STATE', problem.detail, false);
       const ctx: JobContext = { target, jobKeys: job.jobKeys, documents: answers.documents, ...(job.deadline && { deadline: job.deadline }) };

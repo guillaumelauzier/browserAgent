@@ -14,7 +14,7 @@ const texts = {
   europe: ["Vollständiger Name", "Bewerbung absenden", "Ihre Bewerbung für Data Engineer bei Example Robotics ist eingegangen."],
   switzerland: ["Nome completo", "Invia candidatura", "La candidatura per Data Engineer presso Example Robotics è stata ricevuta."],
   canada: ["Nom complet", "Envoyer la candidature", "Votre candidature pour Data Engineer chez Example Robotics a bien été envoyée."],
-  uae: ["الاسم الكامل", "إرسال الطلب", "تم استلام طلبك لجمهور Example Robotics لوظيفة Data Engineer."],
+  uae: ["الاسم الكامل", "إرسال الطلب", "تم استلام طلبك لوظيفة Data Engineer لدى Example Robotics."],
 };
 const [question, send, receipt] = texts[new URL(location.href).searchParams.get("market")] ?? texts.canada;
 document.getElementById("question").textContent = question;

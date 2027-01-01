@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures';
-import type { PageSnapshot } from '../../src/shared/types/results';
+import type { ActionResult, PageSnapshot } from '../../src/shared/types/results';
 
 test('an installed extension verifies and records one approved French Canadian application', async ({ panel, openFixture }) => {
   await panel.getByRole('tab', { name: 'Applications' }).click();
@@ -35,17 +35,20 @@ test('an installed extension verifies and records one approved French Canadian a
 });
 
 for (const market of ['europe', 'switzerland', 'uae']) {
-  test(`${market} native submission is stopped if the destination changes while approval is open`, async ({ exec, panel, openFixture }) => {
+  test(`${market} native submission is stopped if the destination changes while approval is open`, async ({ send, panel, openFixture }) => {
     const { page, tabId } = await openFixture(`/application-markets.html?market=${market}`);
-    const snapshot = await exec({ type: 'snapshot', tabId, includeHidden: true, applicationForms: true });
-    const [submission] = (snapshot.result as PageSnapshot).nativeApplications ?? [];
+    const snapshot = await send<ActionResult<PageSnapshot>>({ type: 'executeAction', initiator: 'user', confidential: true,
+      action: { type: 'snapshot', tabId, includeHidden: true, applicationForms: true } });
+    const [submission] = snapshot.ok ? snapshot.data.result?.nativeApplications ?? [] : [];
     expect(submission?.guard.destination).toContain('/synthetic-application-receipt');
-    const pending = exec({ type: 'click', tabId, target: { ref: submission!.ref, noRebind: true }, expectedApplication: submission!.guard });
+    const pending = send<ActionResult>({ type: 'executeAction', initiator: 'user', confidential: true,
+      action: { type: 'click', tabId, target: { ref: submission!.ref, noRebind: true }, expectedApplication: submission!.guard } });
     const approval = panel.getByTestId('approval-bar');
     await expect(approval).toBeVisible();
     await page.locator('#send').evaluate((button) => button.setAttribute('formaction', '/unexpected-synthetic-receiver'));
     await approval.getByRole('button', { name: 'Approve', exact: true }).click();
-    expect((await pending).error?.code).toBe('APPROVAL_STALE');
+    const response = await pending;
+    expect(response.ok && response.data.error?.code).toBe('APPROVAL_STALE');
     expect(await page.locator('body').getAttribute('data-sends')).toBeNull();
   });
 }

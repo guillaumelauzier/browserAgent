@@ -40,7 +40,8 @@ export function makePort(hooks: Hooks = {}, confidential?: boolean) {
   const controller = new BrowserController({ tabs, navigation: new FakeNavigation(tabs), content: new DomContent(hooks), screenshots: fakeScreenshots, approvals, audit, getSettings: async () => DEFAULT_SETTINGS, emit: (e) => void timeline.push(e) });
   const port = browserForm(async (a) => {
     if (a.type !== 'snapshot' && a.type !== 'inspectPage') performed.push(a.type);
-    return controller.executeAction(a, { initiator: 'agent', ...(confidential && { confidential }) });
+    const applicationReview = (a.type === 'snapshot' && a.applicationForms) || (a.type === 'click' && a.expectedApplication);
+    return controller.executeAction(a, { initiator: applicationReview ? 'user' : 'agent', ...((applicationReview || confidential) && { confidential: true }) });
   }, 1);
   return { port, performed, asked, audit, timeline };
 }

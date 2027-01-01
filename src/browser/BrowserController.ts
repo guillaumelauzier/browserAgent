@@ -153,6 +153,10 @@ export class BrowserController {
 
     try {
       validate(action);
+      const applicationAction = (action.type === 'snapshot' && action.applicationForms) || (action.type === 'click' && action.expectedApplication);
+      if (applicationAction && (opts.initiator !== 'user' || !opts.confidential)) {
+        throw new AgentError('POLICY_BLOCKED', 'Application review is available only in the owner’s private Applications panel.', false);
+      }
     } catch (err) {
       return fail(err);
     }

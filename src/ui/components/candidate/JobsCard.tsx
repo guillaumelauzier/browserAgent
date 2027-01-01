@@ -67,7 +67,7 @@ function Job({ job, fact, onDraft, onApply }: { job: RankedJob; fact: (id: strin
         {l.deadline.dates[0] && <div className="muted">Apply by {l.deadline.dates.join(' or ')}</div>}
         <div className="row wrap">
           <Button size="sm" onClick={() => onDraft(forDraft(l))}>Use for a draft</Button>
-          <Button size="sm" onClick={() => onApply({ title: l.title, employer: l.employer, ...(l.requisitionId && { requisitionId: l.requisitionId }), jobKeys: jobKeys(job.group), formLocale: l.provenance.locale, ...(closes && { deadline: closes }), ...(l.applyUrl && { advertisedUrl: l.applyUrl }), ...(manualReason && { manualReason }) })}>Fill in its form</Button>
+          <Button size="sm" onClick={() => onApply({ title: l.title, employer: l.employer, ...(l.requisitionId && { requisitionId: l.requisitionId }), jobKeys: jobKeys(job.group), sourceScope: { market: l.provenance.market, sourceId: l.provenance.sourceId, locale: l.provenance.locale }, ...(closes && { deadline: closes }), ...(l.applyUrl && { advertisedUrl: l.applyUrl }), ...(manualReason && { manualReason }) })}>Fill in its form</Button>
         </div>
       </div>
     </details>

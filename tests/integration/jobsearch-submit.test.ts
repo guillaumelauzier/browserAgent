@@ -115,6 +115,18 @@ describe('submission', () => {
     expect(sends()).toEqual(['submit']);
   });
 
+  it('does not accept an acknowledgement that was on the page already after restart', async () => {
+    const w = world();
+    const old = 'Your application for Data Engineer at Example Robotics has been received.';
+    document.body.insertAdjacentHTML('beforeend', `<p>${old}</p>`);
+    const { id, approval } = await w.prepare();
+    expect(settled(await submitApproved(id, ctx(), approval, w.deps))?.status).toBe('uncertain');
+    const freshLedger = new ApplicationLedger(w.area);
+    document.body.innerHTML = `<p> ${old.toUpperCase()} </p>`;
+    expect((await reconcile(id, { ...w.deps, ledger: freshLedger })).status).toBe('uncertain');
+    expect(sends()).toEqual(['submit']);
+  });
+
   it('is uncertain after a restart in the middle, and can only be sent again after the owner says it did not arrive', async () => {
     const w = world();
     const { id, approval } = await w.prepare();
@@ -231,11 +243,12 @@ describe('receipts', () => {
 
   it('does not take another job, another site, an open form or an old sentence as proof', () => {
     const text = 'Your application has been received. Example Robotics, Data Engineer';
-    expect(status('Your application for Accountant at Example Robotics has been received.')).toBe('submitted');
+    expect(status('Your application for Accountant at Example Robotics has been received. Similar opening: Data Engineer.')).toBe('uncertain');
     expect(status(text, { url: 'https://elsewhere.example.test/' })).toBe('uncertain');
     expect(status(text, { challenge: true })).toBe('uncertain');
     expect(status(text, { buttons: [{ ref: 'b', name: 'Submit application' }] })).toBe('uncertain');
     expect(status(text, {}, page(text))).toBe('uncertain');
+    expect(status('Thank you for applying. Your application was not submitted. Example Robotics, Data Engineer.')).toBe('uncertain');
   });
 });
 
@@ -291,9 +304,41 @@ describe('several windows and the owner’s own word', () => {
     const review = await reviewPayload(await w.port.read(), ctx());
     await a.awaitApproval(id, review);
     await b.list();
-    const ok = (n: string) => ({ id: n, fingerprint: review.fingerprint, approvedAt: 0 });
+    const ok = (n: string) => ({ id: n, fingerprint: review.fingerprint, approvedAt: Date.now() });
     const both = await Promise.allSettled([a.begin(id, review, ok('1')), b.begin(id, review, ok('2'))]);
     expect(both.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+  });
+  it('lists an in-flight send in another window without reopening it', async () => {
+    const area = memoryArea();
+    let release!: () => void;
+    let clicked!: () => void;
+    const active = new Set<string>();
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const reached = new Promise<void>((resolve) => { clicked = resolve; });
+    const dispatch = {
+      async run<T>(id: string, send: () => Promise<T>): Promise<T> {
+        active.add(id);
+        try { return await send(); } finally { active.delete(id); }
+      },
+      active: async (id: string) => active.has(id),
+    };
+    const ledger = new ApplicationLedger(area, undefined, undefined, undefined, dispatch);
+    const observer = new ApplicationLedger(area, undefined, undefined, undefined, dispatch);
+    const { port } = makePort();
+    const c = ctx();
+    const { id } = await ledger.open(c);
+    const review = await reviewPayload(await port.readForSubmit!(), c);
+    await ledger.awaitApproval(id, review);
+    const interruptedPort = { ...port, click: async () => { clicked(); await gate; } };
+    const pending = submitApproved(id, c, { id: 'ok', fingerprint: review.fingerprint, approvedAt: Date.now() },
+      { ledger, port: interruptedPort, today: '2027-01-15', wait: async () => {}, reads: 1 });
+    await reached;
+    try {
+      expect((await observer.list())[0]?.status).toBe('submitting');
+      await expect(observer.ownerDecision(id, 'not_sent', 'No confirmation yet')).rejects.toThrow();
+      await expect(observer.remove(id)).rejects.toThrow();
+    } finally { release(); }
+    expect(settled(await pending)?.status).toBe('uncertain');
   });
   it('a click refused while another window opened is still known as not sent', async () => {
     const w = world();
