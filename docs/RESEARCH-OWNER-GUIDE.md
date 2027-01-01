@@ -364,7 +364,15 @@ A previously approved import may already show **request 1** with no dispatch. Th
 
 #### Automatic coordinator reading
 
-The reader first considers explicit conversation authors. For a transcript without those selectors it can also match a leading screen-reader speaker label or a labeled turn region with a separate message body and Copy toolbar. Response-specific actions alongside Copy can identify an answer independently of ratings. The transcript must have matching user Edit controls and a single alternating list with no unknown trailing message. Code blocks can use standard preformatted elements or marked code containers. The normal completion and full-roster checks still apply. Unsupported layouts stay held. Additional Read QA counts report recognized speaker labels, Copy controls, response actions and code containers without page content.
+The reader checks explicit conversation authors, leading screen-reader speaker labels and turn action controls. A transcript can contain older explicitly labelled turns and newer turns that expose speaker labels or action controls. For semantic reading, each author must be supported by evidence within its own turn, in one alternating list with no unknown trailing message. Code blocks can use standard preformatted elements or marked code containers. The completion and full-roster checks still apply. Read QA reports recognized speaker labels, Copy controls, response actions and code containers without page content.
+
+If the owner prompt changes while the loop is reading the reply, it holds with `COORDINATOR_REPLY_UNBOUND`. Check the latest exchange and use **Resume** to read it again where first-wave recovery is available. If the exchange changes as the message box is being prepared, `COORDINATOR_HISTORY_CHANGED` means Send was held. Review the conversation and draft before retrying. `COORDINATOR_PREFETCH_UNBOUND` means a saved early Next could not be tied to the project. Check the original conversation before approving a replacement. `COORDINATOR_ROLLOVER_REPLY_UNBOUND` means the replacement's latest exchange has drifted from the approved master prompt. Check it before resuming.
+
+#### Owner validation of automatic coordinator reading
+
+Use the built candidate in the intended Chrome profile and a dedicated synthetic conversation. First compare the visible author labels, latest finished reply and eight assignment blocks in a conversation the owner has already prepared. Do not start or resume through the extension during a read-only check, because those controls can authorize dispatch.
+
+For an explicitly approved live run, follow [Stage B](#stage-b-1-coordinator--4-perplexity--4-gemini) with a dedicated test folder and register. Confirm that the first wave was read from the existing conversation without an import, that each of the eight prompts kept its Markdown and intended researcher, and that each subsequent Next follows the delivery barrier. Include a browser restart while the coordinator is answering. Only test automatic rollover after separately approving the replacement and its exact prompt. Capture the build commit, step outcomes, counts and any Read QA codes. Keep conversation links, account information, prompts and Drive identifiers local.
 
 #### Recover a held first wave
 

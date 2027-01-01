@@ -24,7 +24,7 @@ import { DEFAULT_QUOTA_COOLDOWN_MS, MAX_PUBLICATION_FOLLOWUPS, dispatchHold, obs
 import { detectQuota, MAX_NOTICE_REPLY_CHARS, quietSince } from '../orchestration/adapters/common';
 import { findErrorNotice } from '../orchestration/adapters/notices';
 import { detectPerplexityQuota } from '../orchestration/adapters/perplexity';
-import { acknowledge, intentProblem, mayTypeWithoutConfirmation, recordAttempt, sealIntent } from './dispatch';
+import { acknowledge, intentProblem, mayTypeWithoutConfirmation, neverTyped, recordAttempt, sealIntent } from './dispatch';
 import { ExactLoop, resolved as exactResolved, submittedMatches, type ExactOwnerAction } from './exactLoop';
 import { ExactScheduling, isInUseMessage } from './exactScheduling';
 import type { ConversationLease } from '../orchestration/leases';
@@ -236,6 +236,13 @@ function newPromptInHistory(turn: ChatTurn, ins: ChatInspection): boolean {
   }
   // A full-message fingerprint detects long-message changes beyond the preview.
   return submittedMatches(ins.lastUserText, turn.text, ins.lastUserFingerprint);
+}
+
+function replyMatchesTurn(turn: ChatTurn, ins: ChatInspection): boolean {
+  if (turn.kind !== 'adopt' || turn.session !== 'coordinator') return newPromptInHistory(turn, ins);
+  const base = turn.baseline;
+  return !!base && ins.userCount === base.userCount &&
+    (base.adoptedUserFingerprint === undefined || ins.lastUserFingerprint === base.adoptedUserFingerprint);
 }
 const clampMinutes = (m: number | undefined, def: number, min: number, max: number) => (m === undefined || !Number.isFinite(m) ? def : Math.min(max, Math.max(min, m)) * 60_000);
 
@@ -774,11 +781,11 @@ export class ResearchLoopEngine {
       if (round && round.state !== 'completed') throw new AgentError('INVALID_STATE', 'The coordinator has already been asked; wait for its reply.');
       const gate = await this.deliveryGate(p);
       if (gate) throw new AgentError('INVALID_STATE', gate);
-      await this.newRound(p);
       // The owner asked: the continuous-mode budget starts again from this round.
       p.autoRoundsStarted = 0;
       p.status = 'running';
       delete p.blockedReason;
+      await this.newRound(p);
       await this.save(p);
       return this.step(p);
     });
@@ -795,10 +802,12 @@ export class ResearchLoopEngine {
       const turn = await this.coordinatorTurn(p);
       if (!turn) throw new AgentError('INVALID_STATE', 'The coordinator has nothing to retry.');
       const exactRound = turn.roundId ? await this.d.repo.getRound(turn.roundId) : undefined;
-      if (turn.state === 'replied' && exactRound?.exact) {
+      if (exactRound?.exact?.source === 'rollover' && !sameConversation(turn.url, p.config.coordinatorUrl)) {
+        if (!(await this.exactLoop().rereadLatest(p, exactRound))) return p;
+      } else if (turn.state === 'replied' && exactRound?.exact) {
         // EXACT MODE HOOK: no correction is typed; the coordinator's latest finished reply is read again.
         if (!turn.error) throw new AgentError('INVALID_STATE', 'The coordinator has nothing to retry.');
-        await this.exactLoop().rereadLatest(p, exactRound);
+        if (!(await this.exactLoop().rereadLatest(p, exactRound))) return p;
       } else if (turn.state === 'replied') {
         if (!turn.error) throw new AgentError('INVALID_STATE', 'The coordinator has nothing to retry.');
         p.corrections = 0;
@@ -2327,7 +2336,8 @@ export class ResearchLoopEngine {
     if (observeInspection(p, turn.session, seen, this.now())) await this.save(p);
     if (attention) return this.needsObservedAttention(p, turn, attention, { tabId, url: ins.url });
     // A full coordinator conversation (#31) only proposes a rollover to the owner; it never starts one.
-    const full = exhaustionProposal(p, turn, turn.session === 'coordinator' && turn.state === 'submitted' && turn.kind !== 'adopt' && !newPromptInHistory(turn, ins)
+    const boundReply = turn.state === 'submitted' && replyMatchesTurn(turn, ins);
+    const full = exhaustionProposal(p, turn, turn.session === 'coordinator' && turn.state === 'submitted' && !boundReply
       ? { ...ins, lastAssistantText: '' } : ins, this.now());
     if (full) {
       await this.save(p);
@@ -2465,7 +2475,6 @@ export class ResearchLoopEngine {
     const base = turn.baseline ?? { userCount: 0, assistantCount: 0 };
     const text = ins.lastAssistantText;
     // A reply count alone is not evidence that the reply answers the saved prompt.
-    const boundReply = turn.kind === 'adopt' && !researcher || newPromptInHistory(turn, ins);
     const newQuietAnswer = ins.assistantCount > base.assistantCount && !ins.generating && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000);
     if (!researcher && !boundReply && newQuietAnswer && ins.lastUserText && text.trim()) {
       return this.blockTurn(p, turn, '[COORDINATOR_REPLY_UNBOUND] The newest reply could not be tied to the submitted prompt. Check the latest exchange in the saved conversation, then resume to read again.', 'other');
@@ -2509,7 +2518,7 @@ export class ResearchLoopEngine {
       await save();
       return;
     }
-    if (hasReply && !ins.generating && (!researcher || (!researching && ins.research?.state !== 'plan' && !ins.blocker && !providerError))) {
+    if (hasReply && !ins.generating && !ins.blocker && (!researcher || (!researching && ins.research?.state !== 'plan' && !providerError))) {
       const links = replyDriveLinks(ins);
       const hash = fnv(researcher ? JSON.stringify([text, links]) : ins.codeBlocks?.length ? JSON.stringify([text, ins.codeBlocks]) : text);
       // The page has not changed for `quietMs`, so this text has been there at least that long (#174):
