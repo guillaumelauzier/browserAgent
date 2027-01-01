@@ -300,6 +300,20 @@ describe('running a journey', () => {
     expect(await session.run()).toMatchObject({ outcome: 'uncertain', failed: { phase: 'read_back' } });
   });
 
+  it('accepts a text reading whose URL has the same page inspection redaction as the tab', async () => {
+    const visit = setup({
+      executeAction: async (action) => {
+        const result = await visit.app.execute(action);
+        if (action.type === 'inspectPage' && visit.app.url?.includes('?state=')) {
+          return { ...result, result: { ...(result.result as object), url: `${BASE}/notes` } };
+        }
+        return result;
+      },
+    });
+    const report = await visit.run(journey({ start: '{{baseUrl}}/notes?state=synthetic-fixture' }));
+    expect(report.outcome).toBe('pass');
+  });
+
   it('a submit that lands twice fails on the count the page shows', async () => {
     const { app, run } = setup();
     app.bug.duplicate = true;

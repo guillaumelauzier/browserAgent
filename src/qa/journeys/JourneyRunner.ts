@@ -12,6 +12,7 @@ import { AgentError, toActionError, type ActionResult, type ErrorCode, type Page
 import type { BrowserAction, ClickAction, ElementTarget } from '../../shared/types/actions';
 import { newId } from '../../shared/util/id';
 import { hostnameOf, isRestrictedUrl, normalizeNavigableUrl } from '../../shared/util/url';
+import { safeLinkHref } from '../../browser/dom/pageInspection';
 import { describeTarget, needsSnapshot } from '../../workflows/checks';
 import { renderAction, renderChecks, renderText, withinDomains } from '../../workflows/inputs';
 import type { StepCheck } from '../../workflows/types';
@@ -736,7 +737,7 @@ export class JourneyRunner {
     if (!ctx.refusal && needsText(checks)) {
       const r = await this.guarded(ctx, { type: 'inspectPage', include: ['text'], maxTextLength: MAX_TEXT, tabId: ctx.tabId }, ['observe']);
       const page = r.success ? (r.result as PageInspection) : undefined;
-      if (page?.url && page.url !== tab.url) return {};
+      if (page?.url && page.url !== (safeLinkHref(tab.url, tab.url) ?? tab.url)) return {};
       if (page?.text !== undefined) Object.assign(view, { text: page.text, textTruncated: page.textTruncated === true });
     }
     if (!ctx.refusal && needsCanvas(checks) && this.p.readCanvases && !(await this.refused(ctx, tab.url, ['observe']))) {
