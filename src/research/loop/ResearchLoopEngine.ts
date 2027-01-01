@@ -16,7 +16,7 @@ import { coordinatorReplyCutOff, noteReplyPage, readWaveReply } from './coordina
 import { captureConversationUrl } from '../orchestration/adapters/chatgpt';
 import type { FolderCheck, PublicationVerifier } from './DriveVerifier';
 import { driveAccessDiagnostic } from './driveAccessDiagnostic';
-import { baselineFolders } from './exactDelivery';
+import { baselineFolders, exactFolderScopeProblem } from './exactDelivery';
 import { adaptLegacyRegister, assignmentLabel, deliveryGateProblem, freezeLegacyWave, fromEnvelope, lastFrozenWave, legacyEnvelopeContext, legacyReceipt, legacyRegistry, legacyRoster, legacyWaveInput, receiptOf, requiredLegacyAgents, waveBinding, type LegacyCoordinatorReply } from './legacyPool';
 import { claimedFiles, conversationConflict, redactConversationUrls, redactedConversationUrl } from './isolation';
 import { deriveOps } from './opsView';
@@ -969,14 +969,15 @@ export class ResearchLoopEngine {
     });
   }
 
-  /** Checks Drive now for every assignment still waiting for its document. */
+  /** Read-only Drive recheck. An explicit Resume is required to release a held loop. */
   verifyNow(id: string): Promise<LoopProject> {
     return this.locked(id, async () => {
       const p = await this.project(id);
       // A rejected first round can also have a saved approval in preflight.
       // Verify is read-only even then: never release the hold or dispatch.
       const current = p.currentRoundId ? await this.d.repo.getRound(p.currentRoundId) : undefined;
-      if (awaitingImportedDispatch(p, current) || (!p.currentRoundId && !(await this.d.repo.detail(id))?.rounds.length)) {
+      const beforeDispatch = current?.state === 'requesting' && current.exact && current.exact.recordedAt === undefined;
+      if (beforeDispatch || awaitingImportedDispatch(p, current) || (!p.currentRoundId && !(await this.d.repo.detail(id))?.rounds.length)) {
         const check = await this.checkDriveDestination(p);
         if (!check.ok) throw new AgentError('DATA_SOURCE_ERROR', check.message);
         return p;
@@ -993,17 +994,8 @@ export class ResearchLoopEngine {
           await this.d.repo.putAssignment(a);
         }
       }
-      if (p.status === 'awaiting_user' && p.blockedReason) {
-        p.status = 'running';
-        delete p.blockedReason;
-      }
-      await this.save(p);
-      if (p.status !== 'running') {
-        // Checking Drive sends nothing, so it is allowed while paused.
-        await this.verifyPending(p, true);
-        return this.project(id);
-      }
-      return this.step(p);
+      await this.verifyPending(p, true);
+      return this.project(id);
     });
   }
 
@@ -1459,10 +1451,12 @@ export class ResearchLoopEngine {
     const port = this.d.orchestration?.drive ?? this.recheckPort();
     if (!port) return { ok: false, reason: 'auth', message: 'Connect Google Drive so the research folder can be listed.' };
     try {
-      const folders = exact ? baselineFolders((await this.exactLoop().scope(p)) ?? { rootFolderId: folderId }) : [folderId];
-      const b = await baselineFolder(port, folders, this.now());
+      const scope = (exact && await this.exactLoop().scope(p)) || { rootFolderId: folderId };
+      const problem = await exactFolderScopeProblem(port, scope);
+      if (problem) return { ok: false, reason: 'error', message: problem };
+      const b = await baselineFolder(port, baselineFolders(scope), this.now(), { excludedFolders: scope.excludedFolders });
       if (!b.ok) return { ok: false, reason: b.reason === 'not_found' ? 'missing' : b.reason, message: b.message };
-      if (exact && b.baseline.truncated) return { ok: false, reason: 'error', message: 'The Google Drive folder listing is incomplete, so a wave could not be dispatched.' };
+      if (b.baseline.truncated) return { ok: false, reason: 'error', message: 'The Google Drive folder listing is incomplete, so a wave could not be dispatched.' };
       return check;
     } catch (e) {
       const err = toActionError(e);
@@ -2896,11 +2890,23 @@ export class ResearchLoopEngine {
       deliveryScope: async (p) => {
         const suppliedFolders = await this.d.exactScope?.(p);
         const projectId = p.orchestration?.registryProjectId;
-        if (!projectId || !this.d.verification) return { submissionFolders: suppliedFolders };
-        const verifier = await this.d.verification.verifierFor(projectId);
-        const account = await verifier.accountOk();
-        if (!account.ok) throw new AgentError('AUTH_REQUIRED', account.message);
-        return { submissionFolders: suppliedFolders ?? verifier.submissionFolders(), policy: verifier.deliveryPolicy() };
+        const verifier = projectId ? await this.d.verification?.verifierFor(projectId) : undefined;
+        const account = await verifier?.accountOk();
+        if (account && !account.ok) throw new AgentError('AUTH_REQUIRED', account.message);
+        const excludedFolders = new Set(
+          (await this.d.repo.listProjects()).flatMap((loop) => loop.id !== p.id && !loop.orchestration && loop.config.driveFolderId ? [loop.config.driveFolderId] : []),
+        );
+        const reserved = await verifier?.excludedDeliveryFolders?.() ??
+          (await this.d.orchestration?.registry.list() ?? []).flatMap((project) => [
+            ...project.drive.libraryFolderIds,
+            ...(project.id !== projectId && project.drive.folderId ? [project.drive.folderId] : []),
+          ]);
+        for (const id of reserved) excludedFolders.add(id);
+        return {
+          excludedFolders,
+          submissionFolders: suppliedFolders ?? verifier?.submissionFolders(),
+          ...(verifier && { policy: verifier.deliveryPolicy() }),
+        };
       },
       claimed: async (p, exceptRoundId) => {
         const all = await Promise.all((await this.d.repo.listProjects()).map((o) => this.d.repo.detail(o.id, o.id === p.id ? undefined : 0)));
@@ -3407,8 +3413,17 @@ export class ResearchLoopEngine {
       const held = await this.accountHold(p, rp.id);
       if (held === 'busy') return; // the hub's queue is full: the reply is read again on the next step
       if (held) return this.block(p, `Google Drive: ${held} Nothing was dispatched.`);
+      try {
+        const problem = await exactFolderScopeProblem(o.drive, { rootFolderId: rp.drive.folderId! });
+        if (problem) return this.block(p, `Google Drive: ${problem} Nothing was dispatched.`);
+      } catch (e) {
+        const error = toActionError(e);
+        const diagnostic = driveAccessDiagnostic(error.code, error.details, 'The Google Drive project folder');
+        return this.block(p, `Google Drive: ${diagnostic.message} Nothing was dispatched.`);
+      }
       const b = await baselineFolder(o.drive, [rp.drive.folderId!], this.now());
       if (!b.ok) return this.block(p, `Google Drive: ${b.message} Nothing was dispatched.`);
+      if (b.baseline.truncated) return this.block(p, 'Google Drive: the pre-dispatch folder listing is incomplete. Nothing was dispatched.');
       wave.baseline = b.baseline;
     }
     wave.waveId = env.waveId;

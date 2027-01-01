@@ -38,6 +38,7 @@ describe('Drive destination authorization', () => {
     ['DATA_SOURCE_ERROR', { status: 403, reason: 'dailyLimitExceeded' }, 'error', 'quota is exhausted'],
     ['INVALID_STATE', { kind: 'account_mismatch' }, 'auth', 'bound account'],
     ['AUTH_REQUIRED', { kind: 'not_configured' }, 'auth', 'not configured'],
+    ['AUTH_REQUIRED', { kind: 'connection_changed' }, 'auth', 'changed during sign-in'],
     ['AUTH_REQUIRED', { kind: 'disconnected' }, 'auth', 'explicitly disconnected'],
     ['AUTH_REQUIRED', { kind: 'not_signed_in' }, 'auth', 'silent sign-in'],
     ['AUTH_REQUIRED', { kind: 'session_expired' }, 'auth', 'silent sign-in'],

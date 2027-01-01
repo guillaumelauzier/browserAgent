@@ -144,6 +144,7 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
   const round = rounds.find((r) => r.id === p.currentRoundId);
   const preWave = !p.currentRoundId && !rounds.length;
   const pendingReply = awaitingImportedDispatch(p, round);
+  const checkingDestination = preWave || pendingReply || !!(round?.state === 'requesting' && round.exact && round.exact.recordedAt === undefined);
   const driveHold = pendingReply && !!p.blockedReason?.includes('Google Drive:') && ['awaiting_user', 'paused'].includes(p.status);
   const recovery = driveRecovery?.id === p.id && driveRecovery.at === p.updatedAt ? driveRecovery : undefined;
   const requiresDriveContent = !!p.orchestration || p.config.protocol === 'exact' || p.config.verification.mode === 'content';
@@ -209,7 +210,7 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
     const report = (state: 'connecting' | 'checking' | 'verified' | 'failed', text: string) =>
       setDriveRecovery({ id, at: p.updatedAt, state, text });
     report('connecting', 'Connecting to Google. Complete sign-in in the Google window if prompted.');
-    let checkingDestination = false;
+    let verifyingAfterConnect = false;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -223,8 +224,8 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
       setDrive(connected);
       if (!connected.metadata || (requiresDriveContent && !connected.content)) {
         report('failed', 'Google did not grant the required Drive read permissions. Nothing was sent.');
-      } else if (preWave || pendingReply) {
-        checkingDestination = true;
+      } else if (checkingDestination) {
+        verifyingAfterConnect = true;
         report('checking', 'Checking access to the saved Drive destination.');
         await request({ type: 'loopVerifyDrive', id });
         report('verified', 'Google authorization and destination access verified. Resume when ready. Nothing was sent.');
@@ -234,7 +235,7 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
         setNotice('Google authorization is connected. Verify Drive to check delivery access; reconnecting does not send prompts.');
       }
     } catch (e) {
-      if (checkingDestination) report('failed', errText(e));
+      if (verifyingAfterConnect) report('failed', errText(e));
       else {
         const problem = classifyWizardError(e, 'connect');
         report('failed', problem.kind === 'scope_insufficient' ? 'Allow the requested Drive read permissions to verify deliveries.' : problem.title + '. ' + problem.fix);
@@ -245,15 +246,20 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
   };
 
   const verifyDrive = async () => {
-    if (!preWave && !pendingReply) return act({ type: 'loopVerifyDrive', id });
     setDriveRecovery(undefined);
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      await request({ type: 'loopVerifyDrive', id });
-      setDriveRecovery({ id, at: p.updatedAt, state: 'verified', text: 'Drive destination verified. Resume when ready.' });
-      setNotice('Destination is readable with the required Drive authorization. Resume to rerun preflight. This check did not send prompts.');
+      const checked = await request({ type: 'loopVerifyDrive', id });
+      await load();
+      if (checkingDestination) {
+        setDriveRecovery({ id, at: checked.updatedAt, state: 'verified', text: 'Drive destination verified. Resume when ready.' });
+        setNotice('Destination is readable with the required Drive authorization. Resume to rerun preflight. This check did not send prompts.');
+      } else {
+        const resume = ['awaiting_user', 'paused'].includes(checked.status) ? ' Select Resume when you are ready to continue.' : '';
+        setNotice('Drive recheck complete. Review the delivery status.' + resume);
+      }
     } catch (e) {
       setError(errText(e));
     } finally {

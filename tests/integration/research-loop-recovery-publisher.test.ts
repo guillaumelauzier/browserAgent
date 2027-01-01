@@ -99,20 +99,20 @@ describe('recovery publisher in the exact-mode loop (#326)', () => {
     expect(h.nextAt).toEqual([]);
   });
 
-  it('writes nothing while paused: "Check Drive" stays read-only', async () => {
+  it.each([false, true])('keeps Verify Drive read-only before authorized publication (paused=%s)', async (paused) => {
     const h = await setup();
     const recovery = h.deps.recovery!;
     delete h.deps.recovery;
     h.restart();
     await h.engine.initialize(h.id);
     await h.until(async () => (await h.assignments()).filter((a) => a.exact && a.researchDoneAt).length === 8);
-    await h.engine.pause(h.id);
+    if (paused) await h.engine.pause(h.id);
     h.deps.recovery = recovery;
     h.restart();
     await h.engine.verifyNow(h.id);
     expect(h.state.asked).toBe(0);
     expect(h.uploads).toEqual([]);
-    await h.engine.resume(h.id);
+    if (paused) await h.engine.resume(h.id);
     await h.until(() => h.nextAt.length === 1);
     expect(h.uploads).toHaveLength(8);
   });

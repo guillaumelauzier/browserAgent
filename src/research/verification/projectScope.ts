@@ -386,6 +386,8 @@ export interface ProjectVerifier {
   deliveryPolicy(): DeliveryVerificationPolicy;
   /** Configured destinations for assignment attribution. This call reads no Google data. */
   submissionFolders(): Readonly<Record<string, string>>;
+  /** Local scope boundaries used by the Exact verifier, with no Google read. */
+  excludedDeliveryFolders?(): Promise<readonly string[]>;
   verifyDelivery(input: ProjectDeliveryInput): Promise<ProjectDeliveryResult>;
   recheckReceipt(receipt: DeliveryReceipt): Promise<ProjectRecheckResult>;
   runRegisterGate(input: ProjectGateInput): Promise<ProjectGateResult>;
@@ -528,6 +530,8 @@ export function createProjectVerifier(project: Pick<RegistryProject, 'id' | 'dri
 
     deliveryPolicy: () => structuredClone(policy),
     submissionFolders: () => ({ ...profile.submissionFolders }),
+
+    excludedDeliveryFolders: async () => [...project.drive.libraryFolderIds, ...(await others()).flatMap(ownedFolders)],
 
     recheckReceipt: (receipt) =>
       queue.run(async () => {

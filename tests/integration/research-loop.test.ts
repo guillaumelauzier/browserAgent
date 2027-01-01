@@ -504,7 +504,9 @@ describe('research loop: failures and recovery (7.8)', () => {
     const p = await until(s, p0.id, (x) => x.status === 'awaiting_user');
     expect(p.blockedReason).toMatch(/Connect Google Drive/);
     s.drive.authError = false;
-    await s.engine.verifyNow(p0.id);
+    expect((await s.engine.verifyNow(p0.id)).status).toBe('awaiting_user');
+    expect(s.world.userTexts(COORD).filter(isNext)).toHaveLength(1);
+    await s.engine.resume(p0.id);
     await until(s, p0.id, () => s.world.userTexts(COORD).filter(isNext).length === 2);
   });
 

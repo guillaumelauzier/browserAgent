@@ -3,6 +3,7 @@ import { loopVerificationHook } from '../../src/background/verificationCompositi
 import { normalizeProfile } from '../../src/research/verification/projectProfile';
 import { createVerificationHub } from '../../src/research/verification/projectScope';
 import { exactLoop } from './exactHarness';
+import { fixtureProject } from '../orchestrationFixtures';
 
 type Fixture = Awaited<ReturnType<typeof exactLoop>>;
 const report = 'Synthetic findings with supporting evidence. '.repeat(12);
@@ -15,6 +16,83 @@ async function stepSeveral(h: Fixture) {
 }
 
 describe('exact mode advances only on independently checked deliveries', () => {
+  it('refuses to dispatch when a submission folder leaves the authorized root after preflight', async () => {
+    const h = await exactLoop();
+    await h.engine.start(h.id);
+    await h.until((p) => p.phase === 'requesting_next');
+    const folder = h.folders[h.rp.researchers[0]!.id]!;
+    const other = h.drive.folder('fixtureDetachedFolderParent');
+    h.drive.move(folder, other);
+    h.drive.calls.length = 0;
+    const stopped = await h.until((p) => p.status === 'awaiting_user');
+    expect(stopped.blockedReason).toMatch(/outside the authorized project folder/);
+    expect(h.typed()).toEqual([]);
+    expect(h.drive.calls).not.toContain(`listFolder:${folder}`);
+    expect(h.drive.calls).not.toContain(`listFolder:${other}`);
+    h.restart();
+    await expect(h.engine.verifyNow(h.id)).rejects.toThrow(/outside the authorized project folder/);
+    h.drive.move(folder, h.rp.drive.folderId!);
+    expect((await h.engine.verifyNow(h.id)).status).toBe('awaiting_user');
+    expect(h.typed()).toEqual([]);
+    await h.engine.resume(h.id);
+    await h.until(async () => (await complete(h)).length === 8);
+  });
+
+  it('rechecks the queued researcher’s destination before typing after a restart', async () => {
+    const h = await exactLoop({ waves: 1 });
+    await h.engine.start(h.id);
+    // Move the next destination after the queue is persisted and the first insert starts.
+    const researcher = h.rp.researchers[1]!;
+    const original = h.world.insert.bind(h.world);
+    h.world.insert = async (...args) => {
+      const result = await original(...args);
+      if (h.typed().length === 1) {
+        const outside = h.drive.folder('fixtureDetachedDuringWave');
+        h.drive.move(h.folders[researcher.id]!, outside);
+      }
+      return result;
+    };
+    await h.until((p) => p.status === 'awaiting_user');
+    expect(h.typed().some((m) => m.url === researcher.conversationUrl)).toBe(false);
+    expect(h.submitted().filter((m) => m.url === h.rp.researchers[0]!.conversationUrl)).toHaveLength(1);
+    h.restart();
+    h.drive.move(h.folders[researcher.id]!, h.rp.drive.folderId!);
+    await h.engine.resume(h.id);
+    await h.until(async () => (await complete(h)).length === 8);
+    expect(h.submitted().filter((m) => m.url === researcher.conversationUrl)).toHaveLength(1);
+    expect(h.submitted().filter((m) => m.url === h.rp.researchers[0]!.conversationUrl)).toHaveLength(1);
+  });
+
+  it('invalidates an already verified delivery when its whole submission folder is moved', async () => {
+    const h = await exactLoop();
+    await h.engine.start(h.id);
+    await h.until(async (p) => p.phase === 'requesting_next' && (await complete(h)).length === 8);
+    const delivery = (await complete(h))[0]!.artifact!;
+    const other = h.drive.folder('fixtureUnrelatedDeliveryParent');
+    h.drive.move(delivery.parents![0]!, other);
+    h.drive.calls.length = 0;
+    await h.until((p) => p.status === 'awaiting_user');
+    expect(nexts(h)).toEqual([]);
+    expect(h.drive.calls).not.toContain(`readText:${delivery.fileId}`);
+  });
+
+  it('never lists or reads a registered foreign project nested under the Exact research root', async () => {
+    const h = await exactLoop({ ownFolders: false, withhold: new Set([0, 1, 2, 3, 4, 5, 6, 7]) });
+    const nested = h.drive.folder('fixtureNestedForeignRoot', h.rp.drive.folderId!);
+    const foreign = fixtureProject({ tag: 'nested-foreign' });
+    await h.registry.save({ ...foreign, drive: { ...foreign.drive, folderId: nested } }, null);
+    await h.engine.start(h.id);
+    await h.until(async () => (await assignments(h)).filter((a) => a.researchDoneAt).length === 8);
+    h.drive.now = h.clock.t;
+    const foreignReport = h.drive.doc('Foreign report', nested, report);
+    h.sheet.values.push([foreignReport, 'integrated']);
+    await stepSeveral(h);
+    expect(h.drive.calls).not.toContain(`listFolder:${nested}`);
+    expect(h.drive.calls).not.toContain(`readText:${foreignReport}`);
+    expect(await complete(h)).toEqual([]);
+    expect(nexts(h)).toEqual([]);
+  });
+
   it('holds a success claim through missing, wrong-folder, empty and partial files; accepts the complete registered document', async () => {
     const h = await exactLoop({ dispatchMode: 'prefetch', withhold: new Set([7]) });
     const last = h.rp.researchers[7]!;
