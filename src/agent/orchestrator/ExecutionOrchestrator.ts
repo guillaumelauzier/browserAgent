@@ -10,6 +10,7 @@ import { summarize as summarizeAction } from '../../browser/BrowserController';
 import { ActionSelector, freshViewAfter } from '../selector/ActionSelector';
 import { RecoverySupervisor, providerEscalation, type ElementLookup, type UncertainAction } from '../recovery/RecoverySupervisor';
 import { detectLocalProvider } from '../providers/localProviders';
+import { cancelled } from '../providers/OpenAICompatibleProvider';
 import { isReasoningBudget } from '../providers/requestPolicy';
 import { routeRecordFields, type RouteChoice } from '../providers/routing';
 import { DEFAULT_CONTEXT_TOKENS, compressText, fitInspection, promptBudget } from '../context/compress';
@@ -798,17 +799,21 @@ export class ExecutionOrchestrator {
         const settings = await this.d.getSettings();
         if (!settings.privacy.allowExternalModelText) throw new AgentError('CONSENT_REQUIRED', 'Allow sending page content to your model provider (Settings → Privacy) to continue with the model.');
       };
-      const prepareProvider = async () => {
-        const nativeFallback = this.canTryNativeAct(task.scope, task.instruction);
-        if (nativeFallback) await ensureModelConsent();
+      const prepareNativeFallback = async () => {
+        await ensureModelConsent();
         const configured = await this.d.getProvider();
-        if (nativeFallback) {
-          await this.d.preflight?.();
-          await ensureModelConsent();
-        }
+        await this.d.preflight?.();
+        await ensureModelConsent();
         return configured;
       };
-      const lazy: ModelProvider = { complete: async (r) => (await (inner ??= prepareProvider())).complete(r) };
+      const lazy: ModelProvider = {
+        complete: async (r) => {
+          if (r.signal?.aborted) throw cancelled();
+          const configured = await (inner ??= this.canTryNativeAct(task.scope, task.instruction) ? prepareNativeFallback() : this.d.getProvider());
+          if (r.signal?.aborted) throw cancelled();
+          return configured.complete(r);
+        },
+      };
       const provider = this.instrument(() => task, lazy, h);
       // Correction rounds of one request (the model called no tool or a bad one) are retries; the request they
       // precede is marked so on its own record (#245).

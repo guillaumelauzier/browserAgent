@@ -93,6 +93,24 @@ describe('#239 resolution by accessible name, label and role: zero model calls',
     expect(submits()).toBe(0);
   });
 
+  it('does not send an unresolved request that is stopped while the model preflight is pending', async () => {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const preflight = new Promise<void>((resolve) => { release = resolve; });
+    const e = makeFormEnv({ preflight: async () => { enter(); await preflight; } });
+    document.getElementById('plan')!.remove();
+    const started = await e.orch.start({ instruction: 'Select Pro from the Plan dropdown', tabId: 1 });
+    await e.orch.idle(started.id);
+    await e.orch.approvePlan(started.id, true);
+    await entered;
+    const stopping = e.orch.stop(started.id);
+    release();
+    expect((await stopping).status).toBe('stopped');
+    expect(e.model.calls).toBe(0);
+    expect(submits()).toBe(0);
+  });
+
   it('text field labelled by <label for>', async () => {
     const { task } = await simple('Type "Synthetic Person" into the Full name field', ['fullname']);
     expect(valueOf('fullname')).toBe('Synthetic Person');
