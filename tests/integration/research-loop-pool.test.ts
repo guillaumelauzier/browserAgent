@@ -12,6 +12,23 @@ import { SHEET_ID, chatgptUrl, geminiUrl, perplexityUrl } from '../orchestration
 import { pool } from './poolHarness';
 
 describe('research loop with a researcher pool (opt-in)', () => {
+  it('holds a valid assignment envelope after the latest coordinator prompt was edited', async () => {
+    const s = await pool();
+    const coordinator = s.world.conv(s.coord);
+    const respond = coordinator.respond;
+    coordinator.respond = (text, c) => {
+      const answer = respond(text, c);
+      if (text.startsWith('Next')) c.messages.at(-1)!.text += '\nOwner edit after Send';
+      return answer;
+    };
+    await s.engine.linkRegistry(s.id, s.rp.id);
+    await s.engine.start(s.id);
+    const held = await s.until(x => x.status === 'awaiting_user');
+    expect(held.blockedReason).toMatch(/COORDINATOR_REPLY_UNBOUND/);
+    expect((await s.engine.view(s.id)).assignments).toHaveLength(0);
+    expect(s.nexts).toHaveLength(1);
+  });
+
   it('runs a full wave: nonce "Next", pool dispatch under leases, receipts, register gate', async () => {
     const s = await pool();
     await s.engine.linkRegistry(s.id, s.rp.id);

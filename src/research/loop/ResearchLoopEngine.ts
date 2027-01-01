@@ -2398,10 +2398,14 @@ export class ResearchLoopEngine {
     // A reply count is only a freshness hint. Bind a coordinator response
     // to the actual latest user turn before extraction or a correction.
     const answersTurn = turn.session !== 'coordinator' || turn.kind === 'adopt' || newPromptInHistory(turn, ins);
+    const newQuietAnswer = ins.assistantCount > base.assistantCount && !ins.generating && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000);
+    if (!answersTurn && newQuietAnswer && ins.lastUserText && text.trim()) {
+      return this.blockTurn(p, turn, '[COORDINATOR_REPLY_UNBOUND] The newest reply could not be tied to the submitted prompt. Check the latest exchange in the saved conversation, then resume to read again.', 'other');
+    }
     const hasReply = answersTurn && ins.assistantCount > base.assistantCount && text.trim().length > 0;
     // Milestone 03: a new, quiet reply that asks for confirmation or was stopped is never read as finished.
     // It is held for the owner on the #66 attention path (replyHold is the single decision); nothing is typed.
-    if (answersTurn && ins.assistantCount > base.assistantCount && !ins.generating && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000)) {
+    if (answersTurn && newQuietAnswer) {
       // #33: a confirmation is parsed and compared with the approved assignment (policy context); auto_exact answers once.
       const policy = ins.confirmation ? await confirmationContext(this.d.repo, p, turn, platform) : undefined;
       const label = SESSION_LABEL[turn.session];
@@ -2469,9 +2473,7 @@ export class ResearchLoopEngine {
     }
     if (turn.deadline && this.now() > turn.deadline) {
       turn.state = 'timed_out';
-      turn.error = !answersTurn && ins.assistantCount > base.assistantCount
-        ? '[COORDINATOR_REPLY_UNBOUND] The newest reply could not be tied to the submitted prompt. Check the latest exchange in the saved conversation, then resume to read again.'
-        : `No finished reply within ${Math.round(this.timeoutFor(p, turn) / 60_000)} min. The platform may still be working: retry to keep waiting.`;
+      turn.error = `No finished reply within ${Math.round(this.timeoutFor(p, turn) / 60_000)} min. The platform may still be working: retry to keep waiting.`;
       await save();
     }
   }
