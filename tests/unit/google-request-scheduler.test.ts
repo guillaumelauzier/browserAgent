@@ -111,7 +111,7 @@ describe('lane limits (owner decision: 6 Drive / 4 Sheets in flight)', () => {
   });
 
   it('a read joining an identical read in flight takes no slot', async () => {
-    const h = heldFetch();
+    const h = heldFetch(() => json({ id: 'SyntheticFolder0000', name: 'Synthetic folder' }));
     const scheduler = new GoogleRequestScheduler({ limits: { drive: 1 } });
     const c = new DriveClient(tokens(), h.fetchFn, DRIVE, { scheduler });
     const same = [c.fileMeta('SyntheticFolder0000'), c.fileMeta('SyntheticFolder0000'), c.fileMeta('SyntheticFolder0000')];
@@ -184,7 +184,7 @@ describe('shared quota cooldown', () => {
         limited = true;
         return json({ error: { code: 429 } }, 429, { 'retry-after': '2' });
       }
-      return json({ id: 'x', name: 'x' });
+      return json({ id: new URL(input).pathname.split('/').at(-1), name: 'Synthetic document' });
     };
     const clientSleeps: number[] = [];
     const a = new DriveClient(tokens(), fetchFn, DRIVE, { scheduler, sleep: async (ms) => void clientSleeps.push(ms), metrics: (r) => records.push(r) });
