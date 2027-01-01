@@ -76,4 +76,30 @@ describe('persistent research sessions', () => {
     const turn = (await h.repo.detail(h.id))!.turns.find((t) => t.researcherId === researcher.id);
     expect(turn?.error).toContain('PROVIDER_THREAD_CHANGED');
   });
+
+  it('keeps acknowledgement separate from observed research progress', async () => {
+    const h = await exactLoop({ waves: 1 });
+    const researcher = h.rp.researchers[0]!;
+    const url = researcher.conversationUrl!;
+    const c = h.world.conv(url);
+    const send = h.world.submit.bind(h.world);
+    h.world.submit = async (tab, provider, text) => {
+      const result = await send(tab, provider, text);
+      if (h.world.tabs.get(tab) === url && c.pending) c.pending.left = 10_000;
+      return result;
+    };
+    const inspect = h.world.inspect.bind(h.world);
+    h.world.inspect = async (tab) => {
+      const snapshot = await inspect(tab);
+      return snapshot.url === url ? { ...snapshot, generating: false } : snapshot;
+    };
+    const assignment = async () => (await h.repo.detail(h.id))!.assignments.find((a) => a.exact?.researcherId === researcher.id);
+    await h.engine.start(h.id);
+    await h.until(async () => !!(await assignment())?.exact?.submitVerified);
+    await h.step();
+    expect(await assignment()).toMatchObject({ status: 'prompt_submitted' });
+    c.signals = { research: { state: 'running', text: 'Synthetic background progress' } };
+    await h.until(async () => (await assignment())?.status === 'research_in_progress');
+    expect(h.world.userTexts(url)).toHaveLength(1);
+  });
 });

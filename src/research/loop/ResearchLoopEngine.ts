@@ -1935,6 +1935,7 @@ export class ResearchLoopEngine {
           a.submittedAt ??= turn.submittedAt ?? this.now();
           return set('prompt_submitted', undefined, 'info', `${who}: prompt submitted to the configured conversation.`);
         }
+        if (a.status === 'prompt_submitted' && (!turn.poll || turn.poll.hash === 'waiting')) return;
         return set('research_in_progress');
       case 'uncertain':
         return set('manual_intervention', turn.error, 'warning', `${who}: ${turn.error}`);
@@ -2466,7 +2467,7 @@ export class ResearchLoopEngine {
       if (turn.poll?.hash === hash && pageSince < turn.poll.since) {
         turn.poll.since = pageSince;
       } else if (turn.poll?.hash !== hash) {
-        turn.poll = { hash, since: !turn.poll || turn.poll.hash === 'waiting' ? pageSince : this.now(), length: text.length };
+        turn.poll = { hash, since: !turn.poll || turn.poll.hash === 'waiting' || turn.poll.hash === 'researching' ? pageSince : this.now(), length: text.length };
         await save();
       }
       if (turn.poll.hash === hash && this.now() - turn.poll.since >= this.t.replyQuietMs && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000)) {
@@ -2492,9 +2493,13 @@ export class ResearchLoopEngine {
         for (const d of labels.warnings) await this.event(p, 'warning', driftWarning(turn.researcherId ?? SESSION_LABEL[turn.session], d), { session: turn.session, ...(turn.assignmentId && { assignmentId: turn.assignmentId }) });
         return;
       }
-    } else if (!turn.poll || turn.poll.hash !== 'waiting') {
-      turn.poll = { hash: 'waiting', since: this.now(), length: 0 };
-      await save();
+    } else {
+      const progress = researcher && boundReply && (ins.generating || researching);
+      const hash = progress ? 'researching' : 'waiting';
+      if (turn.poll?.hash !== hash) {
+        turn.poll = { hash, since: this.now(), length: 0 };
+        await save();
+      }
     }
     if (turn.deadline && this.now() > turn.deadline) {
       turn.state = 'timed_out';
