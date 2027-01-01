@@ -1,5 +1,5 @@
 import { awaitingImportedDispatch, canRetryFirstExactRead, firstReplyImportProblem, previewReply, type ReplyImport } from './replyImport';
-import { poolLaunchProblem, proposalProblem, poolBriefing, launchIntentProblem, type PoolLaunchInput } from './poolLaunch';
+import { poolLaunchProblem, requiredResearcherIds, proposalProblem, poolBriefing, launchIntentProblem, type PoolLaunchInput } from './poolLaunch';
 import { AgentError, toActionError } from '../../shared/types/results';
 import { createLogger } from '../../shared/logging/logger';
 import type { ChatInspection } from '../../shared/types/messages';
@@ -374,7 +374,7 @@ export class ResearchLoopEngine {
     if (rp) ops.coordinatorGeneration = rp.coordinator.active.generation;
     else if (!link) ops.coordinatorGeneration = detail.project.coordinatorGeneration ?? 1;
     // EXACT MODE HOOK: the roster the owner can assign a held prompt to (labels and IDs only).
-    const exactRoster = isExactMode(detail.project.config) ? (await this.exactLoop().roster(detail.project).catch(() => [])).map((r) => ({ id: r.id, label: r.label, provider: r.provider, usable: r.usable })) : undefined;
+    const exactRoster = isExactMode(detail.project.config) ? (await this.exactLoop().roster(detail.project).catch(() => [])).map((r) => ({ id: r.id, label: r.label, provider: r.provider, usable: r.usable, required: r.required })) : undefined;
     const p = detail.project;
     const importRelevant = isExactMode(p.config) && !!p.initializedAt && ['awaiting_user', 'paused'].includes(p.status) &&
       detail.rounds.length <= 1 && !detail.assignments.length;
@@ -425,7 +425,7 @@ export class ResearchLoopEngine {
       await this.assertIsolated(id, p.config, rp!);
       if (await rolloverHolds(p, this.d.orchestration?.rollover)) throw new AgentError('INVALID_STATE', 'Finish the coordinator rollover before launching.');
       p.config = buildConfig(p.config, { projectName: p.config.projectName, coordinatorUrl: p.config.coordinatorUrl, protocol: 'exact', dispatchMode: 'sequential' });
-      p.exactPoolLaunch = { registryProjectId: rp!.id, registryRevision: rp!.revision, requiredIds: rp!.researchers.map((r) => r.id),
+      p.exactPoolLaunch = { registryProjectId: rp!.id, registryRevision: rp!.revision, requiredIds: requiredResearcherIds(rp!),
         ...(input.mode === 'prepare' && { briefing: poolBriefing(rp!) }) };
       p.autoContinue = input.waves > 1;
       p.autoContinueLimit = input.waves - 1;
@@ -433,7 +433,7 @@ export class ResearchLoopEngine {
       delete p.pendingTurnId;
       delete p.proposed;
       delete p.protocolV2BriefedAt;
-      await this.event(p, 'info', 'Owner approved the eight-agent Exact launch: saved roster and destinations kept, bounded waves, no legacy setup.');
+      await this.event(p, 'info', 'Owner approved a bounded Exact launch using the saved roster and destinations.');
       return this.exactInitialize(p);
     });
   }
@@ -514,7 +514,7 @@ export class ResearchLoopEngine {
       const preview = previewReply(input.reply, await this.exactLoop().roster(p));
       if (!preview.prompts) throw new AgentError('INVALID_ACTION', preview.error);
       p.exactPoolLaunch = { registryProjectId: rp.id, registryRevision: rp.revision,
-        requiredIds: rp.researchers.map(r => r.id), pendingReply: input.reply };
+        requiredIds: requiredResearcherIds(rp), pendingReply: input.reply };
       p.config.dispatchMode = 'sequential';
       p.autoContinue = false;
       p.autoContinueLimit = 0;

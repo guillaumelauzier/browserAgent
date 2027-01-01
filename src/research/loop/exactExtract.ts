@@ -47,12 +47,14 @@
  * the same reply is NOT dispatched: it is returned with a `problem`, and the
  * engine holds that one assignment for the owner while the others proceed.
  */
+import { REGISTRY_LIMITS } from '../orchestration/registry';
 import { isRecord, jsonCandidates } from '../delegation';
 
 export type ExactProvider = 'perplexity' | 'gemini';
 
 /** One researcher conversation the coordinator can address. */
 export interface ExactRosterEntry {
+  required?: boolean;
   id: string;
   provider: ExactProvider;
   /** 1-based position among this provider's researchers ("Perplexity 01" is 1). */
@@ -102,7 +104,7 @@ export interface ExactExtraction {
 }
 
 export const EXACT_LIMITS = {
-  maxPrompts: 50,
+  maxPrompts: 2 * REGISTRY_LIMITS.maxPerProvider,
   maxPromptChars: 100_000,
   maxIdentifierChars: 120,
 };

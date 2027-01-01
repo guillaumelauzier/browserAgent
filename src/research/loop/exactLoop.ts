@@ -22,7 +22,7 @@
  *         next finished reply and start again.
  *
  * What the extension types in exact mode, and nothing else: each coordinator
- * prompt (exactly), and "Next" (exactly). An explicitly approved eight-agent
+ * prompt (exactly), and "Next" (exactly). An explicitly approved pool
  * launch can prepare the coordinator once, before its first wave. Otherwise
  * never the setup message, briefing,
  * nonce, prompt wrapper, correction, receipts message, publication follow-up
@@ -198,7 +198,7 @@ export class ExactLoop {
     const rp = p.orchestration ? await this.h.pool(p) : undefined;
     if (rp) {
       const n = { perplexity: 0, gemini: 0 };
-      return rp.researchers.map((r) => ({ id: r.id, provider: r.provider, ordinal: ++n[r.provider], label: r.label, usable: r.enabled && !!r.conversationUrl }));
+      return rp.researchers.map((r) => ({ id: r.id, provider: r.provider, ordinal: ++n[r.provider], label: r.label, required: r.required, usable: r.enabled && !!r.conversationUrl }));
     }
     return (['perplexity', 'gemini'] as const).map((a) => ({ id: a, provider: a, ordinal: 1, label: SESSION_LABEL[a], usable: p.config.agents[a].enabled && !!p.config.agents[a].url }));
   }
@@ -311,7 +311,7 @@ export class ExactLoop {
           ? `The "${NEXT_MESSAGE}" sent early (prefetch) for this wave cannot be read; the coordinator's latest finished reply is read instead. "${NEXT_MESSAGE}" is not typed again.`
           : `Requesting the next prompts from ChatGPT ("${NEXT_MESSAGE}").`,
     }[source];
-    await this.h.event(p, 'info', briefing ? 'Requesting the first eight prompts using the approved coordinator preparation.' : said, { session: 'coordinator', roundId: round.id });
+    await this.h.event(p, 'info', briefing ? 'Requesting the first wave of prompts using the approved coordinator preparation.' : said, { session: 'coordinator', roundId: round.id });
   }
 
   /** Prefetch mode: the "Next" typed early, not answered (or not extracted) yet, becomes this wave's coordinator message. Nothing is typed. */
@@ -457,7 +457,7 @@ export class ExactLoop {
     if (ex.error || !ex.prompts.length) return refuse(`Coordinator reply: ${ex.error ?? 'no research prompt was found.'}`);
 
     if (p.exactPoolLaunch) {
-      const problem = fullWaveProblem(ex, p.exactPoolLaunch.requiredIds);
+      const problem = fullWaveProblem(ex, p.exactPoolLaunch.requiredIds, roster.filter((r) => r.usable).map((r) => r.id));
       if (problem) return refuse(problem);
     }
 

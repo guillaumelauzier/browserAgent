@@ -848,7 +848,7 @@ export interface LoopProjectView extends LoopProjectDetail {
   /** Exact mode: the researchers the coordinator can address (labels and stable IDs, never URLs), for the owner's assign control. */
   importPoolRevision?: number;
   importReplyProblem?: string;
-  exactRoster?: { id: string; label: string; provider: LoopAgent; usable: boolean }[];
+  exactRoster?: { id: string; label: string; provider: LoopAgent; usable: boolean; required?: boolean }[];
 }
 
 /** Input for creating or editing a loop's configuration. */

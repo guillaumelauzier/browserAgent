@@ -15,7 +15,7 @@ const proposal = (h: Harness) => ({
   workflow_instructions: 'Synthetic proposal instructions must not be forwarded.',
 });
 
-describe('reviewed eight-agent pool launch', () => {
+describe('reviewed pool launch', () => {
   it('prepares ChatGPT once, keeps all saved settings, dispatches eight verbatim, then Next only after verified deliveries; respects the wave budget', async () => {
     const h = await exactLoop({ waves: 2 });
     const briefing = poolBriefing(h.rp);
@@ -60,11 +60,45 @@ describe('reviewed eight-agent pool launch', () => {
       const h = await exactLoop({ reply: () => waveReply(1, labels) });
       await h.engine.launchPool(h.id, await input(h, 'adopt'));
       const p = await h.until((x) => x.status === 'awaiting_user');
-      expect(p.blockedReason).toMatch(/eight approved researchers/);
+      expect(p.blockedReason).toMatch(/each required researcher/);
       expect(h.typed()).toEqual([]);
       expect((await h.engine.view(h.id)).assignments).toEqual([]);
     });
   }
+
+  it('adopts 1+8+8 and runs three waves across restart with Drive and register verification before each Next', async () => {
+    const h = await exactLoop({ pools: { perplexity: 8, gemini: 8 }, waves: 3 });
+    await h.engine.launchPool(h.id, await input(h, 'adopt', 3));
+    expect(h.typed()).toEqual([]);
+    h.restart();
+    const completed = async () => (await h.engine.view(h.id)).assignments.filter((a) => a.status === 'completed');
+    await h.until(async () => (await completed()).length === 36, 250);
+    const beforeWindowReset = h.submitted().length;
+    for (let i = 0; i < 5; i++) await h.step();
+    expect(h.submitted()).toHaveLength(beforeWindowReset);
+    h.clock.tick(60 * 60_000);
+    await h.until(async () => (await completed()).length === 48, 200);
+    await h.until((p) => p.status === 'awaiting_user');
+    expect(h.world.userTexts(h.coord)).toEqual(['Owner master prompt (synthetic).', 'Next', 'Next']);
+    expect(h.submitted().filter((x) => x.url !== h.coord)).toEqual([1, 2, 3].flatMap((wave) =>
+      h.rp.researchers.map((r, i) => ({ url: r.conversationUrl, text: promptOf(wave, i) })),
+    ));
+    const assignments = await completed();
+    expect(assignments.every((a) => a.artifact?.method === 'drive_api' && a.exact?.submitVerified)).toBe(true);
+    for (const [i, next] of h.nextAt.entries()) {
+      expect(assignments.filter((a) => a.round === i + 1).every((a) => a.completedAt! <= next)).toBe(true);
+    }
+  });
+
+  it('accepts a single-provider pool with a required, optional and disabled researcher', async () => {
+    const h = await exactLoop({ pools: { perplexity: 0, gemini: 3 }, optional: [1], disabled: [2] });
+    expect(poolBriefing(h.rp)).toContain(h.rp.researchers[1]!.id);
+    expect(poolBriefing(h.rp)).not.toContain(h.rp.researchers[2]!.id);
+    const launch = await h.engine.launchPool(h.id, await input(h, 'adopt'));
+    expect(launch.exactPoolLaunch?.requiredIds).toEqual([h.rp.researchers[0]!.id]);
+    await h.until(async () => (await h.engine.view(h.id)).assignments.some((a) => a.status === 'completed'));
+    expect(h.submitted()).toEqual([{ url: h.rp.researchers[0]!.conversationUrl, text: promptOf(1, 0) }]);
+  });
 
   it('rejects mismatching proposals and stale or repeated reviews', async () => {
     const h = await exactLoop();

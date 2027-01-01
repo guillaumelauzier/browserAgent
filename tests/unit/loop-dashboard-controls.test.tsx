@@ -210,7 +210,7 @@ describe('coordinator import feedback', () => {
     expect(button('Approve and launch 8 prompts')).toBeUndefined();
     await paste(waveReply(1));
     await click('Preview assignments');
-    expect(host.textContent).toContain('8 of 8 assignments matched. Nothing has been sent yet.');
+    expect(host.textContent).toContain('8 assignments matched. Nothing has been sent yet.');
     expect(h.typed()).toEqual([]);
     request.mockRejectedValueOnce(new Error('Pool review changed'));
     await click('Approve and launch 8 prompts');

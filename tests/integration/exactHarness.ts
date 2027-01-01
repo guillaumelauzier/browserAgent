@@ -27,6 +27,9 @@ export function waveReply(wave: number, labels: readonly string[] = LABELS): str
 }
 
 export interface ExactOptions {
+  pools?: { perplexity: number; gemini: number };
+  optional?: readonly number[];
+  disabled?: readonly number[];
   /** Researchers publish into their own submission folders (default true); false: into the research root. */
   ownFolders?: boolean;
   /** Waves the coordinator hands out after the first reply (then a reply without prompts). */
@@ -74,8 +77,13 @@ async function exactProject(env: ExactEnv, engine: () => ResearchLoopEngine, o: 
   drive.folder(o.folderId);
   env.legacyDrive.folders.set(o.folderId, `Fixture research root ${o.name}`);
   const tag = o.tag;
+  const researchers = roster(o.pools?.perplexity ?? 4, o.pools?.gemini ?? 4, tag).map((r, i) => ({
+    ...r,
+    enabled: !o.disabled?.includes(i),
+    required: !o.disabled?.includes(i) && !o.optional?.includes(i),
+  }));
   const rp: RegistryProject = await registry.save(
-    createProject({ id: `prj-${tag}`, name: o.name, coordinatorUrl: chatgptUrl(`${tag}-coord-1`), researchers: roster(4, 4, tag), drive: { folderId: o.folderId, registerSpreadsheetId: SHEET_ID, registerRange: 'Register!A1:B' } }, T0, seqRandom(`${tag}x`)),
+    createProject({ id: `prj-${tag}`, name: o.name, coordinatorUrl: chatgptUrl(`${tag}-coord-1`), researchers, drive: { folderId: o.folderId, registerSpreadsheetId: SHEET_ID, registerRange: 'Register!A1:B' } }, T0, seqRandom(`${tag}x`)),
     null,
   );
   const coord = rp.coordinator.active.conversationUrl;
@@ -84,7 +92,9 @@ async function exactProject(env: ExactEnv, engine: () => ResearchLoopEngine, o: 
   if (o.ownFolders !== false) env.scopes.set(rp.id, folders);
 
   const maxWaves = o.waves ?? 2;
-  const reply = o.reply ?? waveReply;
+  const reply = o.reply ?? (o.pools || o.optional || o.disabled
+    ? (n) => waveReply(n, rp.researchers.filter((r) => r.enabled && r.required).map((r) => r.id))
+    : waveReply);
   let wave = 1;
   /** When each "Next" reached the coordinator. */
   const nextAt: number[] = [];
@@ -104,12 +114,12 @@ async function exactProject(env: ExactEnv, engine: () => ResearchLoopEngine, o: 
     convs.set(
       r.id,
       world.add(r.conversationUrl!, r.provider, (): Scripted => ({
-        text: `Research finished for ${LABELS[i]}. The document is in Drive.`,
+        text: `Research finished for ${r.label}. The document is in Drive.`,
         polls: 3,
         onDone: () => {
           const publish = () => {
             drive.now = clock.t;
-            const id = drive.doc(`Report ${o.name} ${LABELS[i]} ${clock.t}`, o.ownFolders === false ? o.folderId : folders[r.id]!, 'Synthetic findings. '.repeat(30));
+            const id = drive.doc(`Report ${o.name} ${r.label} ${clock.t}`, o.ownFolders === false ? o.folderId : folders[r.id]!, 'Synthetic findings. '.repeat(30));
             if (o.register !== false) sheet.values.push([id, 'integrated']);
           };
           if (o.withhold?.has(i)) late.set(i, [...(late.get(i) ?? []), publish]);
