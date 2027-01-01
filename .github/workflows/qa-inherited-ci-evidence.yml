@@ -1,0 +1,43 @@
+name: Audit the inherited application form failure
+on:
+  push:
+    branches: [verify/371-final-case-evidence]
+    paths: ['.github/workflows/qa-inherited-ci-evidence.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  evidence:
+    if: github.repository == 'guillaumelauzier/browserAgent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 9eb40b1ff140a46a2c5e295823ef791b9da19375
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - name: Read synthetic fixture errors from the exact failed Chromium job
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run view 53190587362 --repo "$GITHUB_REPOSITORY" --job 164714786122 --log-failed > "$RUNNER_TEMP/ci.log"
+          gh run download 53190587362 --repo "$GITHUB_REPOSITORY" -n playwright-results-4 -D "$RUNNER_TEMP/results"
+          node scripts/privacy-scan.mjs --dist "$RUNNER_TEMP/results"
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          const log = readFileSync(join(process.env.RUNNER_TEMP, 'ci.log'), 'utf8').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
+          const lines = log.split('\n');
+          const item = (line) => /(?:Error:|Received|Expected|Locator:|application-form\.spec\.ts:(?:46|77):|application-form\.spec\.ts:\d+:\d+|waiting for|strict mode violation)/.test(line) && !/https?:\/\/|authorization\s*[:=]|token\s*[:=]/i.test(line);
+          const results = [];
+          for (let i=0; i<lines.length; i++) {
+            if (!/^.*\d+\) .*application-form\.spec\.ts:(46|77):/.test(lines[i])) continue;
+            const section = lines.slice(i, i+30).map(s => s.split(/\b2027-\d\d-\d\dT\S+\s/).at(-1)).filter(item).slice(0, 10);
+            if (section.length) results.push(section.map(s => s.replace(/[\w.+-]+@[\w.-]+\.[a-z]+/gi, '[fixture email]').trim().slice(0, 180)));
+          }
+          if (!results.length) throw new Error('No synthetic exception section found');
+          for (const section of results) console.log(`::notice title=Application form fixture failure::${JSON.stringify(section)}`);
+          JS
