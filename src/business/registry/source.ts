@@ -13,6 +13,8 @@ export interface RegistrySource {
   access: 'official_extract' | 'lookup';
   /** Whether a query costs money. Paid sources are skipped unless the caller allows them for this run. */
   paid: boolean;
+  /** Public publisher page supplied with an official extract. */
+  publisherUrl?: string;
   /** The configured role that approved this source, and when. */
   approval: { role: string; at: number };
 }

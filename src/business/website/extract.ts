@@ -14,7 +14,7 @@ import { hostKey } from './address';
 import type { CapturedLine, PageCapture } from './capture';
 import { words, type PageKind } from './pages';
 
-export type FactField = 'registered_name' | 'trading_name' | 'registration_number' | 'vat_number' | 'address' | 'email' | 'phone' | 'offering' | 'market' | 'price';
+export type FactField = 'registered_name' | 'trading_name' | 'registration_number' | 'vat_number' | 'address' | 'email' | 'phone' | 'offering' | 'industry' | 'market' | 'price';
 
 /** Fields with one true value per entity: two different values are a contradiction, and both are kept. */
 export const SINGLE_VALUED: ReadonlySet<FactField> = new Set(['registered_name', 'registration_number', 'vat_number', 'address']);
@@ -394,6 +394,9 @@ export function extractFacts(page: PageCapture, ctx: ExtractContext): Extraction
           mobiles.add(n);
         } else if (identity) add({ field: 'phone', value: collapse(m[2]!), normalized: n, method: 'visible_text', locator: at(m[0]) });
       }
+
+      const industry = /^(?:industry|industrie|branche|settore|sector|secteur)\s*:\s*([^:;]{2,100})$/iu.exec(text)?.[1]?.trim();
+      if (industry) add({ field: 'industry', value: industry, normalized: normName(industry), method: 'visible_text', locator: at(industry) });
 
       for (const sentence of text.split(/(?<=[.!?])\s+/)) {
         if (MARKET_RE.test(sentence) && !NEGATED.test(sentence)) for (const code of countriesIn(sentence)) add({ field: 'market', value: code, normalized: code, method: 'visible_text', locator: at(sentence) });

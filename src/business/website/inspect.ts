@@ -88,7 +88,7 @@ export interface InspectResult {
   ms: number;
 }
 
-const FIELDS: readonly FactField[] = ['registered_name', 'trading_name', 'registration_number', 'vat_number', 'address', 'email', 'phone', 'offering', 'market', 'price'];
+const FIELDS: readonly FactField[] = ['registered_name', 'trading_name', 'registration_number', 'vat_number', 'address', 'email', 'phone', 'offering', 'industry', 'market', 'price'];
 
 /** FNV-1a over what the extraction reads. A change hint, not a security hash. */
 export function contentKey(c: PageCapture): string {
@@ -117,7 +117,7 @@ export function summarize(facts: readonly WebsiteFact[]): FieldSummary[] {
 
 const LEGAL_SUFFIX = /(?:gmbhcokg|ggmbh|gmbh|limited|ltd|plc|llp|llc|incorporated|inc|corporation|corp|sarl|sas|srl|spa|slu|aps|oy|bv|nv|ag|kg|ug|se|sa|sl|ab|as)$/;
 
-function identityOf(company: ApprovedCompany, facts: readonly WebsiteFact[], extra: ReadonlySet<ReviewReason>): InspectResult['identity'] {
+export function identityOf(company: ApprovedCompany, facts: readonly WebsiteFact[], extra: ReadonlySet<ReviewReason>): InspectResult['identity'] {
   const own = facts.filter((f) => !f.subsidiary);
   const reasons = new Set<ReviewReason>(extra);
   const names = own.filter((f) => f.field === 'registered_name');

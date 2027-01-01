@@ -60,9 +60,14 @@ function mapFact(f: WebsiteFact): Mapped[] | LeftOutReason {
       return [{ field: 'tradingNames', value: f.value }];
     case 'offering':
       return [{ field: 'products', value: f.value }];
+    case 'industry':
+      return [{ field: 'industries', value: f.value }];
+    case 'market':
+      return [{ field: 'markets', value: f.value }];
     case 'registration_number': {
       const authority = f.authority && Object.hasOwn(REGISTER_IDS, f.authority) ? REGISTER_IDS[f.authority] : undefined;
-      const claim: RegistrationClaim = { number: f.normalized, ...(authority && { authority }), ...(f.country && { jurisdiction: f.country }) };
+      const number = f.authority === 'REA' ? f.value.toUpperCase().replace(/\s/g, '') : f.normalized;
+      const claim: RegistrationClaim = { number, ...(authority && { authority }), ...(f.country && { jurisdiction: f.country }) };
       return [{ field: 'registration', value: claim }, ...(f.country ? [{ field: 'country' as const, value: f.country }] : [])];
     }
     case 'email':
@@ -75,7 +80,7 @@ function mapFact(f: WebsiteFact): Mapped[] | LeftOutReason {
 }
 
 /** The pages may be about another company: then every value waits for a person. */
-const DOUBTFUL = new Set(['name_mismatch', 'country_mismatch', 'ambiguous_domain']);
+const DOUBTFUL = new Set(['name_mismatch', 'country_mismatch', 'ambiguous_domain', 'several_names', 'several_countries', 'redirect_to_unapproved', 'canonical_unapproved', 'no_registered_name']);
 const NO_ANSWER: Partial<Record<InspectResult['stopped'], LookupOutcome>> = { done: 'no_result', denied: 'access_denied', challenge: 'access_denied', login: 'access_denied' };
 
 export function addWebsiteFacts(record: BusinessRecord, company: ApprovedCompany, result: InspectResult, o: ToRecordOptions): { ok: true; record: BusinessRecord; added: number; leftOut: LeftOut[] } | { ok: false; error: 'other_company' | 'invalid_record' } {

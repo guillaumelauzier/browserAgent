@@ -218,8 +218,10 @@ function fieldValue(c: Checker, path: string, field: BusinessField, v: unknown):
     case 'tradingNames':
       return void c.text(path, v, BUSINESS_LIMITS.name, 'name');
     case 'products':
+    case 'industries':
       return void c.text(path, v, BUSINESS_LIMITS.name, 'prose');
     case 'country':
+    case 'markets':
       return void c.match(path, v, COUNTRY_RE, 'an ISO 3166-1 alpha-2 code');
     case 'registration':
       return void registration(c, path, v, false);

@@ -12,7 +12,7 @@ export const BUSINESS_SCHEMA_VERSION = 1;
 /** Fields with one true value: two current values that differ are a conflict. */
 export const SINGLE_FIELDS = ['legalName', 'country', 'registration', 'registrationStatus', 'officialDomain', 'parent'] as const;
 /** Fields that hold a set: each observation adds one member. */
-export const SET_FIELDS = ['tradingNames', 'formerNames', 'subsidiaries', 'products', 'channels'] as const;
+export const SET_FIELDS = ['tradingNames', 'formerNames', 'subsidiaries', 'products', 'industries', 'markets', 'channels'] as const;
 export const BUSINESS_FIELDS = [...SINGLE_FIELDS, ...SET_FIELDS] as const;
 export type BusinessField = (typeof BUSINESS_FIELDS)[number];
 
@@ -65,6 +65,8 @@ export interface FieldValues {
   formerNames: FormerName;
   subsidiaries: RelatedEntity;
   products: string;
+  industries: string;
+  markets: string;
   channels: BusinessChannel;
 }
 
