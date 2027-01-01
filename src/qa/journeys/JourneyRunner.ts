@@ -93,8 +93,8 @@ interface Ctx {
   budgetMs: number;
   /** A step's action reached the page, or may have: only then is there something to clean up. */
   touched: boolean;
-  /** Explicit second-page read-back checks already held before the last possible write on that page. */
-  readBackAlreadyMet?: boolean;
+  /** Page where the read-back checks already held before the last possible write. */
+  readBackAlreadyMetAt?: string;
   /** Teardown goes on after a cancel. */
   cleanup: boolean;
   /** Re-runs for a reproduction are not part of the record's steps. */
@@ -428,24 +428,19 @@ export class JourneyRunner {
       already = evaluate(expect, view, before).state === 'met';
     }
 
-    // A read-back of a page the journey is already on must establish more
-    // than a state that was true before the latest possible write. Compare
-    // only when the explicit read-back destination is the current URL; never
-    // navigate ahead of the approved action or invent a second-page check.
+    // Capture a baseline only on the current page. Never navigate ahead of an approved action.
     if (phase === 'steps' && changing) {
-      delete ctx.readBackAlreadyMet;
+      delete ctx.readBackAlreadyMetAt;
       const rb = ctx.def.goal.readBack;
-      if (rb && typeof rb.via === 'object' && rb.checks?.length) {
-        try {
-          const tab = await this.p.getTab(ctx.tabId);
-          if (tab?.url && new URL(tab.url).href === new URL(renderText(rb.via.url, ctx.vars)).href) {
-            const checks = this.render(ctx, rb.checks);
-            const view = await this.read(ctx, checks);
-            if (ctx.refusal) return finish('untested', 'refused', { actual: ctx.refusal });
-            ctx.readBackAlreadyMet = evaluate(checks, view).state === 'met';
-          }
-        } catch {
-          // Unavailable baseline evidence does not prove the old state.
+      const readBackChecks = rb && (rb.checks ?? ctx.def.goal.checks);
+      if (rb && readBackChecks?.length) {
+        const tab = await this.p.getTab(ctx.tabId).catch(() => undefined);
+        const destination = rb.via === 'reload' ? tab?.url : new URL(renderText(rb.via.url, ctx.vars)).href;
+        if (tab?.url && tab.url === destination) {
+          const checks = this.render(ctx, readBackChecks);
+          const view = await this.read(ctx, checks);
+          if (ctx.refusal) return finish('untested', 'refused', { actual: ctx.refusal });
+          if (view.url === tab.url && evaluate(checks, view).state === 'met') ctx.readBackAlreadyMetAt = tab.url;
         }
       }
     }
@@ -496,6 +491,12 @@ export class JourneyRunner {
       const closed = 'target' in action && action.target ? await this.closedPart(ctx, [action.target]) : undefined;
       if (closed) return finish('uncertain', 'uncertain', { expected: `this can be done: ${title}`, actual: closed });
       return finish('fail', 'failed', { expected: `this can be done: ${title}`, actual: acted.why });
+    }
+    if (phase === 'read_back' && acted.kind === 'maybe') {
+      return finish('uncertain', 'uncertain', {
+        expected: 'a confirmed fresh page load for read-back',
+        actual: `the browser could not confirm the load (${acted.why})`,
+      });
     }
 
     // From here the action was performed, or may have been: only the page can tell.
@@ -555,10 +556,10 @@ export class JourneyRunner {
           // The rest of the journey can still be tested; the report ends as uncertain.
           if (no) return finish('uncertain', undefined, { expected, actual: no.text });
         }
-        if (phase === 'read_back' && ctx.readBackAlreadyMet) {
+        if (phase === 'read_back' && ctx.readBackAlreadyMetAt && view.url === ctx.readBackAlreadyMetAt) {
           return finish('uncertain', 'uncertain', {
             expected: 'the read-back independently establishes the result of the action',
-            actual: 'the explicit read-back checks already held before the last possible write on this page; they do not prove that the claimed change was stored',
+            actual: 'the read-back checks already held before the last possible write on this page; they do not prove that the claimed change was stored',
           });
         }
         return finish('pass');
@@ -727,11 +728,15 @@ export class JourneyRunner {
     const view: JourneyView = { url: tab.url, title: tab.title };
     if (needsSnapshot(asStepChecks(checks))) {
       const r = await this.guarded(ctx, { type: 'snapshot', tabId: ctx.tabId }, ['observe']);
-      if (r.success) view.snapshot = r.result as PageSnapshot;
+      if (r.success) {
+        view.snapshot = r.result as PageSnapshot;
+        if (view.snapshot?.url && view.snapshot.url !== tab.url) return {};
+      }
     }
     if (!ctx.refusal && needsText(checks)) {
       const r = await this.guarded(ctx, { type: 'inspectPage', include: ['text'], maxTextLength: MAX_TEXT, tabId: ctx.tabId }, ['observe']);
       const page = r.success ? (r.result as PageInspection) : undefined;
+      if (page?.url && page.url !== tab.url) return {};
       if (page?.text !== undefined) Object.assign(view, { text: page.text, textTruncated: page.textTruncated === true });
     }
     if (!ctx.refusal && needsCanvas(checks) && this.p.readCanvases && !(await this.refused(ctx, tab.url, ['observe']))) {

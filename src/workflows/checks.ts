@@ -18,7 +18,7 @@ export interface PageView {
   snapshot?: PageSnapshot;
 }
 
-export type CheckOutcome = { ok: true } | { ok: false; failed: string };
+export type CheckOutcome = { ok: true } | { ok: false; failed: string; unknown?: true };
 
 const norm = (s: string | undefined): string => (s ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
 
@@ -94,7 +94,9 @@ function hostOf(url: string | undefined): string | undefined {
  */
 export function evaluateChecks(checks: readonly StepCheck[], page: PageView, before: ReadonlyMap<string, number> = new Map()): CheckOutcome {
   for (const c of checks) {
-    const fail = (seen: string): CheckOutcome => ({ ok: false, failed: `expected ${describeCheck(c)}, but ${seen}` });
+    const fail = (seen: string, unknown = false): CheckOutcome => ({
+      ok: false, failed: `expected ${describeCheck(c)}, but ${seen}`, ...(unknown && { unknown: true }),
+    });
     switch (c.kind) {
       case 'url': {
         if (c.equals !== undefined && !sameDestinationText(page.url, c.equals)) return fail(`the tab is at ${page.url ?? 'an unknown address'}`);
@@ -107,32 +109,34 @@ export function evaluateChecks(checks: readonly StepCheck[], page: PageView, bef
         break;
       }
       case 'element': {
-        if (!page.snapshot) return fail('the page could not be read');
-        // A count on a snapshot that left elements out proves nothing (#144: truncated snapshots).
-        const counting = c.count !== undefined || c.added !== undefined || c.absent;
-        if (counting && page.snapshot.truncated) return fail('the page has more elements than one snapshot lists, so they could not be counted');
+        if (!page.snapshot) return fail('the page could not be read', true);
         const found = matching(page.snapshot, c.target);
         if (c.absent) {
           if (found.length) return fail(`${found.length} are visible`);
-          break;
         }
+        // A partial reading cannot establish a count, absence or a unique state target.
+        if (page.snapshot.truncated) return fail('the page has more elements than one snapshot lists, so they could not be counted', true);
+        if (c.absent) break;
         if (c.count !== undefined) {
           if (found.length !== c.count) return fail(`${found.length} are visible`);
           break;
         }
         if (c.added !== undefined) {
           const was = before.get(JSON.stringify(c.target));
-          if (was === undefined) return fail('there was no count from before the action');
+          if (was === undefined) return fail('there was no count from before the action', true);
           if (found.length - was !== c.added) return fail(`${found.length - was} appeared (before ${was}, after ${found.length})`);
           break;
         }
-        if (found.length !== 1) return fail(found.length ? `${found.length} match (ambiguous)` : 'none is visible');
+        if (found.length !== 1) return fail(found.length ? `${found.length} match (ambiguous)` : 'none is visible', found.length > 1);
         const el = found[0]!;
         // A password, code or payment field's value is never written to the run log.
-        if (c.value !== undefined && (el.valueTruncated || (el.value ?? '').trim() !== c.value.trim())) return fail(el.sensitiveField ? 'its value is different' : `its value is "${el.value ?? ''}"`);
-        if (c.checked !== undefined && el.checked !== c.checked) return fail(el.checked === undefined ? 'it has no checked state' : `it is ${el.checked ? 'checked' : 'not checked'}`);
-        if (c.disabled !== undefined && el.disabled !== c.disabled) return fail(el.disabled === undefined ? 'its disabled state is not known' : `it is ${el.disabled ? 'disabled' : 'enabled'}`);
-        if (c.expanded !== undefined && el.expanded !== c.expanded) return fail(el.expanded === undefined ? 'it has no expanded state' : `it is ${el.expanded ? 'expanded' : 'collapsed'}`);
+        if (c.value !== undefined) {
+          if (el.value === undefined || el.valueTruncated) return fail('its complete value is not known', true);
+          if (el.value.trim() !== c.value.trim()) return fail(el.sensitiveField ? 'its value is different' : `its value is "${el.value}"`);
+        }
+        if (c.checked !== undefined && el.checked !== c.checked) return fail(el.checked === undefined ? 'it has no checked state' : `it is ${el.checked ? 'checked' : 'not checked'}`, el.checked === undefined);
+        if (c.disabled !== undefined && el.disabled !== c.disabled) return fail(el.disabled === undefined ? 'its disabled state is not known' : `it is ${el.disabled ? 'disabled' : 'enabled'}`, el.disabled === undefined);
+        if (c.expanded !== undefined && el.expanded !== c.expanded) return fail(el.expanded === undefined ? 'it has no expanded state' : `it is ${el.expanded ? 'expanded' : 'collapsed'}`, el.expanded === undefined);
         break;
       }
     }

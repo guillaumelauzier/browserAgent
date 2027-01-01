@@ -255,6 +255,51 @@ describe('running a journey', () => {
     }
   });
 
+  it('does not verify a reload using a record that was already present before the write', async () => {
+    const { app, run } = setup();
+    app.server.push('Sample');
+    app.bug.silentSave = true;
+    app.bug.staleMessage = true;
+    const report = await run(journey({ teardown: undefined, resettable: undefined }));
+    expect(report).toMatchObject({
+      outcome: 'uncertain',
+      failed: { phase: 'read_back', actual: expect.stringContaining('already held before the last possible write') },
+    });
+    expect(app.server).toEqual(['Sample']);
+    expect(app.log.filter((line) => line === 'click Save')).toHaveLength(1);
+  });
+
+  it('does not certify a reload the browser could not confirm', async () => {
+    const { app, run } = setup({
+      executeAction: (action) => action.type === 'reload'
+        ? Promise.resolve({
+          action, success: true, verification: { status: 'failed', evidence: [] }, timestamp: 0, durationMs: 0,
+        })
+        : app.execute(action),
+    });
+    app.bug.falseSave = true;
+    expect(await run()).toMatchObject({
+      outcome: 'uncertain',
+      failed: { phase: 'read_back', expected: 'a confirmed fresh page load for read-back' },
+    });
+    expect(app.log.filter((line) => line === 'click Save')).toHaveLength(1);
+  });
+
+  it('discards a read-back snapshot that describes an earlier page', async () => {
+    let readBackStarted = false;
+    const session = setup({
+      executeAction: async (action) => {
+        const result = await session.app.execute(action);
+        if (action.type === 'reload') readBackStarted = true;
+        if (action.type === 'snapshot' && readBackStarted) {
+          return { ...result, result: { ...(result.result as PageSnapshot), url: `${BASE}/previous-page` } };
+        }
+        return result;
+      },
+    });
+    expect(await session.run()).toMatchObject({ outcome: 'uncertain', failed: { phase: 'read_back' } });
+  });
+
   it('a submit that lands twice fails on the count the page shows', async () => {
     const { app, run } = setup();
     app.bug.duplicate = true;

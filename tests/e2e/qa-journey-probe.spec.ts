@@ -84,25 +84,26 @@ test('a journey sees refused requests, dialogs without focus and closed menus', 
     return `${end!.outcome}: ${end!.summary}`;
   };
 
-  expect(await run('booked')).toMatch(/^pass/);
+  const staticReadBack = /^uncertain: .*already held before the last possible write/;
+  expect(await run('booked')).toMatch(staticReadBack);
   expect(await run('refused')).toMatch(/^fail: .*step 1.*the site refused the request it sent \(\/qa-probe\/api\/422 answered 422\)/);
   expect(await run('read')).toMatch(/^fail: .*answered 422/);
-  expect(await run('unseen')).toMatch(/^pass/);
+  expect(await run('unseen')).toMatch(staticReadBack);
   // A no-store request that the page never consumes may be invisible to
   // Resource Timing. A static second-page read-back cannot verify the claim;
   // checking for the claimed record itself after navigating again fails.
   expect(await run('unseen', {}, { via: { url: '{{baseUrl}}/' }, checks: [{ kind: 'text', contains: 'Clinic' }] })).toMatch(/^uncertain: .*already held before the last possible write/);
   expect(await run('unseen', {}, { via: { url: '{{baseUrl}}/' }, checks: [booked] })).toMatch(/^fail/);
-  expect(await run('refused', { covers: ['validation_error'] })).toMatch(/^pass/);
-  expect(await run('honest')).toMatch(/^pass/);
+  expect(await run('refused', { covers: ['validation_error'] })).toMatch(staticReadBack);
+  expect(await run('honest')).toMatch(staticReadBack);
   expect(await run('broken')).toMatch(/^uncertain: .*answered 500\), which may or may not matter/);
   // Where the step looks for a control that a visitor finds in the menu.
   const click = { type: 'click' as const, target: catalogue };
   expect(await run('menu', { action: click })).toMatch(/^uncertain: .*inside "Menu", which is closed/);
   expect(await run('menu', { expect: [{ kind: 'element', target: catalogue }] })).toMatch(/^uncertain: .*inside "Menu"/);
   expect(await run('nowhere', { action: click })).toMatch(/^fail/);
-  // The journey passes with every kind of dialog; the focus is a finding of its own.
-  for (const page of ['modal', 'unfocused']) expect(await run(page)).toMatch(/^pass/);
+  // Focus is a finding of its own, while the static booking read-back stays uncertain.
+  for (const page of ['modal', 'unfocused']) expect(await run(page)).toMatch(staticReadBack);
 });
 
 test('the reader itself: which dialog has to take the focus', async ({ context }) => {

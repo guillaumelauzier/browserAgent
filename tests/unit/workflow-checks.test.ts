@@ -68,6 +68,23 @@ describe('evaluateChecks', () => {
     expect(evaluateChecks([check], { snapshot: snap([{ ...slot, disabled: true }, { ...slot, disabled: false }]) })).toMatchObject({ ok: false, failed: expect.stringContaining('ambiguous') });
   });
 
+  it('cannot establish a unique disabled slot from a partial snapshot', () => {
+    const target = { role: 'radio', name: '09:45' };
+    const slot = el({ ref: 'slot', ...target, disabled: true });
+    const snapshot = snap([slot], { truncated: 2 });
+    expect(evaluateChecks([{ kind: 'element', target, disabled: true }], { snapshot }))
+      .toMatchObject({ ok: false, unknown: true });
+    expect(evaluateChecks([{ kind: 'element', target, absent: true }], { snapshot }))
+      .toEqual({ ok: false, failed: 'expected no visible radio "09:45", but 1 are visible' });
+  });
+
+  it('distinguishes a blank form value from an unavailable value', () => {
+    const checks: StepCheck[] = [{ kind: 'element', target: { name: 'Quantity' }, value: '' }];
+    expect(evaluateChecks(checks, { snapshot: snap([{ ...field, value: '' }]) })).toEqual({ ok: true });
+    expect(evaluateChecks(checks, { snapshot: snap([{ ...field, value: undefined }]) }))
+      .toMatchObject({ ok: false, unknown: true });
+  });
+
   it("never writes a sensitive field's value into the failure", () => {
     const r = evaluateChecks([{ kind: 'element', target: { name: 'Password' }, value: 'x' }], { snapshot: snap([secret]) });
     expect(r).toEqual({ ok: false, failed: 'expected "Password" is value "x", but its value is different' });
