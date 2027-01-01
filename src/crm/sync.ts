@@ -868,10 +868,11 @@ export class CrmSyncEngine {
   /** Marks each row verified / not applied / conflict from what is in the sheet now. Returns the verified count. */
   private verifyValues(job: SyncJob, rows: WriteIntent['rows'], cellsOf: (row: number) => SheetCell[]): number {
     let ok = 0;
+    const plans = new Map(job.plans.map((plan) => [plan.contactId, plan]));
     for (const r of rows) {
       const cells = cellsOf(r.row);
       const now = (col: number) => cells[col - 1]?.value ?? '';
-      const before = job.plans.find((p) => p.contactId === r.contactId)?.keys;
+      const before = plans.get(r.contactId)?.keys;
       const current = rowIdentityKeys(cells, job.indexes);
       const identities = r.cells.filter((c) => IDENTITY_KEYS.includes(c.key));
       let after = before;
@@ -909,16 +910,20 @@ export class CrmSyncEngine {
     await this.assertBound(job, 'reconcile');
     if (job.distribution?.state === 'pending') return this.distribute(job, true);
     const open = job.intents.filter((i) => i.status === 'pending' || i.status === 'uncertain');
-    if (open.length && detectHeaderDrift(job.indexes, job.headerSnapshot, await this.readHeader(job.headerRow, job.lastCol))) {
-      throw new AgentError('INVALID_STATE', 'The columns changed after this write. Restore the approved header order before checking the sheet.', false);
-    }
+    const header = { from: job.headerRow, to: job.headerRow };
+    const assertHeader = (row: SheetCell[] | undefined) => {
+      if (detectHeaderDrift(job.indexes, job.headerSnapshot, values(padCells(row, job.lastCol)))) {
+        throw new AgentError('INVALID_STATE', 'The columns changed after this write. Restore the approved header order before checking the sheet.', false);
+      }
+    };
     const { mine, others } = await this.ownedHere();
     let owned = mine;
     const first = job.headerRow + 1;
     for (const intent of open) {
       if (intent.kind === 'append') {
-        const read = await this.d.transport.readRows(first, job.headerRow + this.windowRows, job.lastCol);
-        this.verifyAppends(job, intent.rows, read, first);
+        const { extra: [headerRows, dataRows] } = await this.readRowsAt([], job.lastCol, [header, { from: first, to: job.headerRow + this.windowRows }]);
+        assertHeader(headerRows?.[0]);
+        this.verifyAppends(job, intent.rows, dataRows ?? [], first);
         intent.status = 'reconciled';
         await this.audit({ kind: 'reconcile', rows: intent.rows.length, cells: intent.rows.reduce((n, r) => n + r.cells.length, 0), outcome: 'reconciled' });
         continue;
@@ -928,7 +933,8 @@ export class CrmSyncEngine {
         intent.status = 'reconciled';
         continue;
       }
-      const { at } = await this.readRowsAt(rows, job.lastCol);
+      const { at, extra: [headerRows] } = await this.readRowsAt(rows, job.lastCol, [header]);
+      assertHeader(headerRows?.[0]);
       if (intent.kind === 'values') this.verifyValues(job, intent.rows, at);
       else {
         const applied = (intent.formats ?? []).filter((op) => this.verifiedFormat(job, op, at(op.row)));

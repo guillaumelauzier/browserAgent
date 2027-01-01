@@ -297,6 +297,24 @@ describe('Sheets sync (#73, #76)', () => {
     expect(sheet.cell(4, col('Review status')).value).toBe('Reviewed: no contact info available');
   });
 
+  it('keeps an uncertain write open if the mapped header has changed since approval', async () => {
+    const { svc, sheet, store, init } = setup();
+    await init();
+    await captureAda(svc);
+    const job = await svc.preview();
+    await svc.approve(job.id, approveAll(job), false);
+    sheet.nextWriteFault = 'timeout_applied';
+    expect((await svc.run(job.id)).status).toBe('needs_reconciliation');
+    const email = col('Business email');
+    sheet.cell(1, email).value = 'Personal email';
+    await expect(svc.reconcile(job.id)).rejects.toThrow(/Restore the approved header order/);
+    expect((await store.getJob(job.id))?.status).toBe('needs_reconciliation');
+    expect(sheet.log.filter((line) => line.startsWith('write'))).toHaveLength(1);
+    sheet.cell(1, email).value = 'Business email';
+    expect((await svc.reconcile(job.id)).results).toEqual([{ contactId: 'crm:c-001', result: 'verified' }]);
+    expect(sheet.log.filter((line) => line.startsWith('write'))).toHaveLength(1);
+  });
+
   it('uncertain write that did not apply is reported as not applied (needs a new approval)', async () => {
     const { svc, sheet, init } = setup();
     await init();
