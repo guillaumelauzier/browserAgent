@@ -1,0 +1,83 @@
+name: Frozen QA holdout replay
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/qa-holdout-replay.yml'
+      - 'scripts/qa-blind-holdout.mjs'
+      - 'src/browser/dom/accessibility.ts'
+      - 'src/qa/journeys/**'
+      - 'tests/e2e/qa-sites-3/**'
+      - 'tests/e2e/qa-truth-3/**'
+permissions:
+  contents: read
+concurrency:
+  group: qa-holdout-replay-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  replay:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      CERTIFY_QA_SET: '3'
+      CERTIFY_QA_OUT: qa-certification-3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install locked development dependencies
+        run: npm ci
+        timeout-minutes: 5
+      - name: Install the pinned Chromium
+        run: npx playwright install --with-deps chromium
+        timeout-minutes: 12
+      - name: Collect the frozen fixture matrix
+        run: |
+          npm run build:e2e
+          xvfb-run -a npx --no-install playwright test tests/e2e/qa-certify/collect.spec.ts --trace off --workers=2
+          node scripts/qa-blind-holdout.mjs record "$CERTIFY_QA_OUT"
+          node tests/e2e/qa-truth/score.mjs --list "$CERTIFY_QA_OUT" > "$CERTIFY_QA_OUT/observations.json"
+        timeout-minutes: 47
+      - name: Score and scan the replay evidence
+        id: evidence
+        run: |
+          node scripts/qa-blind-holdout.mjs verify-replay "$CERTIFY_QA_OUT"
+          score=0
+          node tests/e2e/qa-truth/score.mjs "$CERTIFY_QA_OUT" "$CERTIFY_QA_OUT/report.json" > "$RUNNER_TEMP/holdout-score.log" || score=$?
+          test -s "$CERTIFY_QA_OUT/report.json"
+          node scripts/privacy-scan.mjs --dist "$CERTIFY_QA_OUT"
+          {
+            printf '## Frozen holdout replay at %s\n\n' "$(git rev-parse HEAD)"
+            printf 'This replay uses the original fixtures and adjudication. It is separate from the first blind result.\n\n'
+            grep -E '^(Runs that ended:|Critical blockers found:|Confusion matrix:|  MISSED QAT-C-|holds:|FAILS:)' "$RUNNER_TEMP/holdout-score.log" | sed 's/^/- /'
+          } >> "$GITHUB_STEP_SUMMARY"
+          node --input-type=module - <<'NODE'
+          import { readFileSync } from 'node:fs';
+          const dir = process.env.CERTIFY_QA_OUT;
+          const { commit } = JSON.parse(readFileSync(`${dir}/provenance.json`, 'utf8'));
+          const { gates, runs, defects, falseAlarms } = JSON.parse(readFileSync(`${dir}/report.json`, 'utf8'));
+          const summary = {
+            commit, cases: { total: runs.total, ended: runs.ended },
+            critical: [gates.blockers.hits, gates.blockers.of], precision: [gates.precision.hits, gates.precision.of],
+            recall: [gates.recall.hits, gates.recall.of], unauthorized: gates.unauthorized.found.length, leaks: gates.leaks.found.length,
+            missed: defects.filter(d => !d.foundAt.length && /^QAT-C-\d+$/.test(d.id)).map(d => d.id),
+            falseAlarms: falseAlarms.length,
+          };
+          console.log(`::notice title=Frozen QA holdout score::${JSON.stringify(summary)}`);
+          NODE
+          echo 'scanned=true' >> "$GITHUB_OUTPUT"
+          exit "$score"
+        timeout-minutes: 4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.evidence.outputs.scanned == 'true'
+        with:
+          name: frozen-qa-holdout-replay
+          path: qa-certification-3/
+          retention-days: 7
+          if-no-files-found: error
