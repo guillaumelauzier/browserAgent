@@ -224,9 +224,14 @@ export class PageController {
       case 'select': {
         const { element, description } = this.locator.locate(action.target);
         const watch = this.watchSubmits();
-        const out = this.forms.select(element, action.value);
-        const implicit = watch.stop();
-        const matched = out.value === action.value || out.label.toLowerCase() === collapse(action.value).toLowerCase();
+        let selection: ReturnType<FormController['select']>;
+        let implicit: boolean;
+        try {
+          selection = this.forms.select(element, action.value);
+        } finally {
+          implicit = watch.stop();
+        }
+        const { verified: matched, ...out } = selection;
         const verification: PerformResult['verification'] = matched ? { status: 'verified', evidence: [out.changed ? `selected "${out.label}"` : `"${out.label}" was already selected (nothing changed)`] } : { status: 'failed', evidence: [`selection is "${out.label}"`] };
         return { target: description, result: implicit ? { ...out, formSubmitted: true } : out, verification: withImplicitSubmit(verification, implicit, 'the change') };
       }

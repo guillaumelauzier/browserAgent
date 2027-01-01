@@ -163,7 +163,7 @@ describe('FormController', () => {
     const s = document.getElementById('s') as HTMLSelectElement;
     const onChange = vi.fn();
     s.addEventListener('change', onChange);
-    expect(forms().select(s, 'France')).toEqual({ value: 'fr', label: 'France', changed: true });
+    expect(forms().select(s, 'France')).toEqual({ value: 'fr', label: 'France', changed: true, verified: true });
     expect(forms().select(s, 'ca').label).toBe('Canada');
     expect(onChange).toHaveBeenCalledTimes(2);
     expect(() => forms().select(s, 'Spain')).toThrowError(/No option/);
@@ -183,10 +183,17 @@ describe('FormController', () => {
     const events = vi.fn();
     s.addEventListener('change', events);
     s.addEventListener('input', events);
-    expect(forms().select(s, 'Option 2')).toEqual({ value: '2', label: 'Option 2', changed: true });
-    expect(forms().select(s, 'Option 2')).toEqual({ value: '2', label: 'Option 2', changed: false });
+    expect(forms().select(s, 'Option 2')).toEqual({ value: '2', label: 'Option 2', changed: true, verified: true });
+    expect(forms().select(s, 'Option 2')).toEqual({ value: '2', label: 'Option 2', changed: false, verified: true });
     expect(forms().select(s, '2').changed).toBe(false);
     expect(events).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports the live selection when a change handler restores the previous value', () => {
+    document.body.innerHTML = '<select id="s"><option value="basic">Basic</option><option value="pro" label="Premium">Internal text</option></select>';
+    const s = document.getElementById('s') as HTMLSelectElement;
+    s.addEventListener('change', () => { s.value = 'basic'; });
+    expect(forms().select(s, 'Premium')).toEqual({ value: 'basic', label: 'Basic', changed: true, verified: false });
   });
 
   it('switches (aria-checked) are set idempotently too', () => {
