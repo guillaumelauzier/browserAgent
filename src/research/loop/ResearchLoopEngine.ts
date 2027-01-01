@@ -588,7 +588,7 @@ export class ResearchLoopEngine {
     // A session that needed the owner (#66) is checked again before anything else happens.
     if (p.attentionHold) {
       const still = await this.recheckAttention(p, only);
-      const nothingNew = p.attentionHold?.sessions.length === before.length;
+      const nothingNew = p.status === 'running' && p.attentionHold?.sessions.length === before.length;
       if (still.length && (nothingNew || !holdsOnlyItsSessions(p))) {
         p.blockedReason = `${STILL_HELD} ${still.join(' ')} Nothing was sent. Fix it, then resume again.`;
         await this.save(p);
