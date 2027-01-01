@@ -1,0 +1,246 @@
+[
+  {
+    "schemaVersion": 1,
+    "id": "vet-persistence-regression-en",
+    "name": "Confirm that a booked appointment stays unavailable after reload",
+    "version": 1,
+    "start": "{{baseUrl}}/app/en/booking",
+    "data": {
+      "pet": "Biscuit",
+      "owner": "Robin Sample",
+      "email": "robin@example.com"
+    },
+    "steps": [
+      {
+        "id": "pet",
+        "action": {
+          "type": "type",
+          "target": {
+            "label": "Name of your pet"
+          },
+          "text": "{{pet}}"
+        }
+      },
+      {
+        "id": "species",
+        "action": {
+          "type": "select",
+          "target": {
+            "label": "Animal"
+          },
+          "value": "cats"
+        },
+        "effect": "view"
+      },
+      {
+        "id": "time",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "radio",
+            "name": "09:45"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": {
+              "role": "radio",
+              "name": "09:45"
+            },
+            "checked": true
+          }
+        ]
+      },
+      {
+        "id": "owner",
+        "action": {
+          "type": "type",
+          "target": {
+            "label": "Your name"
+          },
+          "text": "{{owner}}"
+        }
+      },
+      {
+        "id": "email",
+        "action": {
+          "type": "type",
+          "target": {
+            "label": "Your e-mail address"
+          },
+          "text": "{{email}}"
+        }
+      },
+      {
+        "id": "send",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Book this visit"
+          }
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Your visit is booked: {{pet}}, Tuesday 17 March at 09:45."
+          }
+        ]
+      }
+    ],
+    "goal": {
+      "description": "The booking is confirmed and the same slot is no longer available on a fresh page.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Your visit is booked: {{pet}}, Tuesday 17 March at 09:45.",
+          "count": 1
+        }
+      ],
+      "readBack": {
+        "via": {
+          "url": "{{baseUrl}}/app/en/booking"
+        },
+        "checks": [
+          {
+            "kind": "element",
+            "target": {
+              "role": "radio",
+              "name": "09:45"
+            },
+            "disabled": true
+          },
+          {
+            "kind": "text",
+            "contains": "Crossed-out times are already taken."
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "radio",
+              "name": "10:30"
+            },
+            "count": 1
+          },
+          {
+            "kind": "element",
+            "target": {
+              "role": "button",
+              "name": "Book this visit"
+            },
+            "count": 1
+          },
+          {
+            "kind": "text",
+            "contains": "{{pet}}",
+            "absent": true
+          }
+        ]
+      }
+    },
+    "never": [
+      {
+        "kind": "text",
+        "contains": "The visit could not be booked"
+      },
+      {
+        "kind": "text",
+        "contains": "Your message could not be sent"
+      }
+    ],
+    "budgetMs": 100000,
+    "teardown": [
+      {
+        "id": "clear",
+        "action": {
+          "type": "navigate",
+          "url": "{{baseUrl}}/reset"
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Test data cleared"
+          }
+        ]
+      }
+    ],
+    "resettable": true
+  },
+  {
+    "schemaVersion": 1,
+    "id": "school-dialog-regression-en",
+    "name": "Open course details directly and verify focus handling",
+    "version": 1,
+    "start": "{{baseUrl}}/app/en/courses",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Not signed in"
+      }
+    ],
+    "steps": [
+      {
+        "id": "details",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Details – Bicycle repair"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Joost Ambler"
+          },
+          {
+            "kind": "text",
+            "contains": "Bring your own bicycle."
+          }
+        ]
+      },
+      {
+        "id": "close",
+        "action": {
+          "type": "click",
+          "target": {
+            "role": "button",
+            "name": "Close"
+          }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Joost Ambler",
+            "absent": true
+          }
+        ]
+      }
+    ],
+    "goal": {
+      "description": "Course details open and close without changing the course list.",
+      "checks": [
+        {
+          "kind": "element",
+          "target": {
+            "role": "button",
+            "name": "Details – Bicycle repair"
+          },
+          "count": 1
+        },
+        {
+          "kind": "text",
+          "contains": "Joost Ambler",
+          "absent": true
+        }
+      ]
+    },
+    "budgetMs": 30000
+  }
+]

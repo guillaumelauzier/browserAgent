@@ -340,6 +340,28 @@ test('reporter produces bounded live snapshots for retry attempts without raw da
   }
 });
 
+test('CI failure annotations expose only the allowlisted test location and status', (t) => {
+  const savedActions = process.env.GITHUB_ACTIONS;
+  const savedProgress = process.env.BIA_QA_PROGRESS_FILE;
+  const log = t.mock.method(console, 'log', () => undefined);
+  try {
+    process.env.GITHUB_ACTIONS = 'true';
+    delete process.env.BIA_QA_PROGRESS_FILE;
+    const reporter = new QaProgressReporter();
+    const target = { id: 'private-test-id', expectedStatus: 'passed', location: { file: '/private/stub.spec.ts', line: 42 } };
+    const failed = { status: 'failed', errors: ['private failure text'] };
+    reporter.onTestEnd(target, failed);
+    reporter.onTestEnd({ ...target, expectedStatus: 'failed' }, failed);
+    reporter.onTestEnd({ ...target, location: { file: '/private/unsafe name.spec.ts', line: 42 } }, failed);
+    assert.deepEqual(log.mock.calls.map((call) => call.arguments), [[
+      '::error file=tests/e2e/stub.spec.ts,line=42,title=Synthetic browser test failed::stub.spec.ts:42',
+    ]]);
+  } finally {
+    if (savedActions === undefined) delete process.env.GITHUB_ACTIONS; else process.env.GITHUB_ACTIONS = savedActions;
+    if (savedProgress !== undefined) process.env.BIA_QA_PROGRESS_FILE = savedProgress;
+  }
+});
+
 // Exercise the actual pinned Playwright JSON reporter (no browser or network).
 // In dependency-free source-only checkouts this one contract test is skipped.
 const requireFromHere = createRequire(import.meta.url);

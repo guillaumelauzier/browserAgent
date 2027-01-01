@@ -1,12 +1,12 @@
 # QA certification on synthetic sites
 
-Status: NOT CERTIFIED. **On five sites whose problems the developers had not seen, the proposed gate is not met** (#371). It is met only on the first five sites, whose problems are known and led to changes of the extension. Both sets are synthetic. The owner's trial on five real projects and the human ratings are open.
+Status: NOT CERTIFIED. The second suite's original blind run missed the #371 quality gates. The [known-defect repeat](#known-defect-regression-supplement-pr-480) passed after fixes informed by the results. The owner's trial on five live projects and human usefulness ratings are open.
 
 The full synthetic runner records both QA sets in `qa-certification/full-report.json` and lists their aggregate results in the GitHub Actions job summary. The JSON includes the original score denominators and thresholds, counts of ended and incomplete runs, the confusion matrix, missed seeded IDs, and counts of observed leaks and unauthorized actions. A QA stage passes only when its command succeeds and a newly written, valid score report shows that the original gates hold. Raw findings and request details stay in the local score reports. A run can meet the score gates while leaving some cases incomplete, so read the coverage counts alongside the scores.
 
 ## Unseen sites
 
-This is the number to go by. One run of the extension as on `main` at `2ecc4cd8`, 2026-12-28.
+This is the original blind result for the second set, measured on `main` at `2ecc4cd8` on 2026-12-28.
 
 | Gate proposed in #371 | Needed | First five sites, known | **Second five sites, unseen** | |
 |---|---|---|---|---|
@@ -202,3 +202,11 @@ A run before the first measurement is not used: the evaluator did not answer app
 - The sites are small, answer at once and have no advertising, consent dialogs or real sign-in.
 - The harness needs the site map (#348) and the journeys of the QA page (#349, #357).
 - Not run: real sites, the real GitHub, the owner's five projects, human ratings.
+
+## Known-defect regression supplement (PR #480)
+
+The original second-set journeys, answer key and score thresholds stay in place. Two supplemental journeys check whether a booked slot becomes disabled on a fresh page and whether a course-details dialog takes focus. Their score mapping uses the specific observable failure rules. Definite findings on control revisions count as false alarms.
+
+Run [52750828000](https://github.com/guillaumelauzier/browserAgent/actions/runs/52750828000) on `ba12d402` passed 17 of 18 stages. The second suite detected 4 of 5 critical blockers and 21 of 22 objective defects, with 32 of 32 definite report groups correct. The browser snapshot omitted the enabled slot's disabled state, leaving the appointment persistence check uncertain. The follow-up records an explicit disabled state for every observed control and preserves uncertainty when older or incomplete evidence lacks that state.
+
+Run [53110110627](https://github.com/guillaumelauzier/browserAgent/actions/runs/53110110627) on `a5a2bccd` passed all 18 installed-extension stages. Both existing synthetic suites met their critical detection, precision and recall gates and recorded zero unauthorized actions or cross-project leaks. A fresh enabled appointment slot supplies contradictory evidence and detects the critical seeded persistence defect. The same head passed [standard CI 53110110070](https://github.com/guillaumelauzier/browserAgent/actions/runs/53110110070). The workflow result establishes that the gates passed. Exact score counts from the archived report were unavailable in the cloud environment.

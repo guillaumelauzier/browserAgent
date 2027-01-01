@@ -550,7 +550,9 @@ export class DOMInspector {
       const href = (el as HTMLAnchorElement).href;
       if (href) d.href = href;
     }
-    if (isDisabled(el)) d.disabled = true;
+    // A live DOM read knows both states. Keep false explicit so a verifier can distinguish
+    // an enabled control from missing evidence in an older or incomplete snapshot.
+    d.disabled = isDisabled(el);
     if (!d.editable && tag !== 'select') {
       const icon = iconHint(el);
       if (icon) d.icon = icon;

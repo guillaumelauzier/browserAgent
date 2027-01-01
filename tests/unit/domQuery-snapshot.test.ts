@@ -36,6 +36,16 @@ describe('#238 query snapshot', () => {
     expect(inspect(html, false).elements.map((e) => e.name)).toEqual(['Delete', 'Delete', 'Save']);
   });
 
+  it('records both enabled and disabled states in ordinary and detailed snapshots', () => {
+    const html = '<button>Available</button><button disabled>Taken</button><div role="button" aria-disabled="true">Unavailable</div><fieldset disabled><legend>Group</legend><input aria-label="Inherited"><input aria-label="Radio" type="radio"></fieldset>';
+    for (const includeHidden of [false, true]) {
+      const q = inspect(html, includeHidden);
+      for (const [name, disabled] of [['Available', false], ['Taken', true], ['Unavailable', true], ['Inherited', true], ['Radio', true]] as const) {
+        expect(q.elements.find((e) => e.name === name), name).toMatchObject({ disabled });
+      }
+    }
+  });
+
   it('lists a native select’s options with value, selected, disabled and optgroup label', () => {
     const q = inspect(`<label for="c">Country</label><select id="c"><option value="" disabled>Choose…</option><optgroup label="Americas"><option value="ca">Canada</option></optgroup><optgroup label="Europe" disabled><option value="fr" selected>France</option></optgroup></select>`);
     const sel = q.elements.find((e) => e.tag === 'select')!;

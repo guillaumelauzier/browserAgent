@@ -1,0 +1,49 @@
+name: Full synthetic certification
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/synthetic-certification.yml'
+permissions:
+  contents: read
+concurrency:
+  group: full-synthetic-certification-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  certify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+        timeout-minutes: 5
+      - name: Install pinned Chromium
+        run: npx playwright install --with-deps chromium
+        timeout-minutes: 12
+      - name: Run every synthetic certification stage
+        run: xvfb-run -a npm run certify:all
+        timeout-minutes: 100
+      - name: Scan certification report before upload
+        if: always()
+        id: scan
+        run: |
+          test -f qa-certification/full-report.json
+          mkdir -p certification-report
+          cp qa-certification/full-report.json certification-report/
+          node scripts/privacy-scan.mjs --dist certification-report
+        timeout-minutes: 2
+      - name: Upload synthetic report only
+        if: always() && steps.scan.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: full-synthetic-certification
+          path: certification-report/full-report.json
+          retention-days: 7
+          if-no-files-found: error

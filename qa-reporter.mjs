@@ -1,5 +1,5 @@
-// Playwright reporter for the synthetic QA lane only. Never writes raw errors,
-// test titles, stdout, attachments, URLs or absolute paths to the progress file.
+// Playwright reporter for synthetic checks. Only allowlisted locations and
+// statuses are used in progress files and CI annotations.
 import { writeFileSync, renameSync } from 'node:fs';
 import { basename } from 'node:path';
 
@@ -17,6 +17,7 @@ const location = (test, result) => {
 export default class QaProgressReporter {
   constructor() {
     this.path = process.env.BIA_QA_PROGRESS_FILE;
+    this.annotateCi = !this.path && process.env.GITHUB_ACTIONS === 'true';
     this.started = Date.now();
     this.finished = new Set();
     this.attemptsFinished = 0;
@@ -24,7 +25,7 @@ export default class QaProgressReporter {
     this.current = null;
     this.lastCompleted = null;
   }
-  printsToStdio() { return false; }
+  printsToStdio() { return this.annotateCi; }
   publish() {
     if (!this.path) return;
     const snapshot = {
@@ -46,6 +47,10 @@ export default class QaProgressReporter {
     this.lastCompleted = { ...location(test, result), durationMs: duration(result.duration),
       status: statuses.includes(result.status) ? result.status : 'unknown' };
     this.publish();
+    const { file, line, status } = this.lastCompleted;
+    if (this.annotateCi && file && line && ['failed', 'timedOut', 'interrupted'].includes(status) && status !== test.expectedStatus) {
+      console.log(`::error file=tests/e2e/${file},line=${line},title=Synthetic browser test ${status}::${file}:${line}`);
+    }
   }
   onEnd() { this.current = null; this.publish(); }
 }

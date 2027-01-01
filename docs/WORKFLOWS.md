@@ -119,7 +119,7 @@ never by a model, and they do not trust the controller's own report.
 | `{ kind: 'element', target, count }` | exactly `count` visible elements match `target` |
 | `{ kind: 'element', target, added }` (postconditions only) | `added` more match than just before the action |
 | `{ kind: 'element', target, absent: true }` | none matches |
-| `{ kind: 'element', target, value?, checked?, expanded? }` | **exactly one** visible element matches (two is a failure, never "the first"), and its state is the one given |
+| `{ kind: 'element', target, value?, checked?, expanded?, disabled? }` | **exactly one** visible element matches (two is a failure, never "the first"), and its state is the one given |
 
 * **Targets** are described by role and accessible name (or text, label,
   placeholder), never by a snapshot ref, so a check holds across re-renders
