@@ -114,7 +114,7 @@ describe('Gemini page through ChatPage (synthetic UI)', () => {
   it('only collects document anchors from the identified answer body', () => {
     document.body.innerHTML = geminiPage({ turns: [{ user: 'q', reply: ['Current answer.'] }] });
     const response = document.querySelector('model-response')!;
-    response.insertAdjacentHTML('beforeend', '<aside><a href="https://docs.google.com/document/d/DecoyFolder0000/edit">Stale reference</a></aside>');
+    response.insertAdjacentHTML('beforeend', '<aside><a href="https://docs.google.com/document/d/1SharedDocAbCdEfGhIj/edit">Stale reference</a></aside>');
     response.querySelector('message-content')!.insertAdjacentHTML('beforeend', `<a href="${receipt.drive_url}">Current receipt</a>`);
     expect(inspect().links).toEqual([{ href: receipt.drive_url, text: 'Current receipt' }]);
   });

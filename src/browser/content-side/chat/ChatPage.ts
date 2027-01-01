@@ -968,12 +968,15 @@ export class ChatPage {
     const composer = this.composer(p);
     const blocker = this.blocker(p, !!composer, lastUser);
     if (blocker) throw new AgentError('INVALID_STATE', blocker.message);
+    if (lastUser && (!lastAssistant || precedes(lastAssistant, lastUser)) && this.providerStreaming(p, lastUser)) {
+      throw new AgentError('INVALID_STATE', '[PROVIDER_REPLY_STREAMING] This conversation is still generating a response. Wait for it to finish.');
+    }
     const research = this.research(p, lastUser);
     if (research?.state === 'plan') {
       throw new AgentError('INVALID_STATE', 'A research plan needs your approval in this conversation.');
     }
-    const currentResponse = lastAssistant && (!lastUser || precedes(lastUser, lastAssistant)) ? lastAssistant : lastUser;
-    if (research?.state === 'running' || this.stopButton(p) || this.providerStreaming(p, currentResponse)) {
+    if (research?.state === 'running' || this.stopButton(p) ||
+        (lastAssistant && (!lastUser || precedes(lastUser, lastAssistant)) && this.providerStreaming(p, lastAssistant))) {
       throw new AgentError('INVALID_STATE', 'This conversation is still generating a response. Wait for it to finish.');
     }
     if (!composer) throw new AgentError('TARGET_NOT_FOUND', p.researcher

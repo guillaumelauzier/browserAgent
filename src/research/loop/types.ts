@@ -354,10 +354,10 @@ export type TurnState =
   | 'blocked';
 
 export interface TurnBaseline {
-  userCount: number;
-  assistantCount: number;
   /** Last posted user bubble before a researcher Send, when readable. */
   lastUserFingerprint?: string;
+  userCount: number;
+  assistantCount: number;
 }
 
 export interface ChatTurn {
