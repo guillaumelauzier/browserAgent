@@ -26,7 +26,7 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
  * write (a full quota, say), with this message, until `stopFailing()`.
  * `sheetsEndpoint`: the endpoint the service is built with (guard tests).
  */
-function setup(opts: { failSetAfterWrite?: string; sheetsEndpoint?: string } = {}) {
+function setup(opts: { failSetAfterWrite?: string; sheetsEndpoint?: string; now?: () => number } = {}) {
   const sheet = syntheticCrm();
   const area = memoryArea();
   let failSet = false;
@@ -49,7 +49,7 @@ function setup(opts: { failSetAfterWrite?: string; sheetsEndpoint?: string } = {
     format: (r) => sheet.format(r),
   };
   let n = 0;
-  const service = new CrmService({ store: new CrmStore(area), transport: () => gated, now: () => NOW, newId: () => `id${++n}`, ...(opts.sheetsEndpoint !== undefined && { sheetsEndpoint: opts.sheetsEndpoint }) });
+  const service = new CrmService({ store: new CrmStore(area), transport: () => gated, now: opts.now ?? (() => NOW), newId: () => `id${++n}`, ...(opts.sheetsEndpoint !== undefined && { sheetsEndpoint: opts.sheetsEndpoint }) });
   const ranges: string[] = [];
   const sheets: CrmDeps['sheets'] = {
     getSpreadsheet: async (id) => ({ spreadsheetId: id, title: 'Synthetic CRM', sheets: [{ sheetId: 7, title: 'Contacts', index: 0, rowCount: 1000, columnCount: 15 }] }),
@@ -168,7 +168,7 @@ describe('worksheet selection validates the mapping (#76, requirement 3)', () =>
 });
 
 describe('a background run that throws (#76, audit P1/P2)', () => {
-  it('settles the job as paused (no write in flight); Pause, Resume and Cancel work again', async () => {
+  it('retains the durable pending intent when local storage fails after writing to Sheets', async () => {
     const t = setup({ failSetAfterWrite: 'storage write failed' });
     const job = await ready(t);
     await t.call({ type: 'crmApprove', jobId: job.id, approvals: approveAll(job), formatting: false });
@@ -176,29 +176,65 @@ describe('a background run that throws (#76, audit P1/P2)', () => {
     const r = await settle(t, job.id);
     t.stopFailing();
     expect(r.error).toBe('storage write failed');
-    // The batch's write was verified before storage failed: nothing is in flight.
-    expect(r.job.status).toBe('paused');
+    expect(r.job.status).toBe('needs_reconciliation');
     expect(r.job.pauseRequested).toBeUndefined();
+    await expect(t.call({ type: 'crmCancel', jobId: job.id })).rejects.toThrow(/reconcile/);
+    const reconciled = await t.call({ type: 'crmReconcile', jobId: job.id }) as SyncJob;
+    expect(reconciled.results).toEqual([{ contactId: 'crm:c-001', result: 'verified' }]);
     const cancelled = (await t.call({ type: 'crmCancel', jobId: job.id })) as SyncJob;
     expect(cancelled.status).toBe('cancelled');
   });
 
-  it('settles the job as needing reconciliation when a write intent is still open', async () => {
+  it('pauses without a write when the intent could not be saved', async () => {
     const t = setup();
     const job = await ready(t);
-    // Storage fails when the write intent is persisted: a write may be in flight from here on.
+    // The intent fails to save, so there is no authorized request to reconcile.
     const set = t.area.set;
     t.area.set = async (items) => {
       if (JSON.stringify(items).includes('"kind":"values","status":"pending"')) throw new Error('storage write failed');
       return set(items);
     };
-    // The run fails before it is seen running, so the approval itself reports the error.
-    await expect(t.call({ type: 'crmApprove', jobId: job.id, approvals: approveAll(job), formatting: false })).rejects.toThrow('storage write failed');
+    // The failure may reach the caller before or after background polling starts.
+    await t.call({ type: 'crmApprove', jobId: job.id, approvals: approveAll(job), formatting: false }).catch((error: unknown) => {
+      expect(error).toEqual(new Error('storage write failed'));
+    });
     t.release();
     const r = await settle(t, job.id);
     expect(r.error).toBe('storage write failed');
-    expect(r.job.status).toBe('needs_reconciliation');
-    await expect(t.call({ type: 'crmResume', jobId: job.id })).rejects.toThrow(/Reconcile the uncertain write first/);
+    expect(r.job.status).toBe('paused');
+    expect(r.job.intents).toEqual([]);
+    expect(t.sheet.log.filter((line) => line.startsWith('write'))).toEqual([]);
+  });
+
+  it('does not claim full verification after an owner deletes the pending write evidence', async () => {
+    const t = setup({ failSetAfterWrite: 'storage write failed' });
+    const job = await ready(t);
+    await t.call({ type: 'crmApprove', jobId: job.id, approvals: approveAll(job), formatting: false });
+    t.release();
+    await settle(t, job.id);
+    t.stopFailing();
+    await t.service.deleteContact('crm:c-001');
+    const before = t.sheet.log.filter((line) => line.startsWith('write'));
+    const checked = await t.service.reconcile(job.id);
+    expect(checked).toMatchObject({ status: 'blocked', missingVerificationEvidence: true });
+    expect(checked.results).toEqual([]);
+    expect(t.sheet.log.filter((line) => line.startsWith('write'))).toEqual(before);
+    await expect(t.service.resume(job.id)).rejects.toThrow(/worksheet history/);
+  });
+
+  it('purges expired captures before building a guarded manual preview', async () => {
+    let now = NOW;
+    const t = setup({ now: () => now });
+    await ready(t);
+    const captured = await t.service.capture({
+      contactId: 'crm:c-001', source: 'manual_entry', lawfulBasis: 'consent',
+      ownerConfirmed: true, fields: { email: 'expired@example.test' },
+    });
+    expect(captured.ok).toBe(true);
+    now += 366 * 86_400_000;
+    const job = await t.service.preview();
+    expect(job.plans.flatMap((plan) => plan.changes.map((change) => change.key))).not.toContain('email');
+    expect((await t.service.view()).captures).toEqual([]);
   });
 
   it('Pause frees a job left "running" with no active run (resume and cancel then work)', async () => {

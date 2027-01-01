@@ -6,7 +6,7 @@
  * each profile themselves with a normal link, looks at it, and records what
  * they saw. The extension never opens, reads or clicks LinkedIn on its own.
  */
-import { contactIdFor, identityKeys, normalizeCrmId } from './identity';
+import { contactIdFor, identityKeys, identityKeysDisagree, normalizeCrmId } from './identity';
 import { profileUrlFromCell } from './profileUrl';
 import { isInconclusive, type ReviewOutcome, type ReviewStatus, type SheetCell } from './types';
 
@@ -48,7 +48,7 @@ export interface QueueColumns {
 
 export interface QueueImportIssue {
   row: number;
-  problem: 'no_identity' | 'invalid_profile_url' | 'duplicate';
+  problem: 'no_identity' | 'invalid_profile_url' | 'duplicate' | 'identity_conflict';
   detail?: string;
 }
 
@@ -74,7 +74,13 @@ export const MAX_QUEUE_ITEMS = 5_000;
  */
 export function importReviewQueue(rows: SheetCell[][], cols: QueueColumns, existing: readonly ReviewItem[], opts: { firstRow: number; now: number }): QueueImportResult {
   const byKey = new Map<string, ReviewItem>();
-  for (const item of existing) byKey.set(item.id, item);
+  const ambiguous = new Set<string>();
+  for (const item of existing) {
+    for (const key of new Set([item.id, ...identityKeys(item.crmId, item.profileUrl)])) {
+      if (byKey.has(key)) ambiguous.add(key);
+      else byKey.set(key, item);
+    }
+  }
   const seen = new Set<string>();
   const items: ReviewItem[] = [];
   const issues: QueueImportIssue[] = [];
@@ -101,7 +107,13 @@ export function importReviewQueue(rows: SheetCell[][], cols: QueueColumns, exist
     if (!profile.ok && profile.reason !== 'empty') issues.push({ row, problem: 'invalid_profile_url', detail: profile.reason });
     if (items.length >= MAX_QUEUE_ITEMS) return;
     const displayName = (cols.name ? cells[cols.name - 1]?.value ?? '' : '').trim().slice(0, 200);
-    const prev = keys.map((k) => byKey.get(k)).find(Boolean);
+    const previous = [...new Set(keys.flatMap((k) => byKey.get(k) ?? []))];
+    const prev = previous[0];
+    if (previous.length > 1 || keys.some((k) => ambiguous.has(k)) ||
+        (prev && identityKeysDisagree(keys, [prev.id, ...identityKeys(prev.crmId, prev.profileUrl)]))) {
+      issues.push({ row, problem: 'identity_conflict' });
+      return;
+    }
     const base: ReviewItem = prev
       ? { ...prev, id, displayName, rowHint: row }
       : { id, displayName, rowHint: row, status: 'pending', attempts: 0, updatedAt: opts.now };
