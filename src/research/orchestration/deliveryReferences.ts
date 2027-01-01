@@ -53,6 +53,8 @@ const PATHS: { re: RegExp; kind: DeliveryReferenceKind; host: 'docs.google.com' 
   { re: path('document'), kind: 'doc', host: 'docs.google.com' },
   { re: path('spreadsheets'), kind: 'sheet', host: 'docs.google.com' },
   { re: path('presentation'), kind: 'file', host: 'docs.google.com' },
+  { re: path('drawings'), kind: 'file', host: 'docs.google.com' },
+  { re: path('forms'), kind: 'file', host: 'docs.google.com' },
   { re: path('file'), kind: 'file', host: 'drive.google.com' },
   { re: path('drive', 'folders/'), kind: 'folder', host: 'drive.google.com' },
 ];
@@ -78,8 +80,8 @@ export function parseDeliveryUrl(raw: string): Omit<DeliveryReference, 'via'> | 
     return { kind: p.kind, id: m[1]! };
   }
   if (host === 'drive.google.com' && u.pathname === '/open') {
-    const id = u.searchParams.get('id');
-    if (id && ID_RE.test(id)) return { kind: 'file', id };
+    const [id, ...other] = u.searchParams.getAll('id');
+    if (id && !other.length && ID_RE.test(id)) return { kind: 'file', id };
   }
   return undefined;
 }
@@ -125,13 +127,15 @@ export const fileReferences = (refs: readonly DeliveryReference[]) => refs.filte
 
 /**
  * The pointer the independent Drive check starts from when a reply has no
- * JSON delivery receipt: the first Google Doc, else the first other file.
+ * JSON delivery receipt: the unique Google Doc, else the unique other file.
  * Marked `status: 'other'` (a link is not a "published" claim) and
  * `source: 'free_text'`. Undefined when the reply names no file.
  */
 export function pointerReport(assignmentId: string, refs: readonly DeliveryReference[]): DeliveryReportV2 | undefined {
   const files = fileReferences(refs);
-  const pick = files.find((r) => r.kind === 'doc') ?? files[0];
+  const docs = files.filter((r) => r.kind === 'doc');
+  const candidates = docs.length ? docs : files;
+  const pick = candidates.length === 1 ? candidates[0] : undefined;
   if (!pick) return undefined;
   return { assignmentId, status: 'other', evidenceIds: [], fileId: pick.id, source: 'free_text' };
 }
