@@ -2,7 +2,7 @@
 // Run synthetic certification in a clean order. Nothing here contacts an AI,
 // Google, CRM, employer or GitHub account. Registry audits use npm's registry.
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
@@ -147,6 +147,30 @@ function execute(stage) {
   return scoreFile ? { ...outcome, score: freshQaScore(scoreFile, previous) } : outcome;
 }
 
+export function certificationSummary(report) {
+  const rows = [
+    '## Synthetic certification',
+    '',
+    `Build: \`${report.commit}\`. Result: **${report.status}**. Live certification: not run.`,
+    '',
+    '| Stage | Outcome |',
+    '| --- | --- |',
+  ];
+  for (const stage of report.stages) rows.push(`| ${stage.id} | ${stage.status} |`);
+  for (const stage of report.stages.filter((s) => s.qaScore)) {
+    const { runs, gates, missedDefects } = stage.qaScore;
+    const ratio = ({ hits, of }) => `${hits}/${of}`;
+    rows.push(
+      '', `### ${stage.id}`, '',
+      `- Completed cases: ${runs.ended}/${runs.total}. Critical defects: ${ratio(gates.blockers)}.`,
+      `- Precision: ${ratio(gates.precision)}. Recall: ${ratio(gates.recall)}.`,
+      `- Observed cross-project leaks: ${gates.leaks}. Observed unauthorized actions: ${gates.unauthorized}.`,
+      `- Missed seeded defects: ${missedDefects.join(', ') || 'none'}.`,
+    );
+  }
+  return `${rows.join('\n')}\n`;
+}
+
 function main() {
   const args = process.argv.slice(2);
   if (args.length === 1 && args[0] === '--list') {
@@ -169,6 +193,7 @@ function main() {
     finishedAt: new Date().toISOString() };
   mkdirSync(dirname(reportPath), { recursive: true });
   writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n');
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, certificationSummary(report));
   console.log(`Synthetic certification: ${report.status}. Report: ${reportPath}. Live certification: not run.`);
   if (report.status !== 'passed') process.exitCode = 1;
 }

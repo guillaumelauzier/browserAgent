@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { freshQaScore, runCertification, scoreFileMark, stages, summarizeQaScore, syntheticEnv } from './certify-all.mjs';
+import { certificationSummary, freshQaScore, runCertification, scoreFileMark, stages, summarizeQaScore, syntheticEnv } from './certify-all.mjs';
 
 const rawScore = {
   schemaVersion: 1,
@@ -132,4 +132,15 @@ test('does not attach a stale, missing or malformed score file', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('the Actions summary shows stage status and aggregate scores without raw findings', () => {
+  const qa = { ...stages.find((s) => s.id === 'qa-site-certification'), requires: [] };
+  const report = runCertification([qa, { ...qa, id: 'blocked', requires: ['missing'] }], () => ({ status: 0, score }));
+  const summary = certificationSummary({ ...report, commit: 'a'.repeat(40) });
+  assert.match(summary, /\| qa-site-certification \| passed \|/);
+  assert.match(summary, /\| blocked \| blocked \|/);
+  assert.match(summary, /Completed cases: 2\/3\. Critical defects: 1\/1\./);
+  assert.match(summary, /Live certification: not run/);
+  assert.doesNotMatch(summary, /private fixture/);
 });
