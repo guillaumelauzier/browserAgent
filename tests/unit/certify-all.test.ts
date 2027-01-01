@@ -6,8 +6,8 @@ it('runs the synthetic certification coordinator contract in an independent Node
   const output = execFileSync(process.execPath, ['--test', '--test-reporter=tap', 'scripts/certify-all.test.mjs'], {
     cwd: resolve(import.meta.dirname, '../..'), encoding: 'utf8',
   });
-  expect(output).toMatch(/^# tests 5$/m);
-  expect(output).toMatch(/^# pass 5$/m);
+  expect(output).toMatch(/^# tests 10$/m);
+  expect(output).toMatch(/^# pass 10$/m);
   expect(output).toMatch(/^# fail 0$/m);
   expect(output).toMatch(/^# skipped 0$/m);
 });
