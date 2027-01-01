@@ -520,14 +520,14 @@ export class DOMInspector {
       const type = el.getAttribute('type');
       if (type) d.type = type.toLowerCase();
       if (tag === 'select') {
-        const chosen = [...(el as HTMLSelectElement).selectedOptions].map((o) => collapse(o.text)).filter(Boolean);
+        const chosen = [...(el as HTMLSelectElement).selectedOptions].map((o) => collapse(o.label || o.text)).filter(Boolean);
         if (chosen.length) d.selectedText = chosen.join(', ').slice(0, valueMax);
         if (details) {
           const all = [...(el as HTMLSelectElement).options];
           d.optionCount = all.length;
           d.options = all.slice(0, SELECT_OPTIONS_MAX).map((o) => {
             const group = o.parentElement?.tagName.toLowerCase() === 'optgroup' ? (o.parentElement as HTMLOptGroupElement).label : undefined;
-            return { text: collapse(o.text).slice(0, QUERY_OPTION_TEXT_MAX), value: o.value.slice(0, QUERY_OPTION_TEXT_MAX), selected: o.selected, disabled: o.disabled || !!(o.parentElement as HTMLOptGroupElement | null)?.disabled, ...(group && { group: collapse(group).slice(0, LIMITS.elementTextLength) }) };
+            return { text: collapse(o.label || o.text).slice(0, QUERY_OPTION_TEXT_MAX), value: o.value.slice(0, QUERY_OPTION_TEXT_MAX), selected: o.selected, disabled: o.disabled || !!(o.parentElement as HTMLOptGroupElement | null)?.disabled, ...(group && { group: collapse(group).slice(0, LIMITS.elementTextLength) }) };
           });
         }
       }

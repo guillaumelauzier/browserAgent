@@ -1,5 +1,7 @@
 /** Every rule, the WCAG 2.2 success criterion it looks at, and the exceptions it applies. docs/QA-ACCESSIBILITY.md lists the same table. */
 export const RULES = {
+  'a11y.title.page': { sc: '2.4.2', title: 'The page has a title', exceptions: 'Whether the title describes the topic or purpose needs human review.' },
+  'a11y.name.dialog': { sc: '4.1.2', title: 'Visible dialogs have an accessible name', exceptions: 'Hidden dialogs are excluded. Verify opening, trapping and restoring focus with real keys.' },
   'a11y.name.control': { sc: '4.1.2', title: 'Controls have an accessible name', exceptions: 'Hidden, inert and disabled-by-hiding controls are not checked.' },
   'a11y.role.control': { sc: '4.1.2', title: 'Custom controls have a valid role and its required state', exceptions: 'A click handler added from a script cannot be seen.' },
   'a11y.role.hidden-focus': { sc: '4.1.2', title: 'Nothing focusable is hidden from assistive technology', exceptions: 'Elements Tab cannot reach.' },

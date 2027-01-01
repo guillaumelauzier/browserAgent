@@ -32,7 +32,7 @@ export default defineConfig(({ mode }) => ({
   publicDir: false,
   // The content script answers a ping with this build (#144).
   define: buildInfoDefine(),
-  plugins: [onDemandScripts({ 'qa-a11y.js': 'extension/content/qaA11y.ts' }, mode !== 'production' ? 'inline' : false)],
+  plugins: [onDemandScripts({ 'qa-a11y.js': 'extension/content/qaA11y.ts', 'qa-content.js': 'extension/content/qaContent.ts' }, mode !== 'production' ? 'inline' : false)],
   resolve: { alias },
   build: {
     outDir: outDirFor(mode),

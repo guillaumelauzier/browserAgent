@@ -171,7 +171,19 @@ function occurrence(o: ObservationData): OccurrenceView {
 
 function findingView(f: RedactedFinding, a: Annotation | undefined): FindingView {
   const failed = failing(f);
-  const ordered = [...failed, ...f.occurrences.filter((o) => !failed.includes(o))];
+  // Show one failure per tested condition before filling the evidence preview with repetitions.
+  const conditionOf = (o: ObservationData) => JSON.stringify([
+    o.build, o.route, o.viewport.width, o.viewport.height, o.locale, o.userState, o.audience.label, o.journey?.digest,
+  ]);
+  const first = new Map<string, ObservationData>();
+  const repeats: ObservationData[] = [];
+  for (const o of [...failed].sort((a, b) => b.observedAt - a.observedAt)) {
+    const key = conditionOf(o);
+    if (first.has(key)) repeats.push(o);
+    else first.set(key, o);
+  }
+  const failedIds = new Set(failed);
+  const ordered = [...first.values(), ...repeats, ...f.occurrences.filter((o) => !failedIds.has(o))];
   return {
     fingerprint: f.fingerprint,
     title: f.title,

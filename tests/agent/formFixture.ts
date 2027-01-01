@@ -86,6 +86,8 @@ export interface FormEnvOptions {
   approve?: boolean | ((summary: string, reasons: string[]) => boolean);
   hooks?: Hooks;
   model?: Model;
+  getProvider?: () => Promise<Model>;
+  preflight?: () => Promise<void>;
   /** #346: shared page observation, on as in production. */
   pageObservation?: boolean;
   /** The engine's fixed waits take their time (default: they are skipped). */
@@ -123,7 +125,8 @@ export function makeFormEnv(o: FormEnvOptions = {}) {
       if (a.type !== 'snapshot' && a.type !== 'inspectPage' && a.type !== 'extractText') performed.push(`${a.type}:${r.success ? 'ok' : (r.error?.code ?? 'failed')}`);
       return r;
     },
-    getProvider: async () => model,
+    getProvider: o.getProvider ?? (async () => model),
+    preflight: o.preflight,
     getSettings: async () => settings,
     getTab: async (id) => tabs.get(id).catch(() => undefined),
     cancelApprovals: () => undefined,

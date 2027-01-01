@@ -51,6 +51,13 @@ describe('running a check', () => {
     }
   });
 
+  it('discards observations when a same-path variant or fragment changes during the watch', async () => {
+    for (const suffix of ['?variant=other', '#next']) {
+      const tabUrl = vi.fn<RuntimePort['tabUrl']>().mockResolvedValueOnce(PAGE_URL).mockResolvedValue(`${PAGE_URL}${suffix}`);
+      await expect(runRuntimeCheck(input(), port({ tabUrl }))).resolves.toMatchObject({ status: 'interrupted' });
+    }
+  });
+
   it('stops the observer when cancelled or when the page does not answer', async () => {
     vi.useFakeTimers();
     try {

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { evaluateDomQuery } from '../../src/agent/domQuery';
 import { formatDomQueryJson, parseDomQueryJson } from '../../src/agent/domQueryJson';
 import { parseDomQueryRequest } from '../../src/agent/domQueryRequest';
+import { MAX_INSPECT_HEADINGS } from '../../src/browser/dom/pageInspection';
 
 describe('standalone DOM query requests', () => {
   it.each([
@@ -54,5 +55,17 @@ describe('DOM query artifact schema', () => {
     expect(parseDomQueryJson('{"schemaVersion":1}')).toBeUndefined();
     const exposed = { ...result, matches: [{ ...result.matches[0]!, sensitive: true, value: 'synthetic sentinel' }] };
     expect(() => formatDomQueryJson(exposed)).toThrow(/schema/);
+  });
+
+  it('marks a capped outline as inconclusive and strips sensitive address parameters', () => {
+    const headings = Array.from({ length: MAX_INSPECT_HEADINGS + 1 }, (_, i) => ({ level: 2, text: `Heading ${i + 1}` }));
+    const outline = evaluateDomQuery({ kind: 'outline' }, {
+      page: { title: 'Synthetic page', url: 'https://example.test/items?mode=list&access_token=synthetic-fixture#session=value', headings },
+    });
+    expect(outline).toMatchObject({
+      outcome: 'inconclusive', complete: false, total: MAX_INSPECT_HEADINGS,
+      outline: { url: 'https://example.test/items?mode=list', headings: headings.slice(0, MAX_INSPECT_HEADINGS) },
+    });
+    expect(evaluateDomQuery({ kind: 'outline' }, { page: { url: 'https://example.test/' } }).outcome).toBe('inconclusive');
   });
 });

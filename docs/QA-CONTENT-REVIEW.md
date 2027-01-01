@@ -1,8 +1,24 @@
 # Content review
 
-Status: implemented in `src/qa/content/` with a panel in `src/ui/components/qa/ContentReviewPanel.tsx` (#353). Tested on synthetic pages only; not live-certified. The panel is not mounted, no route reads a page with it, and nothing is saved yet. The human scoring round below has not been done.
+The Full UX audit can include this review. In Workflows, open **Content relevance**, then choose a project ICP or paste a custom content profile. The audit evaluates the approved page locally and saves its observations with the QA report. The human scoring round below is still open.
 
 It answers four questions for one audience: can a visitor tell what is offered, tell it is for them, find evidence, and do what they came for? It never changes a page and makes no model call.
+
+A project ICP is available when its ID and version match a reference in the project configuration. The review uses plain phrases from the saved audience's goals, needs and objections as English search terms. For more precise checks, use a custom profile with an explicit topic and terms for each need. Both configurations require an audience locale and a journey stage. Unsupported pages and unavailable profiles appear as untested in the report. CTA assessments describe page evidence at inspection time. Verify navigation, forms and completion using an approved synthetic journey.
+
+A custom content profile can use this shape:
+
+```json
+{
+  "id": "operations",
+  "label": "Operations teams",
+  "locale": "en-GB",
+  "stage": "comparing",
+  "goals": [{ "id": "access", "topic": "capability", "text": "Understand sign-on", "terms": ["single sign-on"] }],
+  "objections": [],
+  "vocabulary": { "uses": [], "avoids": [] }
+}
+```
 
 ```text
 page ──readPage──▶ RawPage ──buildContentMap──▶ ContentMap ──evaluate(audience)──▶ Evaluation ──▶ panel, compareAudiences

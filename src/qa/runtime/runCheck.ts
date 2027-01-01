@@ -58,7 +58,7 @@ const GRACE_MS = 5_000;
 const samePage = (a: string | undefined, b: string) => {
   if (!a) return false;
   const [x, y] = [new URL(a), new URL(b)];
-  return x.origin === y.origin && x.pathname === y.pathname;
+  return x.href === y.href;
 };
 
 function assertInput(input: RuntimeCheckInput): void {
@@ -115,6 +115,7 @@ export async function runRuntimeCheck(input: RuntimeCheckInput, port: RuntimePor
     }
     if (outcome.ended !== 'duration' || !samePage(await port.tabUrl(tabId).catch(() => undefined), clearedUrl)) return interrupted('The page was left or reloaded during the check.');
     const reported = await Promise.race([errors, cut]);
+    if (typeof reported === 'string') return interrupted(reported);
     const pageErrors = typeof reported === 'object' && reported ? reported : undefined;
     return { status: 'complete', sample: toSample(outcome, pageErrors, { url: clearedUrl, build: input.build, profile: input.profile, targets: input.targets, observedAt }), agent: agent(outcome) };
   } catch (e) {

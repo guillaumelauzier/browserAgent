@@ -11,8 +11,8 @@ import { NO_PICTURES, PictureOptions, pictureFormOf, pictureSettings, type Pictu
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const lines = (s: string) => s.split('\n').map((x) => x.trim()).filter(Boolean);
 
-interface Form { capability: CapabilityId; projectId: string; environmentId: string; roleId: string; pages: string; seconds: string; pictureSeconds: string; audience: string; maxPages: string; maxDepth: string; critical: string; changed: string; background: boolean; shots: PictureForm }
-const EMPTY: Form = { capability: 'quick_smoke', projectId: '', environmentId: '', roleId: '', pages: '', seconds: '3', pictureSeconds: '', audience: '', maxPages: '50', maxDepth: '4', critical: '', changed: '', background: false, shots: NO_PICTURES };
+interface Form { capability: CapabilityId; projectId: string; environmentId: string; roleId: string; pages: string; seconds: string; pictureSeconds: string; audience: string; contentProfile: string; icpId: string; icpLocale: string; icpStage: string; maxPages: string; maxDepth: string; critical: string; changed: string; background: boolean; shots: PictureForm }
+const EMPTY: Form = { capability: 'quick_smoke', projectId: '', environmentId: '', roleId: '', pages: '', seconds: '3', pictureSeconds: '', audience: '', contentProfile: '', icpId: '', icpLocale: 'en', icpStage: 'exploring', maxPages: '50', maxDepth: '4', critical: '', changed: '', background: false, shots: NO_PICTURES };
 
 /** Start a run without writing JSON (#370). The background resolves the scope and decides; this is a form and a view. */
 export function RunPanel() {
@@ -40,8 +40,9 @@ export function RunPanel() {
   };
   const setupOf = useCallback((o: CapabilityOverview | null, projectId: string, capability: CapabilityId): Partial<Form> => {
     const s = o?.saved.find((x) => x.projectId === projectId && x.capability === capability);
-    const settings = (s?.settings ?? {}) as { watchSeconds?: number; pictureSeconds?: number; audience?: string; maxPages?: number; maxDepth?: number; critical?: string[]; background?: boolean };
-    return { projectId, capability, environmentId: s?.environmentId ?? '', roleId: s?.roleId ?? '', pages: s?.startUrls.join('\n') ?? '', seconds: String(settings.watchSeconds ?? 3), pictureSeconds: String(settings.pictureSeconds ?? ''), audience: settings.audience ?? '', maxPages: String(settings.maxPages ?? 50), maxDepth: String(settings.maxDepth ?? 4), critical: settings.critical?.join('\n') ?? '', changed: '', background: settings.background === true, shots: pictureFormOf(settings) };
+    const settings = (s?.settings ?? {}) as { watchSeconds?: number; pictureSeconds?: number; audience?: string; contentProfile?: unknown; contentIcp?: { id: string; locale: string; stage: string }; maxPages?: number; maxDepth?: number; critical?: string[]; background?: boolean };
+    return { projectId, capability, environmentId: s?.environmentId ?? '', roleId: s?.roleId ?? '', pages: s?.startUrls.join('\n') ?? '', seconds: String(settings.watchSeconds ?? 3), pictureSeconds: String(settings.pictureSeconds ?? ''), audience: settings.audience ?? '', maxPages: String(settings.maxPages ?? 50), maxDepth: String(settings.maxDepth ?? 4), critical: settings.critical?.join('\n') ?? '', changed: '', background: settings.background === true, shots: pictureFormOf(settings),
+      contentProfile: settings.contentProfile ? JSON.stringify(settings.contentProfile, null, 2) : '', icpId: settings.contentIcp?.id ?? '', icpLocale: settings.contentIcp?.locale ?? 'en', icpStage: settings.contentIcp?.stage ?? 'exploring' };
   }, []);
 
   const showRun = useCallback((run: CapabilityRunView) => setView((o) => o && { ...o, runs: [run, ...o.runs.filter((r) => r.planId !== run.planId)].sort((a, b) => b.startedAt - a.startedAt) }), []);
@@ -93,9 +94,20 @@ export function RunPanel() {
     if (!p || !env) throw new Error('Choose a project first.');
     const at = edition.current;
     const pages = lines(f.pages);
+    let content = {};
+    if (f.capability === 'ux_audit') {
+      if (f.icpId) {
+        const icp = p.config.icp.find((r) => r.id === f.icpId);
+        if (!icp) throw new Error('Choose an ICP linked to this project.');
+        content = { contentIcp: { ...icp, locale: f.icpLocale, stage: f.icpStage } };
+      } else if (f.contentProfile.trim()) {
+        try { content = { contentProfile: JSON.parse(f.contentProfile) }; }
+        catch { throw new Error('Enter a valid JSON content profile.'); }
+      }
+    }
     const r = await request({
       type: 'capabilityReview', capability: f.capability, projectId: p.id, environmentId: env.id, ...(f.roleId && { roleId: f.roleId }), startUrls: pages.length ? pages : [`${env.sites[0]!.origin}/`],
-      settings: f.capability === 'site_map' ? { maxPages: Number(f.maxPages), maxDepth: Number(f.maxDepth), critical: lines(f.critical), changed: lines(f.changed) } : { watchSeconds: Number(f.seconds), ...(f.pictureSeconds.trim() && !f.background && { pictureSeconds: Number(f.pictureSeconds) }), ...(f.audience.trim() && { audience: f.audience.trim() }), ...(f.background && { background: true }), ...(f.capability === 'ux_audit' && pictureSettings(f.shots)) },
+      settings: f.capability === 'site_map' ? { maxPages: Number(f.maxPages), maxDepth: Number(f.maxDepth), critical: lines(f.critical), changed: lines(f.changed) } : { watchSeconds: Number(f.seconds), ...(f.pictureSeconds.trim() && !f.background && { pictureSeconds: Number(f.pictureSeconds) }), ...(f.audience.trim() && { audience: f.audience.trim() }), ...(f.background && { background: true }), ...(f.capability === 'ux_audit' && pictureSettings(f.shots)), ...content },
     });
     if (at === edition.current) setReview(r);
   });
@@ -184,6 +196,19 @@ export function RunPanel() {
                     {/* Chrome only takes a picture of the tab in front. */}
                     {form.capability === 'ux_audit' && <PictureOptions value={form.shots} onChange={(p) => change({ shots: { ...form.shots, ...p }, ...(p.pictures && { background: false }) })} />}
                     <Field label="Audience" hint="Only a label on the findings."><Input value={form.audience} maxLength={80} onChange={(e) => change({ audience: e.target.value })} /></Field>
+                    {form.capability === 'ux_audit' && <details>
+                      <summary>Content relevance</summary>
+                      {!!project.config.icp.length && <Field label="Project ICP"><Select value={form.icpId} onChange={(e) => change({ icpId: e.target.value })}>
+                        <option value="">Use a custom profile</option>
+                        {project.config.icp.map(({ id }) => <option key={id} value={id}>{id}</option>)}
+                      </Select></Field>}
+                      {form.icpId ? <>
+                        <Field label="Audience locale"><Input value={form.icpLocale} onChange={(e) => change({ icpLocale: e.target.value })} /></Field>
+                        <Field label="Journey stage"><Select value={form.icpStage} onChange={(e) => change({ icpStage: e.target.value })}>
+                          <option value="exploring">Exploring</option><option value="comparing">Comparing</option><option value="ready">Ready to act</option>
+                        </Select></Field>
+                      </> : <Field label="Content profile JSON" hint="Leave blank to skip the English content review."><TextArea rows={4} value={form.contentProfile} onChange={(e) => change({ contentProfile: e.target.value })} /></Field>}
+                    </details>}
                   </>
                 )}
               </>

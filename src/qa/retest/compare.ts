@@ -5,7 +5,7 @@ import type { RedactedObservation } from '../findings/redact';
 import type { QaRun } from '../report/run';
 import type { Decision } from './outcome';
 import { judgeFinding, type ConditionResult, type HistoryEntry, type Measured } from './history';
-import { pinProblems, pinsOf, type RunConditions } from './pins';
+import { isKnownBuild, pinProblems, pinsOf, sameBuild, type RunConditions } from './pins';
 import type { Problem, ReplayItem } from './runner';
 import { failingItems } from './selection';
 
@@ -36,8 +36,9 @@ function measure(item: ReplayItem, seen: readonly RedactedObservation[], { run, 
   // Without the same conditions, the nearest ones tell what differs.
   const least = Math.min(...here.map((h) => h.differs));
   const found = here.filter((h) => h.differs === least).map((h) => h.o);
-  const builds = new Set(found.map((o) => o.build));
   const pins = found[0] ? pinsOf(found[0], conditions) : item.before;
+  const build = found.reduce((longest, o) => o.build.length > longest.length ? o.build : longest, '');
+  const oneBuild = isKnownBuild(build) && found.every((o) => sameBuild(build, o.build));
   const route = run.facts.coverage.find((c) => c.area === 'route' && c.name === item.route && c.outcome !== 'tested');
   const problem: Problem | undefined = run.leftOut > 0 ? 'records-missing' : route ? 'path-blocked' : found.some((o) => o.attempts > 0) ? undefined : 'not-run';
   const kept = (o: RedactedObservation) => o.evidence.filter((e) => e.kind !== 'withheld');
@@ -46,7 +47,7 @@ function measure(item: ReplayItem, seen: readonly RedactedObservation[], { run, 
   return {
     route: item.route,
     before: item.before,
-    after: { ...pins, build: builds.size === 1 ? pins.build : '' },
+    after: { ...pins, build: oneBuild ? build : '' },
     intermittent: item.intermittent,
     confirmed: conditions?.buildConfirmed === true,
     ...(problem && { problem }),
@@ -64,8 +65,9 @@ export function compareRuns(before: ComparedRun, after: ComparedRun, history: re
   const failedAt = Math.max(0, ...defects.flatMap((f) => f.occurrences.map((o) => o.observedAt)));
   const { startedAt } = after.run.facts;
   if (startedAt <= Math.max(before.run.facts.startedAt, failedAt)) throw new AgentError('INVALID_ACTION', 'The second run must have been tested after the first one.', false);
-  // A snapshot may also hold observations of earlier runs. A failure of this run counts even when its time is wrong.
-  const later = after.run.snapshot.observations.filter((o) => o.basis === 'observed' && (o.observedAt >= startedAt || (o.runId === after.run.facts.id && o.failures > 0)));
+  // Snapshots may hold observations of other runs. A timestamp alone cannot attribute a result to this run.
+  const later = after.run.snapshot.observations.filter((o) => o.basis === 'observed' && o.runId === after.run.facts.id &&
+    ((o.observedAt >= startedAt && o.observedAt <= (after.run.facts.endedAt ?? Infinity)) || o.failures > 0));
   const known = new Set(defects.map((f) => f.fingerprint));
   return {
     before: before.run.facts.id,
@@ -76,8 +78,10 @@ export function compareRuns(before: ComparedRun, after: ComparedRun, history: re
       const seen = later.filter((o) => identityText(o) === key);
       const testedAt = Math.max(startedAt, ...seen.map((o) => o.observedAt));
       const measured = failingItems(f, before.conditions).map((item) => measure(item, seen, after));
-      return { fingerprint: f.fingerprint, title: f.title, testedAt, ...judgeFinding(measured, 0, history.filter((h) => h.projectKey === projectKey && h.fingerprint === f.fingerprint), testedAt) };
+      return { fingerprint: f.fingerprint, title: f.title, testedAt, ...judgeFinding(measured, 0, history.filter((h) => h.projectKey === projectKey && h.fingerprint === f.fingerprint && h.afterRunId !== after.run.facts.id), testedAt) };
     }),
-    added: after.run.snapshot.defects.filter((f) => !known.has(f.fingerprint)).map(({ fingerprint, title }) => ({ fingerprint, title })),
+    added: after.run.snapshot.defects.filter((f) => !known.has(f.fingerprint) &&
+      f.occurrences.some((o) => o.runId === after.run.facts.id && o.basis === 'observed' && o.failures > 0))
+      .map(({ fingerprint, title }) => ({ fingerprint, title })),
   };
 }
