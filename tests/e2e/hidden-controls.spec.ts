@@ -30,6 +30,9 @@ const PAGE = `<!doctype html><html lang="en"><title>Hidden controls</title><styl
 <span style="position:relative;display:inline-block;width:90px;height:20px"><button class="clear" id="trap">Transparent button</button></span>
 <div style="height:40px"></div>
 <div style="position:relative"><input class="none" type="checkbox" id="covered"><label for="covered">Covered choice</label><div style="position:absolute;inset:0;background:#ddd">Notice</div></div>
+<fieldset><legend>Venue</legend>
+  <label><input type="radio" name="venue" value="hall"><strong>Assembly Hall</strong><small style="display:block">Step-free access</small></label>
+</fieldset>
 </body></html>`;
 
 test.describe('controls a page hides from a simple reader', () => {
@@ -96,5 +99,16 @@ test.describe('controls a page hides from a simple reader', () => {
     for (const id of ['gone', 'bare', 'faded', 'trap']) await refused({ selector: `#${id}` }, 'TARGET_NOT_INTERACTABLE');
     await refused({ selector: '#covered' }, 'TARGET_OCCLUDED');
     for (const id of ['gone', 'bare', 'faded', 'covered']) expect(await page.locator(`#${id}`).isChecked(), id).toBe(false);
+  });
+
+  test('a radio with a structured label uses Chromium’s full name for snapshots and exact actions', async ({ exec, openFixture }) => {
+    const { page, tabId } = await openFixture('/hidden-controls.html');
+    const name = 'Assembly Hall Step-free access';
+    const radio = page.getByRole('radio', { name, exact: true });
+    await expect(radio).toBeVisible();
+    const snapshot = (await exec({ type: 'snapshot', tabId })).result as PageSnapshot;
+    expect(snapshot.elements.find((element) => element.role === 'radio' && element.name === name)).toMatchObject({ checked: false });
+    expect((await exec({ type: 'click', tabId, target: { role: 'radio', name, exact: true } })).success).toBe(true);
+    await expect(radio).toBeChecked();
   });
 });
