@@ -1,0 +1,116 @@
+name: Installed performance evidence
+on:
+  push:
+    branches: [verify/174-installed-perf-55271023]
+    paths: ['.github/workflows/installed-performance-evidence.yml']
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    name: Classify synthetic QA failure
+    if: github.repository == 'guillaumelauzier/browserAgent'
+    permissions:
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read scoped synthetic failure evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for job in 164802625265 164489072724; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs" > "$RUNNER_TEMP/qa-$job.log" 2> "$RUNNER_TEMP/qa-download.log"
+          done
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          for (const job of [164802625265, 164489072724]) {
+            const log = readFileSync(`${process.env.RUNNER_TEMP}/qa-${job}.log`, 'utf8').replace(/\x1b\[[0-9;]*m/g, '');
+            const failure = log.split(/  \d+\) .*qa-certify-loop\.spec\.ts:76:\d+[^\n]*\n/)[1]
+              ?? '';
+            const excerpt = failure.split(/\n[^\n]*  (?:\d+\)|\d+ failed|\d+ passed)/)[0];
+            const lines = [...new Set([...excerpt.matchAll(/\b(qa-certify-loop\.spec\.ts|fixtures\.ts|portfolio\.ts):(\d+)(?::\d+)?/g)].map(([, file, line]) => `${file}:${line}`))];
+            const cause = [
+              [/expected.*undefined|toBeUndefined/i, 'retest-state-mismatch'],
+              [/toHaveLength/, 'record-count-mismatch'],
+              [/toMatchObject/, 'receipt-mismatch'],
+              [/toEqual|toBe\(/, 'assertion-mismatch'],
+              [/timeout|timed out/i, 'timeout'],
+              [/message port closed|receiving end does not exist/i, 'extension-message-interrupted'],
+            ].find(([pattern]) => pattern.test(excerpt))?.[1] ?? 'unclassified';
+            console.log(`::notice title=QA loop failure evidence::${JSON.stringify({ job, matched: !!excerpt, lines, cause })}`);
+          }
+          JS
+  workloads:
+    name: Pair pinned Chromium workloads
+    if: github.repository == 'guillaumelauzier/browserAgent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 48
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 7d8cf28ccfbb48bc2a448ddff632150d1f1a2b66
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 552710238d66f70ebf85184b36b9d45b43a23599
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: candidate/.nvmrc
+          cache: npm
+          cache-dependency-path: candidate/package-lock.json
+      - name: Install both locked builds and pinned Chromium
+        run: |
+          npm --prefix baseline ci
+          npm --prefix candidate ci
+          cd candidate
+          npx playwright install --with-deps chromium
+      - name: Benchmark baseline and candidate on the same runner
+        run: |
+          overall=0
+          for build in baseline candidate; do
+            sha=$(git -C "$build" rev-parse HEAD)
+            status=0
+            (
+              cd "$build"
+              xvfb-run -a npm run bench:workloads -- --out "$RUNNER_TEMP/$build.json"
+            ) > "$RUNNER_TEMP/$build.log" 2>&1 || status=$?
+            printf '::notice title=Workload suite exit::%s %s exit %s\n' "$build" "$sha" "$status"
+            if [ "$status" -ne 0 ]; then overall=1; fi
+          done
+          node --input-type=module <<'JS'
+          import { existsSync, readFileSync } from 'node:fs';
+          const number = (value) => Number.isFinite(value) ? value : null;
+          const percentile = (spread) => [number(spread?.p50), number(spread?.p95)];
+          for (const build of ['baseline', 'candidate']) {
+            const path = `${process.env.RUNNER_TEMP}/${build}.json`;
+            const log = readFileSync(`${process.env.RUNNER_TEMP}/${build}.log`, 'utf8').replace(/\x1b\[[0-9;]*m/g, '');
+            const document = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
+            const records = document?.rows ?? log.split('\n').flatMap((line) => {
+              const found = /^BENCH (\{.*\}|\[.*\])\s*$/.exec(line);
+              if (!found) return [];
+              try { return [JSON.parse(found[1])].flat(); } catch { return []; }
+            });
+            for (const row of records) {
+              if (!/^[a-z0-9-]+ \((cold|warm)\)$/.test(row.scenario)) continue;
+              const { wall, active, firstVerified, approvalMs, networkMs, overlapMs } = row.ms;
+              const { checks, correct, duplicateWrites, skipped } = row.correctness;
+              const result = {
+                build, scenario: row.scenario, samples: number(row.samples), wall: percentile(wall),
+                active: percentile(active), firstVerified: percentile(firstVerified), approval: percentile(approvalMs),
+                network: percentile(networkMs), overlap: percentile(overlapMs), calls: number(row.modelCalls),
+                tokens: number(row.modelTokens), tabs: number(row.tabs), memoryMb: number(row.memoryMb),
+                throughput: number(row.throughputPerSecond), correct: number(correct), checks: number(checks),
+                duplicateWrites: number(duplicateWrites), skipped: number(skipped),
+              };
+              console.log(`::notice title=Installed workload evidence::${JSON.stringify(result)}`);
+            }
+            if (!document) {
+              const failures = [...new Set([...log.matchAll(/  \d+\) (tests\/e2e\/(?:perf-workloads|perf-scenarios)\.spec\.ts:\d+):\d+/g)].map(([, loc]) => loc))];
+              console.log(`::notice title=Workload suite incomplete::${JSON.stringify({ build, failures })}`);
+            }
+          }
+          JS
+          exit "$overall"
