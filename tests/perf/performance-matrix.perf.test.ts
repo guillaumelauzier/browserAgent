@@ -258,7 +258,8 @@ describe.each(modes)('#174/#245 synthetic performance matrix (%s)', (mode) => {
         expect(report.planApprovalMs ?? 0).toBe(0);
       }
       expect(report.activeMs).toBe(report.browserMs + (report.actionApprovalMs ?? 0) + report.modelWindowMs + report.unattributedMs);
-      expect(report.browserMs).toBe(usedDispatches.reduce((sum, { result }) => sum + result.durationMs - (result.approvalWaitMs ?? 0), 0));
+      // Browser time includes the snapshots used as evidence; action counters still exclude them.
+      expect(report.browserMs).toBe(dispatches.reduce((sum, { result }) => sum + result.durationMs - (result.approvalWaitMs ?? 0), 0));
       expect(report.browserMs).toBeGreaterThanOrEqual(sample.writes.length * (CONTENT_DELAY_MS - 2));
       expect(summary.attempts.sent).toBe(requests.length);
       expect(summary.modelCalls).toBe(task.stats.modelCalls);

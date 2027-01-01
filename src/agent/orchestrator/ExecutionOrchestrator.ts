@@ -2017,9 +2017,10 @@ export class ExecutionOrchestrator {
     const start = this.now();
     const result = await this.d.executeAction(...args);
     const m = metricsOf(task);
-    const approvalMs = result.approvalWaitMs ?? 0;
-    (m.stages ??= { planningMs: 0, inferenceMs: 0, browserMs: 0 }).browserMs += Math.max(0, this.now() - start - approvalMs);
-    if (approvalMs > 0) m.actionApprovalMs = (m.actionApprovalMs ?? 0) + approvalMs;
+    const approvalMs = result.approvalWaitMs;
+    const durationMs = approvalMs === undefined ? this.now() - start : result.durationMs;
+    (m.stages ??= { planningMs: 0, inferenceMs: 0, browserMs: 0 }).browserMs += Math.max(0, durationMs - (approvalMs ?? 0));
+    if (approvalMs) m.actionApprovalMs = (m.actionApprovalMs ?? 0) + approvalMs;
     return result;
   }
 
