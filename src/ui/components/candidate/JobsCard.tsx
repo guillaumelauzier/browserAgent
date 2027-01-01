@@ -64,7 +64,7 @@ function Job({ job, fact, onDraft, onApply }: { job: RankedJob; fact: (id: strin
           <div key={c.field} className="muted">The sources disagree on {c.field}: {c.values.join(' / ')}</div>
         ))}
         <p className="muted">{job.group.provenance.map((p) => `${MARKET_LABEL[p.market]} · ${JOB_SOURCES.find((source) => source.id === p.sourceId)?.name ?? p.sourceId} · ${p.locale}`).join(' / ')}</p>
-        {l.applyUrl && <p>Application address published by the listing <span className="muted">{l.applyUrl}</span></p>}
+        {l.applyUrl && <p>Application address published by the listing <span className="muted" style={{ overflowWrap: 'anywhere' }}>{l.applyUrl}</span></p>}
         {l.salary && <p>Published compensation <span className="muted">{l.salary.raw}</span></p>}
         {job.match.preferences.length > 0 && <ul aria-label="Search preferences">{job.match.preferences.map((preference) =>
           <li key={preference.preference}>{preference.preference} · {preference.status.replace('_', ' ')} · {preference.note}</li>)}</ul>}
@@ -159,7 +159,7 @@ export function JobsCard({ view, applied, onDraft, onApply }: { view: CandidateV
             : 'This source has no tested site integration. Bring a permitted copy of the vacancy.'}
       </p>
       <Field label="Listing language and region">
-        <Select value={locale} onChange={(e) => setLocale(e.target.value)}>
+        <Select aria-label="Listing language and region" value={locale} onChange={(e) => setLocale(e.target.value)}>
           <option value="">From the source address or market</option>
           {locales.map((item) => <option key={item} value={item}>{item}</option>)}
         </Select>
@@ -189,7 +189,7 @@ export function JobsCard({ view, applied, onDraft, onApply }: { view: CandidateV
         <Field label="Work arrangement"><Select value={remote} onChange={(e) => setRemote(e.target.value as typeof remote)}>
           <option value="">Any</option><option value="remote">Remote</option><option value="hybrid">Hybrid</option><option value="onsite">On site</option>
         </Select></Field>
-        <Field label="Exclude employer"><Input value={excludedEmployer} onChange={(e) => setExcludedEmployer(e.target.value)} /></Field>
+        <Field label="Company to leave out"><Input value={excludedEmployer} onChange={(e) => setExcludedEmployer(e.target.value)} /></Field>
         <Field label="Minimum annual compensation"><Input type="number" min={0} value={salary} onChange={(e) => setSalary(e.target.value)} /></Field>
         <Field label="Compensation currency"><Select value={currency} onChange={(e) => setCurrency(e.target.value)}>
           {['EUR', 'GBP', 'CHF', 'CAD', 'AED', 'USD'].map((code) => <option key={code}>{code}</option>)}
