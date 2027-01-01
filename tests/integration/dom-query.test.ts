@@ -89,6 +89,19 @@ describe('#238 DOM queries through the orchestrator: 0 model calls, read-only', 
     expect(r.calls).toEqual([]);
   });
 
+  it('keeps URL comparison within the browser manual-only policy', async () => {
+    const url = 'https://www.linkedin.com/feed/';
+    const page: SitePage = { url, title: 'Synthetic manual-only fixture', text: '', headings: [], links: [], elements: [] };
+    const r = await runTask({
+      instruction: `Verify that the current URL equals "${url}"`,
+      site: syntheticSite({ [url]: page }, url), decide: never,
+    });
+    expect(r.task.domQuery).toBeUndefined();
+    expect(r.task.pending).toMatchObject({ question: expect.stringContaining('manual-only') });
+    expect(r.content.calls).toEqual([]);
+    expect(r.calls).toEqual([]);
+  });
+
   it('does not classify mixed actions or credentials in a URL as a deterministic read', () => {
     for (const instruction of [
       'Verify that the URL equals "https://shop.example.test/items" then submit',

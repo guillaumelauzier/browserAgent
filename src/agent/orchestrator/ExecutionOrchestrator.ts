@@ -2,7 +2,7 @@ import type { BrowserAction, ClickAtAction, InspectPageAction } from '../../shar
 import { AgentError, type ActionResult, type ChallengeSignal, type PageInspection, type PageSnapshot, type ResolvedElement, type TabInfo } from '../../shared/types/results';
 import type { DomainPolicySettings, Settings } from '../../shared/types/settings';
 import type { DomainProfile } from '../../security/policy/types';
-import { checkDomain } from '../../security/policy/SecurityPolicy';
+import { classifyAction } from '../../security/policy/SecurityPolicy';
 import { hostsNamedIn, webHost, withKnownHost, type NavigationScope } from '../../security/policy/navigationScope';
 import { createLogger } from '../../shared/logging/logger';
 import { newId } from '../../shared/util/id';
@@ -3182,9 +3182,9 @@ export class ExecutionOrchestrator {
         if (!scope.origin) throw new AgentError('INVALID_STATE', 'The task has no starting page address.');
         const settings = await this.d.getSettings();
         const refused = checkTabAccess(task, action, settings.agent) ?? checkAllowedDomains(task, action);
-        const domain = checkDomain(tab.url, settings.domainPolicy);
-        if (refused || !domain.allowed) {
-          const reason = refused?.message ?? (!domain.allowed ? domain.reason : 'Page access was refused.');
+        const policy = classifyAction(action, { url: tab.url, domainPolicy: settings.domainPolicy, mode: settings.executionMode, initiator: 'agent' });
+        if (refused || policy.level === 'blocked') {
+          const reason = refused?.message ?? policy.reasons.join(' ');
           await this.waitForUser(task, `${reason} Stop the task, or answer to try again.`);
         }
         this.addEvidence(task, 'tab_info', ['url'], scope.tabId, true);
