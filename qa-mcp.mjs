@@ -1,12 +1,11 @@
 // Local, dependency-free MCP stdio endpoint. Synthetic E2E only.
 // No extension messages, browser-profile access or arbitrary commands.
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdtemp, open, readFile, realpath, readdir, lstat, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
@@ -18,12 +17,18 @@ const FILE_NAME = /^[a-z0-9-]+\.spec\.ts$/;
 const OUTCOMES = ['expected', 'unexpected', 'flaky', 'skipped'];
 const ATTEMPT_STATUSES = ['passed', 'failed', 'timedOut', 'skipped', 'interrupted'];
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
-const EMPTY_SCHEMA = { type: 'object', properties: {}, additionalProperties: false };
+const MAX_REQUEST = 64 * 1024;
+const MAX_REQUEST_IDS = 128;
+const REQUEST_ID = '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$';
+const requestIdPattern = new RegExp(REQUEST_ID);
+const requestSchema = { type: 'object', properties: { requestId: { type: 'string', pattern: REQUEST_ID } }, additionalProperties: false };
 const TOOLS = [
-  { name: 'browser_agent_qa_status', description: 'Read synthetic E2E status, progress and sanitized test diagnostics; never reads a live browser or raw test logs.',
-    inputSchema: EMPTY_SCHEMA, annotations: { readOnlyHint: true, openWorldHint: false } },
-  { name: 'browser_agent_qa_start', description: 'Start the fixed local synthetic Playwright extension suite with at most one retry per unexpected failure. Requires owner enabling fixture runs on this MCP process. Poll browser_agent_qa_status afterwards. No arbitrary prompts or live browser access.',
-    inputSchema: EMPTY_SCHEMA, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } },
+  { name: 'browser_agent_qa_status', description: 'Read sanitized synthetic QA progress and results. Omit requestId for the latest run.',
+    inputSchema: requestSchema, annotations: { readOnlyHint: true, openWorldHint: false } },
+  { name: 'browser_agent_qa_start', description: 'Start the fixed synthetic suite if locally enabled. Supply a UUID v4 requestId to safely replay a request in the same connector process.',
+    inputSchema: requestSchema, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } },
+  { name: 'browser_agent_qa_cancel', description: 'Cancel the named synthetic fixture run and wait for status to confirm cleanup.',
+    inputSchema: { ...requestSchema, required: ['requestId'] }, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
 ];
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const count = (v) => Number.isSafeInteger(v) && v >= 0;
@@ -207,22 +212,27 @@ export function selectFixturePort() {
 }
 
 /** POSIX subprocess group: a timeout terminates the whole synthetic test job. */
-export function runBounded(command, args, options, timeoutMs = LIMIT_MS) {
+export function runBounded(command, args, options, timeoutMs = LIMIT_MS, abortSignal) {
   return new Promise((resolveResult) => {
+    if (abortSignal?.aborted) { resolveResult({ kind: 'cancelled' }); return; }
     let child;
     try { child = spawn(command, args, { ...options, detached: true, shell: false, stdio: 'ignore' }); }
     catch { resolveResult({ kind: 'spawn_error' }); return; }
-    let expired = false;
+    let termination;
     let settled = false;
     const signal = (name) => {
       if (child.pid) try { process.kill(-child.pid, name); } catch { /* already gone */ }
     };
     let forceTimer;
-    const timer = setTimeout(() => {
-      expired = true;
+    const terminate = (kind) => {
+      if (termination) return;
+      termination = kind;
       signal('SIGTERM');
       forceTimer = setTimeout(() => signal('SIGKILL'), 5_000);
-    }, timeoutMs);
+    };
+    const timer = setTimeout(() => terminate('timeout'), timeoutMs);
+    const onCancel = () => terminate('cancelled');
+    abortSignal?.addEventListener('abort', onCancel, { once: true });
     const onTerminate = () => { signal('SIGTERM'); signal('SIGKILL'); };
     process.once('SIGTERM', onTerminate);
     process.once('SIGINT', onTerminate);
@@ -231,18 +241,19 @@ export function runBounded(command, args, options, timeoutMs = LIMIT_MS) {
       settled = true;
       clearTimeout(timer);
       clearTimeout(forceTimer);
-      if (expired) signal('SIGKILL');
+      if (termination) signal('SIGKILL');
+      abortSignal?.removeEventListener('abort', onCancel);
       process.removeListener('SIGTERM', onTerminate);
       process.removeListener('SIGINT', onTerminate);
       resolveResult(result);
     };
     child.once('error', () => finish({ kind: 'spawn_error' }));
-    child.once('close', (code) => finish(expired ? { kind: 'timeout' } :
+    child.once('close', (code) => finish(termination ? { kind: termination } :
       Number.isInteger(code) ? { kind: 'exit', code } : { kind: 'interrupted' }));
   });
 }
 
-export async function runFixtureSuite(root = ROOT, onProgress = () => {}) {
+export async function runFixtureSuite(root = ROOT, onProgress = () => {}, signal) {
   if (!['darwin', 'linux'].includes(process.platform)) return { state: 'error', reason: 'unsupported_host' };
   let lock, lockPath, dir, progressTimer;
   try {
@@ -284,7 +295,7 @@ export async function runFixtureSuite(root = ROOT, onProgress = () => {}) {
     }, 500);
     // Fixed command, bounded failure retry, reporters and output. No client arguments.
     const result = await runBounded('npm', ['run', 'test:e2e', '--', '--config=playwright.qa.config.ts', '--reporter=json,./qa-reporter.mjs', '--retries=' + RETRY_LIMIT, '--output=' + join(dir, 'results')],
-      { cwd: canonical, env: fixtureEnvironment(process.env, reportPath, fixturePort, progressPath) });
+      { cwd: canonical, env: fixtureEnvironment(process.env, reportPath, fixturePort, progressPath) }, LIMIT_MS, signal);
     acceptProgress = false;
     clearInterval(progressTimer);
     if (result.kind !== 'exit') return { state: 'error', reason: result.kind, ...provenance };
@@ -313,23 +324,53 @@ function toolResult(value, isError = false) {
 }
 
 /** Per-process synthetic result only; no conversation IDs or prompts retained. */
-export function createQaTools({ enabled = false, run = (progress) => runFixtureSuite(ROOT, progress) } = {}) {
-  let status = { state: 'idle' };
-  let active = false, generation = 0;
+export function createQaTools({ enabled = false, run = (progress, signal) => runFixtureSuite(ROOT, progress, signal) } = {}) {
+  const requests = new Map();
+  let latest;
+  let active;
+  const fail = (reason, state = 'error') => toolResult({ state, reason }, true);
+  const view = (job) => job ? { ...job.status, requestId: job.id } : { state: 'idle' };
   return {
     list: () => TOOLS,
     call(name, args = {}) {
-      if (!object(args) || Object.keys(args).length) return toolResult({ state: 'error', reason: 'no_arguments_allowed' }, true);
-      if (name === TOOLS[0].name) return toolResult({ ...status, fixtureRunsEnabled: enabled });
-      if (name !== TOOLS[1].name) return toolResult({ state: 'error', reason: 'unknown_tool' }, true);
-      if (!enabled) return toolResult({ state: 'error', reason: 'owner_enablement_required' }, true);
-      if (active) return toolResult({ state: 'running', reason: 'already_running' }, true);
-      active = true;
-      const currentGeneration = ++generation;
-      status = { state: 'running' };
-      Promise.resolve().then(() => run((progress) => { if (active && generation === currentGeneration && status.state === 'running') status = { state: 'running', progress }; })).then((next) => { status = next; },
-        () => { status = { state: 'error', reason: 'fixture_runner_failed' }; }).finally(() => { active = false; });
-      return toolResult(status);
+      if (!object(args) || Object.keys(args).some((key) => key !== 'requestId')) return fail('invalid_arguments');
+      const id = Object.hasOwn(args, 'requestId') ? args.requestId : undefined;
+      if (Object.hasOwn(args, 'requestId') && (typeof id !== 'string' || !requestIdPattern.test(id))) return fail('invalid_request_id');
+      const existing = id === undefined ? undefined : requests.get(id);
+      if (name === TOOLS[0].name) {
+        if (id !== undefined && !existing) return fail('request_not_found');
+        return toolResult({ ...view(existing ?? latest), fixtureRunsEnabled: enabled });
+      }
+      if (name === TOOLS[2].name) {
+        if (!existing) return fail('request_not_found');
+        if (active === existing) {
+          existing.status = { state: 'cancelling' };
+          existing.controller.abort();
+        }
+        return toolResult(view(existing));
+      }
+      if (name !== TOOLS[1].name) return fail('unknown_tool');
+      if (!enabled) return fail('owner_enablement_required');
+      if (existing) return toolResult(view(existing));
+      if (active) return fail('already_running', 'running');
+      // Keep every identity for this session. Evicting one would let a retry start it again.
+      if (requests.size >= MAX_REQUEST_IDS) return fail('request_capacity_reached');
+      if (latest) {
+        const { tests, progress, ...summary } = latest.status;
+        latest.status = summary;
+      }
+      const controller = new AbortController();
+      const job = { id: id ?? randomUUID(), status: { state: 'running' }, controller };
+      requests.set(job.id, job);
+      latest = active = job;
+      const finish = (status) => {
+        job.status = controller.signal.aborted ? { state: 'cancelled' } : status;
+        active = undefined;
+      };
+      Promise.resolve().then(() => controller.signal.aborted ? undefined : run((progress) => {
+        if (active === job && !controller.signal.aborted) job.status = { state: 'running', progress };
+      }, controller.signal)).then(finish, () => finish({ state: 'error', reason: 'fixture_runner_failed' }));
+      return toolResult(view(job));
     },
   };
 }
@@ -348,7 +389,9 @@ export function createRpc(tools, { stateless = false } = {}) {
     const reply = (result) => ({ jsonrpc: '2.0', id, result: modern ?
       { ...result, resultType: 'complete', _meta: identity } : result });
     const error = (code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
-    if (typeof id !== 'string' && typeof id !== 'number') return error(-32600, 'Invalid request id');
+    if (!(typeof id === 'string' && id.length <= 128) && !Number.isSafeInteger(id)) {
+      return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid request id' } };
+    }
     if (request.method === 'server/discover') {
       initialized = true;
       return reply({ supportedVersions: ['2026-07-28', ...VERSIONS], capabilities: { tools: {} },
@@ -366,7 +409,9 @@ export function createRpc(tools, { stateless = false } = {}) {
     if (request.method === 'tools/list') return reply({ tools: tools.list(), ...(modern ? { ttlMs: 0, cacheScope: 'private' } : {}) });
     if (request.method === 'tools/call') {
       const p = request.params;
-      if (!object(p) || typeof p.name !== 'string') return error(-32602, 'Tool name required');
+      if (!object(p) || typeof p.name !== 'string' || p.name.length > 100 || Object.keys(p).some((key) => !['name', 'arguments', '_meta'].includes(key))) {
+        return error(-32602, 'Invalid tool parameters');
+      }
       return reply(tools.call(p.name, p.arguments));
     }
     return error(-32601, 'Method not found');
@@ -394,7 +439,7 @@ export function createDashboard(tools, { mcpHttp = false } = {}) {
     if (req.url === '/mcp' && mcpHttp) {
       // Only the local tunnel/CLI transport: no browser origins, no GET SSE,
       // no cookies, no CORS, no session-specific state. Browser POSTs have an Origin.
-      if (req.headers.origin || req.headers.cookie) return send(403, { error: 'browser_origin_refused' });
+      if (req.headers.origin || req.headers.cookie || req.headers['sec-fetch-site']) return send(403, { error: 'browser_origin_refused' });
       if (req.method !== 'POST') {
         res.setHeader('Allow', 'POST');
         return send(405, { error: 'post_required' });
@@ -408,7 +453,7 @@ export function createDashboard(tools, { mcpHttp = false } = {}) {
       req.on('data', (chunk) => {
         if (rejected) return;
         size += chunk.length;
-        if (size > 64 * 1024) {
+        if (size > MAX_REQUEST) {
           rejected = true; chunks = []; send(413, { error: 'request_too_large' });
           return;
         }
@@ -436,7 +481,7 @@ export function createDashboard(tools, { mcpHttp = false } = {}) {
           ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'])) return send(403, { error: 'origin_refused' });
       const result = tools.call(TOOLS[0].name).structuredContent;
       if (req.url === '/api/report') {
-        if (!['passed', 'failed', 'error'].includes(result.state)) return send(409, { error: 'report_not_ready' });
+        if (!['passed', 'failed', 'error', 'cancelled'].includes(result.state)) return send(409, { error: 'report_not_ready' });
         res.setHeader('Content-Disposition', 'attachment; filename="browser-agent-qa.json"');
       }
       return send(200, result);
@@ -470,12 +515,12 @@ small{color:#546078}</style></head><body><main><h1>Browser Intelligence Agent QA
 <p><a id="report" href="/api/report" download="browser-agent-qa.json">Download sanitized JSON report</a></p></section><small>Keep this local process running for ChatGPT MCP calls. No live browser tasks are exposed.</small></main>
 <script nonce="${nonce}">const status=document.getElementById('status'),button=document.getElementById('start'),message=document.getElementById('message');
 async function refresh(){try{const r=await fetch('/api/status',{cache:'no-store'});if(!r.ok)throw Error();const s=await r.json();
-const {tests,...summary}=s; status.textContent=JSON.stringify(summary,null,2);button.disabled=!s.fixtureRunsEnabled||s.state==='running';
+const {tests,...summary}=s; status.textContent=JSON.stringify(summary,null,2);button.disabled=!s.fixtureRunsEnabled||['running','cancelling'].includes(s.state);
 const meter=document.getElementById('progress'), label=document.getElementById('progress-text'), diagnostics=document.getElementById('diagnostics');
 meter.hidden=label.hidden=s.state!=='running'; if(s.state==='running'){const p=s.progress;
 if(p?.total){meter.max=p.total;meter.value=p.testsFinished;label.textContent=p.testsFinished+' / '+p.total+' tests with completed attempts ('+p.attemptsFinished+' attempts finished)';}
 else{meter.removeAttribute('value');label.textContent='Building extension and preparing fixtures…';}}
-diagnostics.hidden=!['passed','failed','error'].includes(s.state);
+diagnostics.hidden=!['passed','failed','error','cancelled'].includes(s.state);
 if(!diagnostics.hidden){document.getElementById('issues').textContent=JSON.stringify((tests||[]).filter(t=>t.outcome!=='expected'),null,2);
 document.getElementById('tests').textContent=JSON.stringify(tests||[],null,2);}
 }catch{status.textContent='QA service unavailable';button.disabled=true;}}
@@ -504,16 +549,38 @@ function main() {
   const shutdown = () => { dashboard?.close(); process.stdin.destroy(); };
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
-  const lines = createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false });
-  lines.on('line', (line) => {
+  let chunks = [];
+  let size = 0;
+  let discarded = false;
+  function receive(part) {
+    if (discarded || !part.length) return;
+    size += part.length;
+    if (size > MAX_REQUEST) {
+      discarded = true;
+      chunks = [];
+    } else chunks.push(part);
+  }
+  function finishLine() {
     let result;
-    if (Buffer.byteLength(line) > 64 * 1024) {
-      result = { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Request too large' } };
-    } else {
-      try { result = rpc(JSON.parse(line)); }
+    if (discarded) result = { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Request too large' } };
+    else if (size) {
+      try { result = rpc(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
       catch { result = { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON' } }; }
     }
+    chunks = [];
+    size = 0;
+    discarded = false;
     if (result) process.stdout.write(JSON.stringify(result) + '\n');
+  }
+  process.stdin.on('data', (chunk) => {
+    let start = 0;
+    for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, start)) {
+      receive(chunk.subarray(start, end));
+      finishLine();
+      start = end + 1;
+    }
+    receive(chunk.subarray(start));
   });
+  process.stdin.on('end', finishLine);
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
