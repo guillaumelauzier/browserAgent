@@ -2,6 +2,7 @@ import type { BrowserAction, ClickAtAction, InspectPageAction } from '../../shar
 import { AgentError, type ActionResult, type ChallengeSignal, type PageInspection, type PageSnapshot, type ResolvedElement, type TabInfo } from '../../shared/types/results';
 import type { DomainPolicySettings, Settings } from '../../shared/types/settings';
 import type { DomainProfile } from '../../security/policy/types';
+import { checkDomain } from '../../security/policy/SecurityPolicy';
 import { hostsNamedIn, webHost, withKnownHost, type NavigationScope } from '../../security/policy/navigationScope';
 import { createLogger } from '../../shared/logging/logger';
 import { newId } from '../../shared/util/id';
@@ -283,16 +284,15 @@ export class ExecutionOrchestrator {
     // Formatted page reads never reach the model (#144): they need neither the consent to send page content nor a provider.
     const usesModel = !(scope.mode === 'page_read' && scope.answer === 'format');
     const control = !delegating && tabFacts.tab && scope.mode === 'act' ? compileControlFlow(instruction) : undefined;
+    const nativeAct = !delegating && this.canTryNativeAct(scope, instruction);
     if (usesModel && !control) {
       if (!settings.privacy.allowExternalModelText) {
         throw new AgentError('CONSENT_REQUIRED', 'Allow sending page content to your model provider (Settings → Privacy) to use the agent.');
       }
-      await this.d.getProvider(); // throws PROVIDER_NOT_CONFIGURED early
-      // A local server that cannot serve the task: advice now, not halfway through. Not for a routine the primitive
-      // compiler takes whole (#174): it is planned and run in code, so the server probe is not on its path (the model
-      // is only reached if a step cannot be settled on the page, and that request reports its own failure).
-      const compiledWhole = this.d.nativeRoutes === true && scope.mode === 'act' && !!tabFacts.tab && !!compileInstruction(instruction);
-      if (!compiledWhole) await this.d.preflight?.();
+      if (!nativeAct) {
+        await this.d.getProvider();
+        await this.d.preflight?.();
+      }
     }
     if (this.handles.size) throw new AgentError('INVALID_STATE', 'Another task is running. Pause or stop it first.');
     const busy = this.d.browserBusy?.();
@@ -794,7 +794,21 @@ export class ExecutionOrchestrator {
       // Every model request is counted, timed and shown as the task's stage as it happens (#144).
       // The provider is built on the first model request: a formatted page read never needs one (#144).
       let inner: Promise<ModelProvider> | undefined;
-      const lazy: ModelProvider = { complete: async (r) => (await (inner ??= this.d.getProvider())).complete(r) };
+      const ensureModelConsent = async () => {
+        const settings = await this.d.getSettings();
+        if (!settings.privacy.allowExternalModelText) throw new AgentError('CONSENT_REQUIRED', 'Allow sending page content to your model provider (Settings → Privacy) to continue with the model.');
+      };
+      const prepareProvider = async () => {
+        const nativeFallback = this.canTryNativeAct(task.scope, task.instruction);
+        if (nativeFallback) await ensureModelConsent();
+        const configured = await this.d.getProvider();
+        if (nativeFallback) {
+          await this.d.preflight?.();
+          await ensureModelConsent();
+        }
+        return configured;
+      };
+      const lazy: ModelProvider = { complete: async (r) => (await (inner ??= prepareProvider())).complete(r) };
       const provider = this.instrument(() => task, lazy, h);
       // Correction rounds of one request (the model called no tool or a bad one) are retries; the request they
       // precede is marked so on its own record (#245).
@@ -969,9 +983,9 @@ export class ExecutionOrchestrator {
         // The answer comes from the verified read only; the model, if needed, writes it in one call with no tools.
         const page = task.variables.__page as PageInspection | undefined;
         const tabs = task.variables.__tabs as TabInfo[] | undefined;
-        if (!page && !tabs) throw new AgentError('INVALID_STATE', 'The page was not read.');
         const find = task.complexity?.native ? this.findTextOf(task) : undefined;
         const query = this.domQueryOf(task);
+        if (!page && !tabs && !query) throw new AgentError('INVALID_STATE', 'The page was not read.');
         if (query) {
           // #238: the answer is the evaluation of the read, from templates; no model, no LLM summary.
           task.summary = this.answerDomQuery(task, query);
@@ -1053,6 +1067,10 @@ export class ExecutionOrchestrator {
       } else if (h.pause) {
         task.status = 'paused';
         this.addLog(task, 'info', 'Paused. The pending model request was cancelled (it had no effect on pages).');
+      } else if (err instanceof AgentError && err.code === 'CONSENT_REQUIRED') {
+        task.status = 'paused';
+        task.error = err.message;
+        this.addLog(task, 'info', task.error);
       } else if (err instanceof AgentError && (err.code === 'MODEL_ERROR' || err.code === 'PROVIDER_NOT_CONFIGURED')) {
         // Recoverable: fix the provider (key, network, local server, model) and resume. Model requests have no page effects.
         const cfg = await this.d.describeProvider?.().catch(() => undefined);
@@ -1963,8 +1981,13 @@ export class ExecutionOrchestrator {
       task.stats.failed++;
       return;
     }
-    const verdict = result.outcome === 'passed' ? 'assertion passed' : result.outcome === 'inconclusive' ? 'not certain' : 'answered';
-    task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: `VERIFIED: read from the page the task started on and evaluated in code (${verdict}; ${result.total} visible match${result.total === 1 ? '' : 'es'}; no model)`, outcome: { success: true, verification: 'verified' } });
+    if (result.outcome === 'inconclusive') {
+      task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: 'The read did not settle the requested query.', outcome: { success: true, verification: 'not_applicable' } });
+      return;
+    }
+    const verdict = result.outcome === 'passed' ? 'assertion passed' : 'answered';
+    const matches = query.kind === 'address' || query.kind === 'outline' ? '' : `${result.total} visible match${result.total === 1 ? '' : 'es'}; `;
+    task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: `VERIFIED: read from the page the task started on and evaluated in code (${verdict}; ${matches}no model)`, outcome: { success: true, verification: 'verified' } });
     task.stats.verified++;
   }
 
@@ -2122,6 +2145,11 @@ export class ExecutionOrchestrator {
     if (rec?.kind === 'ask_user') await this.waitForUser(task, rec.question);
     if (rec?.kind === 'abort') throw new AgentError('INVALID_STATE', rec.reason);
     return toModel(result.success ? NATIVE_RATIONALES.unverified : NATIVE_RATIONALES.refused, describeResult(result));
+  }
+
+  private canTryNativeAct(scope: TaskRecord['scope'], instruction: string): boolean {
+    if (this.d.nativeRoutes !== true || scope?.mode !== 'act' || scope.tabId === undefined) return false;
+    return !!(compileInstruction(instruction) || clickThenRead(instruction) || isActRoute(classifyByRules(scope, instruction).route));
   }
 
   /** Whether a common read-only request may be planned without the model (#144): a user's own task on a tab. */
@@ -2508,12 +2536,34 @@ export class ExecutionOrchestrator {
         const chosen = await actFresh(this.bindTab(task, { type: 'select', target: { ref: el.ref, role: el.role, name: el.name }, value: p.option }), `Selecting "${p.option}" in ${fieldLabel(p.field, 'dropdown')}`, el, (els) => resolveDropdown(els, p.field));
         const result = chosen.result;
         if (!result) return fallback(`Selecting "${p.option}" did not run`);
-        const now = await this.domSnapshot(task, ordered);
-        // By ref, else (a re-rendered control) the one dropdown with this name.
-        const after = now?.elements.find((e) => e.ref === chosen.el.ref) ?? only(now ? resolveDropdown(now.elements, p.field) : []);
+        const selection = result.result as { value?: string; label?: string; changed?: boolean } | undefined;
         const verified = result.verification.status === 'verified';
-        (task.interaction ??= {}).lastSelect = { ref: after?.ref ?? chosen.el.ref, label: fieldLabel(p.field, 'dropdown'), option: p.option, value: after?.value ?? '', verified };
-        if (!verified) return fallback(`The browser could not confirm that "${p.option}" is selected`);
+        // A browser-confirmed no-op has already read the current selection on the live control.
+        // After a change, independently check the live form again to catch a keyed replacement.
+        const noChange = verified && selection?.changed === false && typeof selection.value === 'string';
+        const now = noChange ? undefined : await this.domSnapshot(task, ordered, { fresh: true });
+        const after = noChange ? chosen.el :
+          now?.elements.find((e) => e.ref === chosen.el.ref) ?? only(now ? resolveDropdown(now.elements, p.field) : []);
+        const selected = noChange || (!!after && (typeof selection?.value === 'string'
+          ? after.value === selection.value && !after.valueTruncated &&
+            (selection.value === p.option || same0(after.selectedText ?? '') === same0(selection.label ?? p.option))
+          : same0(after.selectedText ?? '') === same0(p.option) || after.value === p.option));
+        if (!verified || !after || !selected) {
+          const label = fieldLabel(p.field, 'dropdown');
+          const detail = after?.selectedText !== undefined
+            ? `${label} shows "${after.selectedText}", expected "${p.option}"`
+            : `The browser could not confirm that "${p.option}" is selected in ${label}`;
+          const entry = task.log.findLast((e) => e.stepKey === key && e.actionType === 'select');
+          if (entry?.outcome?.verification === 'verified') {
+            entry.outcome.verification = 'failed';
+            entry.text = detail;
+            task.stats.verified--;
+            task.stats.failed++;
+          }
+          return this.waitForUser(task, `${detail}. Inspect the dropdown before continuing, or stop the task.`);
+        }
+        (task.interaction ??= {}).lastSelect = { ref: after.ref, label: fieldLabel(p.field, 'dropdown'), option: p.option, value: selection?.value ?? after.value ?? '', verified: true };
+        if (noChange) return done(`"${selection.label ?? p.option}" was already selected and verified on the page.`, `"${p.option}" selected`);
         return done(`Selected "${p.option}" in ${fieldLabel(p.field, 'dropdown')} (verified by the browser: ${result.verification.evidence.join('; ') || 'the selection changed'}).`, `"${p.option}" selected`);
       }
       case 'check': {
@@ -2667,7 +2717,7 @@ export class ExecutionOrchestrator {
         }
         if (!el) return { status: 'unknown', detail: `${label} is not on the page` };
         if (el.selectedText !== undefined) {
-          return same0(el.selectedText) === same0(want) ? { status: 'met', detail: `${label} shows "${el.selectedText}"` } : { status: 'not_met', detail: `${label} shows "${el.selectedText}", expected "${want}"` };
+          return same0(el.selectedText) === same0(want) || (!el.valueTruncated && el.value === want) ? { status: 'met', detail: `${label} shows "${el.selectedText}"` } : { status: 'not_met', detail: `${label} shows "${el.selectedText}", expected "${want}"` };
         }
         // No readable label (an older content script): the browser-verified selection and its recorded value.
         if (!last || el.ref !== last.ref || same0(want) !== same0(last.option)) return { status: 'unknown', detail: `${label}: the selected option cannot be read` };
@@ -3119,11 +3169,35 @@ export class ExecutionOrchestrator {
     }
     // The tab and the document must still be the ones the task started on (#144): never read (or answer about) another page.
     if (scope && scope.tabId !== undefined) {
+      const readStartedAt = this.now();
       const tab = await this.d.getTab(scope.tabId).catch(() => undefined);
       if (!tab) throw new AgentError('TAB_NOT_FOUND', 'The tab the task started on was closed. Start the task again on the page you want read.');
       if (scope.origin && !sameDocument(tab.url, scope.origin.url)) {
         this.recordSafety(task, 'document_changed', `The tab moved from ${hostOf(scope.origin.url)} to another page before it was read.`);
         throw new AgentError('INVALID_STATE', `The tab no longer shows the page the task started on (it is now on ${hostOf(tab.url)}). Nothing was read. Start the task again on the page you want read.`);
+      }
+      const query = this.domQueryOf(task);
+      if (action.type === 'inspectPage' && query?.kind === 'address') {
+        // Compare the browser's exact URL locally. The inspection port redacts sensitive URL parts.
+        if (!scope.origin) throw new AgentError('INVALID_STATE', 'The task has no starting page address.');
+        const settings = await this.d.getSettings();
+        const refused = checkTabAccess(task, action, settings.agent) ?? checkAllowedDomains(task, action);
+        const domain = checkDomain(tab.url, settings.domainPolicy);
+        if (refused || !domain.allowed) {
+          const reason = refused?.message ?? (!domain.allowed ? domain.reason : 'Page access was refused.');
+          await this.waitForUser(task, `${reason} Stop the task, or answer to try again.`);
+        }
+        this.addEvidence(task, 'tab_info', ['url'], scope.tabId, true);
+        task.stats.actions++;
+        const m = metricsOf(task);
+        m.tools.count++;
+        const ms = Math.max(0, this.now() - readStartedAt);
+        m.tools.totalMs += ms;
+        m.tools.maxMs = Math.max(m.tools.maxMs, ms);
+        (m.stages ??= { planningMs: 0, inferenceMs: 0, browserMs: 0 }).browserMs += ms;
+        if (m.firstActionMs === undefined && m.runStartedAt !== undefined) m.firstActionMs = Math.max(0, readStartedAt - m.runStartedAt);
+        this.evaluateQuery(task, key, query, tab.status === 'loading' ? {} : { page: { url: tab.url } }, ms);
+        return;
       }
       if (action.type === 'inspectPage' && !action.include?.length && tabInfoOnly(scope)) {
         // Title and address come from the browser's own tab record: no page access, no content script, no model.

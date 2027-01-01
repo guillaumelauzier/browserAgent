@@ -8,7 +8,7 @@ import type { ClickController } from './ClickController';
 export class FormController {
   constructor(private readonly clicker: ClickController) {}
 
-  select(el: Element, value: string): { value: string; label: string; changed: boolean } {
+  select(el: Element, value: string): { value: string; label: string; changed: boolean; verified: boolean } {
     if (el.tagName.toLowerCase() !== 'select') {
       throw new AgentError(
         'TARGET_NOT_INTERACTABLE',
@@ -19,16 +19,25 @@ export class FormController {
     assertActionable(sel, { checkOcclusion: false });
     const wanted = collapse(value).toLowerCase();
     const options = Array.from(sel.options);
-    const opt =
-      options.find((o) => o.value === value) ??
-      options.find((o) => collapse(o.label || o.text).toLowerCase() === wanted) ??
-      options.find((o) => o.value.toLowerCase() === wanted);
-    if (!opt) {
-      throw new AgentError('TARGET_NOT_FOUND', `No option "${value}" in select. Options: ${options.slice(0, 20).map((o) => collapse(o.text)).join(', ')}`, false);
+    const labelOf = (o: HTMLOptionElement) => collapse(o.label || o.text);
+    const exact = options.filter((o) => o.value === value);
+    const labels = exact.length ? exact : options.filter((o) => labelOf(o).toLowerCase() === wanted);
+    const matches = labels.length ? labels : options.filter((o) => o.value.toLowerCase() === wanted);
+    if (!matches.length) {
+      throw new AgentError('TARGET_NOT_FOUND', `No option "${value}" in select. Options: ${options.slice(0, 20).map(labelOf).join(', ')}`, false);
     }
-    if (opt.disabled) throw new AgentError('TARGET_NOT_INTERACTABLE', `Option "${collapse(opt.text)}" is disabled.`);
-    // Idempotent (Live Test 08): an option already selected is left as it is; no input or change event is fired.
-    if (opt.selected && sel.value === opt.value) return { value: sel.value, label: collapse(opt.text), changed: false };
+    if (matches.length > 1) throw new AgentError('AMBIGUOUS_TARGET', 'Several options match the requested selection. Choose a unique option.');
+    const opt = matches[0]!;
+    if (opt.disabled || opt.closest('optgroup')?.disabled) throw new AgentError('TARGET_NOT_INTERACTABLE', `Option "${labelOf(opt)}" is disabled.`);
+    const expectedValue = opt.value;
+    const expectedLabel = labelOf(opt);
+    // Compare the actual selected option, including a label attribute that differs from its inner text.
+    const read = (changed: boolean) => {
+      const current = sel.selectedOptions[0];
+      const label = current ? labelOf(current) : '';
+      return { value: sel.value, label, changed, verified: !!current && current.value === expectedValue && label === expectedLabel };
+    };
+    if (sel.selectedOptions[0] === opt) return read(false);
     sel.focus({ preventScroll: true });
     const proto = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
     if (proto) proto.call(sel, opt.value);
@@ -36,7 +45,7 @@ export class FormController {
     opt.selected = true;
     sel.dispatchEvent(new Event('input', { bubbles: true }));
     sel.dispatchEvent(new Event('change', { bubbles: true }));
-    return { value: sel.value, label: collapse(sel.selectedOptions[0]?.text ?? ''), changed: true };
+    return read(true);
   }
 
   /** Sets a checkbox/radio/switch to the desired state by clicking it if needed. */

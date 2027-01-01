@@ -8,6 +8,7 @@ import { NATIVE_RATIONALES } from '../../src/agent/nativeRoute';
 import { NATIVE_ROUTING } from '../../src/agent/perf/taskPerf';
 import { dispatchRefusal } from '../../src/agent/orchestrator/ExecutionOrchestrator';
 import { parseDomQueryJson } from '../../src/agent/domQueryJson';
+import { parseDomQueryRequest } from '../../src/agent/domQueryRequest';
 import type { ResolvedElement } from '../../src/shared/types/results';
 import { drive, element, makeEnv, runTask, syntheticSite, type CallView, type SitePage, type Wire } from '../perf/inferenceHarness';
 
@@ -55,6 +56,47 @@ const never = (c: CallView): Wire => {
 const performed = (r: { content: { calls: { type: string }[] } }) => r.content.calls.filter((c) => c.type === 'perform');
 
 describe('#238 DOM queries through the orchestrator: 0 model calls, read-only', () => {
+  it('compares the exact browser URL without a content script call or provider', async () => {
+    const r = await runTask({ instruction: 'Verify that the current URL equals "https://SHOP.example.test/items"', site: site(), decide: never });
+    expect(r.task.domQuery).toMatchObject({ kind: 'address', outcome: 'passed', modelCalls: 0, complete: true });
+    expect(r.task.report?.objective.status).toBe('met');
+    expect(r.content.calls).toEqual([]);
+    expect(r.actions).toEqual([]);
+    const mismatch = await runTask({ instruction: 'Verify that the current URL equals "https://shop.example.test/items?q=other#section"', site: site(), decide: never });
+    expect(mismatch.task.domQuery).toMatchObject({ outcome: 'failed' });
+    expect(mismatch.task.report?.objective.status).toBe('assertion_failed');
+  });
+
+  it('extracts an ordered title, address and heading outline as structured evidence', async () => {
+    const r = await runTask({ instruction: 'Extract the page title, URL and headings as JSON', site: site(), decide: never });
+    expect(r.calls).toEqual([]);
+    expect(r.actions).toEqual([{ type: 'inspectPage', ok: true }]);
+    expect(parseDomQueryJson(r.task.summary ?? '')).toMatchObject({
+      kind: 'outline', outcome: 'answered', complete: true,
+      outline: { title: 'Synthetic items', url: `${ORIGIN}/items`, headings: [{ level: 1, text: 'Synthetic items' }] },
+    });
+  });
+
+  it('does not answer a URL check for a blocked domain', async () => {
+    const r = await runTask({
+      instruction: 'Verify that the current URL equals "https://shop.example.test/items"',
+      site: site(), decide: never,
+      settings: (s) => void (s.domainPolicy = { mode: 'open', allow: [], block: ['shop.example.test'] }),
+    });
+    expect(r.task.domQuery).toBeUndefined();
+    expect(r.task.status).toBe('awaiting_user');
+    expect(r.content.calls).toEqual([]);
+    expect(r.calls).toEqual([]);
+  });
+
+  it('does not classify mixed actions or credentials in a URL as a deterministic read', () => {
+    for (const instruction of [
+      'Verify that the URL equals "https://shop.example.test/items" then submit',
+      'Verify that the URL equals "https://user:password@shop.example.test/items"',
+      'Extract the page title, URL and headings and click Delete as JSON',
+    ]) expect(parseDomQueryRequest(instruction)).toBeUndefined();
+  });
+
   it('"How many visible Delete buttons are there?" → 2 (the hidden one is not counted), one snapshot, no model', async () => {
     const r = await runTask({ instruction: 'How many visible Delete buttons are there?', site: site(), decide: never });
     expect(r.task.status).toBe('completed');
@@ -94,6 +136,7 @@ describe('#238 DOM queries through the orchestrator: 0 model calls, read-only', 
     expect(r.task.status).toBe('completed');
     expect(r.task.domQuery?.outcome).toBe('inconclusive');
     expect(r.task.report?.objective.status).toBe('unverified');
+    expect(r.task.stats.verified).toBe(0);
   });
 
   const kinds: [string, RegExp][] = [

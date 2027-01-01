@@ -40,6 +40,59 @@ async function simple(instruction: string, changed: readonly string[], mode: 'su
 }
 
 describe('#239 resolution by accessible name, label and role: zero model calls', () => {
+  it('runs an approved deterministic selection with no configured model or preflight', async () => {
+    let providerLookups = 0;
+    let preflights = 0;
+    const e = makeFormEnv({
+      getProvider: async () => { providerLookups++; throw new Error('No provider configured'); },
+      preflight: async () => { preflights++; },
+    });
+    const r = await e.run('Select Pro from the Plan dropdown');
+    expect(r.planApproval).toBe(true);
+    expect(r.task.status).toBe('completed');
+    expect(valueOf('plan')).toBe('plan-pro-0000');
+    expect([providerLookups, preflights, e.model.calls, submits()]).toEqual([0, 0, 0, 0]);
+  });
+
+  it('uses the displayed option label and checks the replacement control after a change', async () => {
+    const plan = document.querySelector<HTMLSelectElement>('#plan')!;
+    plan.options[2]!.label = 'Premium';
+    const e = makeFormEnv();
+    const out = await e.run('Select Premium from the Plan dropdown and verify the selection');
+    expect(out.task.status, out.task.pending?.kind === 'question' ? out.task.pending.question : out.task.error).toBe('completed');
+    expect(valueOf('plan')).toBe('plan-pro-0000');
+    expect(e.model.calls).toBe(0);
+
+    plan.addEventListener('change', () => {
+      const replacement = plan.cloneNode(true) as HTMLSelectElement;
+      replacement.options[1]!.label = 'Different plan';
+      replacement.value = 'plan-basic-0000';
+      plan.replaceWith(replacement);
+    }, { once: true });
+    const stale = await makeFormEnv().run('Select Basic from the Plan dropdown');
+    expect(stale.task.status).not.toBe('completed');
+    expect(stale.task.stats.verified).toBe(0);
+    expect(submits()).toBe(0);
+  });
+
+  it('rechecks consent before routing an approved but unresolved native request to the model', async () => {
+    let preflights = 0;
+    const e = makeFormEnv({ preflight: async () => { preflights++; } });
+    const started = await e.orch.start({ instruction: 'Select Pro from the Plan dropdown', tabId: 1 });
+    await e.orch.idle(started.id);
+    expect((await e.orch.get(started.id)).status).toBe('awaiting_plan_approval');
+    document.getElementById('plan')!.remove();
+    e.settings.privacy.allowExternalModelText = false;
+    await e.orch.approvePlan(started.id, true);
+    await e.orch.idle(started.id);
+    const done = await e.orch.get(started.id);
+    expect(done.status).toBe('paused');
+    expect(done.error).toMatch(/Allow sending page content/);
+    expect(e.model.calls).toBe(0);
+    expect(preflights).toBe(0);
+    expect(submits()).toBe(0);
+  });
+
   it('text field labelled by <label for>', async () => {
     const { task } = await simple('Type "Synthetic Person" into the Full name field', ['fullname']);
     expect(valueOf('fullname')).toBe('Synthetic Person');

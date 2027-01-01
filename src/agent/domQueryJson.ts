@@ -1,3 +1,4 @@
+import { MAX_INSPECT_HEADINGS, safeLinkHref } from '../browser/dom/pageInspection';
 import type { DomQueryEvidence } from './domQuery';
 
 /** The versioned shape of the JSON returned by a deterministic query. */
@@ -27,7 +28,7 @@ const optionFields = {
 };
 const artifactFields: Fields = {
   schemaVersion: (v) => v === 1,
-  kind: (v) => ['count', 'count_assert', 'exists', 'state', 'value', 'selected', 'text', 'options'].some((k) => k === v),
+  kind: (v) => ['count', 'count_assert', 'exists', 'state', 'value', 'selected', 'text', 'options', 'address', 'outline'].some((k) => k === v),
   description: string,
   outcome: (v) => ['answered', 'passed', 'failed', 'inconclusive'].some((outcome) => outcome === v),
   total: count,
@@ -38,6 +39,12 @@ const artifactFields: Fields = {
     (m.sensitive === true ? m.value === '[redacted]' && m.selected === undefined : m.valueLength === undefined)),
   options: optional((v) => Array.isArray(v) && v.length <= 200 && v.every((option) => shape(option, optionFields))),
   optionsTruncated: optional(boolean),
+  outline: optional((v) => shape(v, {
+    title: string,
+    url: (value) => typeof value === 'string' && safeLinkHref(value, value) === value,
+    headings: (headings) => Array.isArray(headings) && headings.length <= MAX_INSPECT_HEADINGS &&
+      headings.every((heading) => shape(heading, { level: (n) => count(n) && n >= 1 && n <= 6, text: string })),
+  })),
   selectionKept: optional((v) => shape(v, { selected: string })),
 };
 
@@ -45,7 +52,7 @@ const artifactFields: Fields = {
 export function parseDomQueryJson(json: string): DomQueryArtifact | undefined {
   try {
     const value: unknown = JSON.parse(json);
-    if (shape(value, artifactFields)) return value as DomQueryArtifact;
+    if (shape(value, artifactFields) && (value.outline === undefined || value.kind === 'outline')) return value as DomQueryArtifact;
   } catch {
     // A malformed result is not offered as a downloadable artifact.
   }
