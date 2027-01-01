@@ -23,10 +23,13 @@ export function WorkflowsPage() {
     request({ type: 'wfRuns' })
       .then((list) => {
         setRunError(false);
-        setRuns((current) => list.map((run) => {
-          const newer = current.find((r) => r.id === run.id && r.updatedAt > run.updatedAt);
-          return newer ?? run;
-        }));
+        setRuns((current) => {
+          const known = new Map(current.map((run) => [run.id, run]));
+          return list.map((run) => {
+            const previous = known.get(run.id);
+            return previous && previous.updatedAt > run.updatedAt ? previous : run;
+          });
+        });
         setRev((n) => n + 1);
         // On open, show a run that needs the person, or one in progress.
         const live = list.find((r) => r.pending) ?? list.find((r) => r.status === 'running' || r.status === 'paused');

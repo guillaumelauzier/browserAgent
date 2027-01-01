@@ -220,12 +220,12 @@ export class WorkflowRunner {
   async stop(runId: string): Promise<WorkflowRun> {
     if (this.admitting) await this.admitting.catch(() => undefined);
     const h = this.handles.get(runId);
-    const run = await this.mustGet(runId);
     if (h) {
       // Signal before stopping the agent task, so its end is read as the run's stop.
       h.stop = true;
       h.controller.abort();
     }
+    const run = await this.mustGet(runId);
     if (run.agentTaskId) await this.d.tasks.stop(run.agentTaskId).catch(() => undefined);
     if (h) {
       await h.done;

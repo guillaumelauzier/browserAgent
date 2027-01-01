@@ -594,13 +594,13 @@ chrome.notifications?.onClicked.addListener((id) => {
   const taskId = VerificationService.taskIdOfNotification(id);
   if (taskId) void humanVerification?.focusTask(taskId).catch(() => undefined);
 });
-const workflowRecovery = orchestrator
-  .recover()
-  .catch((e: unknown) => log.error('task recovery failed', { error: String(e) }))
-  // Tasks waiting for verification keep waiting across restarts; their checks start again.
-  .then(() => humanVerification?.checkAll())
-  .then(() => workflowRunner.recover())
-  .catch(() => { throw new AgentError('INVALID_STATE', 'Workflow recovery could not finish. Reload BrowserAgent before starting or resuming a workflow.', true); });
+const taskRecovery = orchestrator.recover().catch((e: unknown) => log.error('task recovery failed', { error: String(e) }));
+// Verification is independent of the workflow ledger. An unavailable page
+// awaiting a human check must not delay recovery of every saved workflow.
+void taskRecovery.then(() => humanVerification?.checkAll()).catch(() => log.error('human verification recovery failed'));
+const workflowRecovery = taskRecovery.then(() => workflowRunner.recover()).catch(() => {
+  throw new AgentError('INVALID_STATE', 'Workflow recovery could not finish. Reload BrowserAgent before starting or resuming a workflow.', true);
+});
 void workflowRecovery.catch(() => log.error('workflow recovery failed'));
 
 /* ---------------- Google Sheets, local tables, table jobs (Milestone 3) ---------------- */
