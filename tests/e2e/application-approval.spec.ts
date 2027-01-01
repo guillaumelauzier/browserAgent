@@ -23,8 +23,12 @@ test('an installed extension verifies and records one approved French Canadian a
   expect(await page.locator('body').getAttribute('data-sends')).toBeNull();
   const submit = review.getByRole('button', { name: 'Submit application' });
   await expect(submit).toBeDisabled();
-  await review.getByLabel('I checked every earlier step in the form myself, or there was none').check();
-  await review.getByLabel(/Send exactly this application/).check();
+  const earlierSteps = 'I checked every earlier step in the form myself, or there was none';
+  await review.getByText(earlierSteps, { exact: true }).click();
+  await expect(review.getByLabel(earlierSteps)).toBeChecked();
+  await expect(submit).toBeDisabled();
+  await review.getByText('Send exactly this application to Example Robotics GmbH, once', { exact: true }).click();
+  await expect(review.getByLabel(/Send exactly this application/)).toBeChecked();
   await submit.click();
   const approval = panel.getByTestId('approval-bar');
   await expect(approval).toBeVisible();
