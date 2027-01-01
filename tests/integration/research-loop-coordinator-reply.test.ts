@@ -66,9 +66,12 @@ describe('coordinator replies read through the ChatGPT adapter (#32)', () => {
       s.world.conv(COORD).messages.push({ role: 'user', text: 'Owner note: please also look at lending.' });
       return delegationJson('DFS-001', 1, [{ agent: 'perplexity', prompt: 'P' }, { agent: 'gemini', prompt: 'G' }]);
     });
-    await until(s, id, async () => (await s.engine.view(id)).turns.some((t) => t.kind === 'correction'));
+    await until(s, id, (p) => p.status === 'awaiting_user' && !!p.blockedReason?.includes('COORDINATOR_REPLY_UNBOUND'));
     const v = await s.engine.view(id);
-    expect(v.turns.find((t) => t.kind === 'next')!.error).toMatch(/not this round's "Next"; the reply is stale/);
+    expect(v.turns.find((t) => t.kind === 'next')).toMatchObject({ state: 'blocked', error: expect.stringContaining('COORDINATOR_REPLY_UNBOUND') });
+    expect(v.turns.find((t) => t.kind === 'next')?.reply).toBeUndefined();
+    expect(v.turns.some((t) => t.kind === 'correction')).toBe(false);
+    expect(s.world.userTexts(COORD).filter(isNext)).toHaveLength(1);
     expect(v.assignments).toEqual([]);
     expect(s.world.userTexts(PPLX)).toEqual([]);
   });
