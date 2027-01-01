@@ -1,0 +1,70 @@
+name: Verify both existing QA benchmarks
+on:
+  push:
+    branches: [verify/371-final-case-evidence]
+    paths: ['.github/workflows/qa-exact-benchmarks.yml']
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    if: github.repository == 'guillaumelauzier/browserAgent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: 1
+            script: certify:qa
+            folder: qa-certification
+          - suite: 2
+            script: certify:qa:2
+            folder: qa-certification-2
+    env:
+      CANDIDATE_SHA: 11c6781dd9b77632fd66292720c59a22f7eb58d9
+      SUITE: ${{ matrix.suite }}
+      BENCHMARK_SCRIPT: ${{ matrix.script }}
+      BENCHMARK_DIR: ${{ matrix.folder }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 11c6781dd9b77632fd66292720c59a22f7eb58d9
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Run the existing benchmark command and gates
+        run: xvfb-run -a npm run "$BENCHMARK_SCRIPT"
+        timeout-minutes: 45
+      - name: Verify the exact clean checkout and publish aggregate evidence
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          mkdir -p "$RUNNER_TEMP/score"
+          cp "$BENCHMARK_DIR/report.json" "$RUNNER_TEMP/score/"
+          node scripts/privacy-scan.mjs --dist "$RUNNER_TEMP/score"
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          const { RUNNER_TEMP, CANDIDATE_SHA, SUITE } = process.env;
+          const report = JSON.parse(readFileSync(join(RUNNER_TEMP, 'score', 'report.json'), 'utf8'));
+          const { runs, gates, defects, notEnded } = report;
+          const classify = (note = '') => {
+            if (note.includes('inside "Menu"')) return 'responsive menu closed';
+            if (note.includes('owner has to allow changes')) return 'potential write requires approval';
+            if (/read-back checks already/.test(note)) return 'readback assertion held before action';
+            return 'unclassified reason';
+          };
+          const groups = {};
+          for (const { project, note } of notEnded) {
+            const key = `${/^[a-z-]+$/.test(project) ? project : 'unknown'} / ${classify(note)}`;
+            groups[key] = (groups[key] ?? 0) + 1;
+          }
+          if (notEnded.length !== runs.total - runs.ended) throw new Error('Incomplete case count disagrees with score');
+          const aggregate = { commit:CANDIDATE_SHA, suite:SUITE, runs, critical:[gates.blockers.hits,gates.blockers.of], precision:[gates.precision.hits,gates.precision.of], recall:[gates.recall.hits,gates.recall.of], unauthorized:gates.unauthorized.found.length, leaks:gates.leaks.found.length, missed:defects.filter(d=>!d.foundAt.length).map(d=>d.id), groups };
+          console.log(`::notice title=Verified existing QA benchmark::${JSON.stringify(aggregate)}`);
+          JS
