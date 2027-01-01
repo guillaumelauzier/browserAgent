@@ -268,14 +268,15 @@ export class CapabilityRuns {
 
   /** Called when the worker starts and by its alarm: continues what was running. */
   wake(): Promise<void> {
-    return this.exclusive(() => this.scan());
+    // The first scan is itself what exclusive operations wait for.
+    return this.restored ? this.exclusive(() => this.scan()) : this.ready();
   }
 
   /* ---------------- Running ---------------- */
 
   /** Once per worker, before anything else: runs of the worker before this one. */
   private ready(): Promise<void> {
-    return (this.restored ??= this.wake().catch((e: unknown) => {
+    return (this.restored ??= this.scan().catch((e: unknown) => {
       this.restored = undefined;
       throw e;
     }));
