@@ -3,6 +3,7 @@
  * and options in English, German, French, Italian and Arabic. A field this code
  * does not recognize belongs to the owner.
  */
+import { languagesOf } from '../listing';
 import { fold } from '../locale';
 
 /** A form control as read from the page (untrusted text). */
@@ -20,6 +21,9 @@ export interface FormField {
   required: boolean;
   /** Password, one-time code or payment field: its value is never read. */
   sensitive?: boolean;
+  truncated?: boolean;
+  radioGroup?: string;
+  files?: readonly { name: string; sha256: string }[];
 }
 
 export const FACT_KEYS = [
@@ -62,7 +66,7 @@ const LABELS: [FactKey, RegExp][] = [
   ['start_date', /\b(?:earliest start(?: date)?|start date|available from|availability|eintrittsdatum|fruhester eintritt\w*|verfugbar ab|date de debut|disponibilite|data di inizio|disponibilita)\b|تاريخ البدء/],
   ['highest_degree', /\b(?:highest (?:degree|qualification)|hochster abschluss|diplome le plus eleve|titolo di studio)\b|[اأإآ]على م[ؤو]هل/],
   ['university', /\b(?:university|college|school|hochschule|universitat|universite|ecole|universita)\b|الجامعة/],
-  ['language_level', /\b(?:(?:english|german|french|italian|arabic) (?:level|proficiency)|deutschkenntnisse|englischkenntnisse|niveau d'(?:anglais|allemand)|livello di (?:inglese|tedesco|francese))\b/],
+  ['language_level', /\b(?:(?:english|german|french|italian|arabic) (?:level|proficiency)|deutschkenntnisse|englischkenntnisse|niveau d'(?:anglais|allemand)|livello di (?:inglese|tedesco|francese|italiano))\b|مستوى (?:اللغة )?(?:الإنجليزية|الانجليزية|الألمانية|الالمانية|الفرنسية|العربية|الإيطالية)/],
   ['referral_source', /\b(?:how did you hear|wie haben sie von|comment avez-vous (?:connu|entendu)|come hai saputo)\b|كيف سمعت/],
 ];
 
@@ -88,6 +92,14 @@ export function factFor<T extends QuestionFact>(f: Pick<FormField, 'label' | 'se
   const exact = facts.filter((x) => x.questions?.some((q) => strip(q) === question));
   if (exact.length) return exact;
   const key = keyOf(question);
+  if (key === 'language_level') {
+    const wanted = languagesOf(question);
+    if (wanted.length !== 1) return [];
+    return facts.filter((fact) => fact.key === key && fact.questions?.some((q) => {
+      const language = languagesOf(q);
+      return language.length === 1 && language[0]!.code === wanted[0]!.code;
+    }));
+  }
   return key ? facts.filter((x) => x.key === key) : [];
 }
 

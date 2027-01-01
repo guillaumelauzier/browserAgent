@@ -42,4 +42,18 @@ export const TEMPLATES: Record<DraftLanguage, DraftTemplate> = {
     facts: 'Aus meinem Werdegang:',
     closing: 'Über ein Gespräch zu der Stelle würde ich mich freuen.',
   },
+  it: {
+    headings: { contact: 'Contatti', employment: 'Esperienza', skill: 'Competenze', qualification: 'Formazione e qualifiche', portfolio: 'Portfolio', language: 'Lingue', location: 'Località', work_eligibility: 'Autorizzazione al lavoro', compensation: 'Retribuzione' },
+    greeting: 'Gentile team di selezione,',
+    applying: (r, e) => `Desidero candidarmi per la posizione di ${r} presso ${e}.`,
+    facts: 'Dal mio percorso professionale:',
+    closing: 'Sarei lieto di discutere la posizione con voi.',
+  },
+  ar: {
+    headings: { contact: 'بيانات الاتصال', employment: 'الخبرة المهنية', skill: 'المهارات', qualification: 'المؤهلات', portfolio: 'نماذج الأعمال', language: 'اللغات', location: 'الموقع', work_eligibility: 'أهلية العمل', compensation: 'التعويضات' },
+    greeting: 'فريق التوظيف المحترم،',
+    applying: (r, e) => `أرغب في التقدم لشغل وظيفة ${r} لدى ${e}.`,
+    facts: 'من خبراتي ومؤهلاتي:',
+    closing: 'أتطلع إلى فرصة مناقشة هذه الوظيفة معكم.',
+  },
 };

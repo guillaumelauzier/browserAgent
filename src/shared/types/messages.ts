@@ -694,6 +694,7 @@ export interface SnapshotOptions {
   maxElements?: number;
   /** #238: hidden elements too, in document order. */
   includeHidden?: boolean;
+  applicationForms?: boolean;
   /**
    * #346: the observation this document holds may answer, once it is checked against the page as it is now. Only for
    * the same `scope` (one task or run, so one project and account). Absent: always a new scan. `waitMs`: first wait,

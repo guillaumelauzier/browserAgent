@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { ApplicationRecord, OwnerDecision, PayloadReview } from '../../../jobsearch/application/submission';
-import { Badge, Button, Card, Input, Select, Toggle } from '../primitives';
+import { Badge, Button, Card, Field, Input, Select, Toggle } from '../primitives';
 
 /**
  * The exact application the owner approves (#364). The approval belongs to one
@@ -33,7 +33,7 @@ export function ApplicationReview({ review, busy, similar = [], earlierSteps, on
           </tbody>
         </table>
         <p>{p.documents.length ? p.documents.map((d) => `${d.field}: ${d.name}, version ${d.version}`).join(' · ') : 'No documents attached.'}</p>
-        {p.documents.length > 0 && <p className="muted">Files are recognized by name. Check that you attached the right version.</p>}
+        {p.documents.length > 0 && <p className="muted">Check the attached documents and their approved versions.</p>}
         {p.declarations.map((d, i) => <p key={i}>{d.checked ? '☑' : '☐'} {d.label}</p>)}
         {problems.length > 0 && <ul className="warning-text" role="alert">{problems.map((x) => <li key={x}>{x}</li>)}</ul>}
         {similar.length > 0 && <Toggle checked={distinct} onChange={(v) => setOther(v ? fingerprint : '')} label={`You already applied to ${p.employer} for “${p.title}”. This is another job`} />}
@@ -84,10 +84,27 @@ export function ApplicationTracker({ records, busy, onCheck, onDecide, onRemove 
   onDecide?: (id: string, decision: OwnerDecision, evidence: string) => void;
   onRemove?: (r: ApplicationRecord) => void;
 }) {
+  const [filter, setFilter] = useState('all');
   if (!records.length) return <p className="muted small">No applications yet.</p>;
+  const pending = records.filter((r) => r.status === 'submitted' || r.status === 'uncertain');
+  const shown = (filter === 'all' ? records : filter === 'pending' ? pending : records.filter((r) => r.status === filter))
+    .slice().sort((a, b) => (b.history.at(-1)?.at ?? 0) - (a.history.at(-1)?.at ?? 0));
   return (
+    <>
+    <Field label="Application status">
+      <Select value={filter} onChange={(e) => setFilter(e.target.value)}>
+        <option value="all">All applications ({records.length})</option>
+        <option value="pending">Awaiting receipt ({pending.length})</option>
+        <option value="draft">Drafts</option>
+        <option value="awaiting_approval">Awaiting approval</option>
+        <option value="confirmed">Confirmed</option>
+        <option value="rejected">Rejected</option>
+        <option value="withdrawn">Withdrawn</option>
+      </Select>
+    </Field>
+    {!shown.length && <p className="muted small">No applications with this status.</p>}
     <ul data-testid="application-tracker" className="stack small">
-      {records.map((r) => {
+      {shown.map((r) => {
         const last = r.history[r.history.length - 1];
         return (
           <li key={r.id}>
@@ -100,5 +117,6 @@ export function ApplicationTracker({ records, busy, onCheck, onDecide, onRemove 
         );
       })}
     </ul>
+    </>
   );
 }

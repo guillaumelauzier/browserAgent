@@ -6,7 +6,7 @@
  * the owner. Before every change the page is checked again: same approved
  * origin, employer and applicant. Nothing here can press the final button.
  */
-import { AgentError } from '../../shared/types/results';
+import { AgentError, type ApplicationFormGuard, type NativeApplicationForm } from '../../shared/types/results';
 import { fold } from '../locale';
 import { employerKey } from '../listing';
 import { documentFor, factFor, isFinalSubmit, isNextStep, ownerOnly, type DocumentKind, type FactKey, type FormField, type OwnerOnly } from './fields';
@@ -53,6 +53,9 @@ export interface FormPage {
   text: string;
   fields: FormField[];
   buttons: { ref: string; name: string; href?: string }[];
+  /** A browser read requires a complete native submission, unlike injected fixture ports. */
+  nativeApplications?: NativeApplicationForm[];
+  requireJobEvidence?: true;
   /** A human-verification challenge is showing. */
   challenge?: boolean;
 }
@@ -65,10 +68,11 @@ export interface FormEffect {
 /** What the workflow needs from a page. `browserForm` implements it over the existing browser actions. */
 export interface FormPort {
   read(): Promise<FormPage>;
+  readForSubmit?(): Promise<FormPage>;
   type(ref: string, text: string): Promise<FormEffect>;
   select(ref: string, option: string): Promise<FormEffect>;
   check(ref: string): Promise<FormEffect>;
-  click(ref: string): Promise<void>;
+  click(ref: string, guard?: ApplicationFormGuard): Promise<void>;
   /** Attaches an approved file and reports what the page now holds. Absent: the owner attaches it. */
   attach?(ref: string, doc: ApprovedDocument): Promise<{ name: string; sha256: string }>;
 }
@@ -97,6 +101,7 @@ export interface PlanEntry {
 export interface StepPlan {
   id: string;
   origin: string;
+  pageUrl: string;
   entries: PlanEntry[];
   /** What would leave the browser, and to where. Each kind needs its own authorization. */
   transmissions: { kind: TransmissionKind; origin: string; detail: string }[];
@@ -108,7 +113,7 @@ export interface StepAuthorization {
   allow: readonly TransmissionKind[];
 }
 
-export type StopReason = 'manual_only' | 'unapproved_origin' | 'wrong_employer' | 'changed_applicant' | 'challenge' | 'not_authorized' | 'field_changed' | 'page_submitted' | 'attachment_mismatch' | 'value_not_kept' | 'no_next_step';
+export type StopReason = 'manual_only' | 'unapproved_origin' | 'wrong_employer' | 'wrong_job' | 'changed_applicant' | 'challenge' | 'not_authorized' | 'field_changed' | 'page_submitted' | 'attachment_mismatch' | 'value_not_kept' | 'no_next_step';
 
 export interface StepResult {
   status: 'prepared' | 'stopped';
@@ -123,9 +128,14 @@ export interface StepResult {
 const same = (a: string, b: string) => fold(a).replace(/\s+/g, ' ') === fold(b).replace(/\s+/g, ' ');
 const phoneLike = (v: string) => /^\+?[\d\s().-]{7,}$/.test(v);
 /** Pages reformat phone numbers; the digits must be the same. */
-const kept = (shown: string, wanted: string) => same(shown, wanted) || (phoneLike(wanted) && shown.replace(/\D/g, '') === wanted.replace(/\D/g, ''));
+const kept = (shown: string, wanted: string) => shown.replace(/\r\n/g, '\n') === wanted.replace(/\r\n/g, '\n') || (phoneLike(wanted) && shown.replace(/\D/g, '') === wanted.replace(/\D/g, ''));
 const EMAIL = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.\p{L}{2,}/gu;
 const ACCOUNT = /(?:signed in as|logged in as|angemeldet als|connecte en tant que|accesso effettuato come|مسجل الدخول باسم)[^\n]{0,80}/g;
+/** Accounts explicitly identified by the page, excluding links and contact copy elsewhere. */
+export function accountsOn(page: Pick<FormPage, 'text'>): string[] {
+  return [...fold(page.text).matchAll(ACCOUNT)].flatMap((match) => match[0].match(EMAIL) ?? []);
+}
+
 const AUTOSAVE = /\b(?:auto-?saved?|saved automatically|draft saved|automatisch gespeichert|entwurf gespeichert|enregistre automatiquement|brouillon enregistre|salvat[oa] automaticamente|bozza salvata)\b|حفظ تلقا[ئي]ي|تم حفظ المسودة/;
 
 const originOf = (url: string): string => {
@@ -136,6 +146,19 @@ const originOf = (url: string): string => {
   }
 };
 
+function includesWords(text: string, phrase: string | undefined): boolean {
+  const words = (value: string) => fold(value).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  return !!phrase && !!words(phrase) && ` ${words(text)} `.includes(` ${words(phrase)} `);
+}
+
+export function identifiesJob(page: Pick<FormPage, 'title' | 'text'>, target: Pick<ApplicationTarget, 'title' | 'requisitionId'>): boolean {
+  const text = `${page.title}\n${page.text}`;
+  if (!includesWords(text, target.title) && !includesWords(text, target.requisitionId)) return false;
+  const labels = /(?:requisition|job reference|stelle\s*nr\.?|numero de reference|الرقم المرجعي)\s*[:#]?\s*([\p{L}\p{N}]+(?:[-_][\p{L}\p{N}]+)*)/gu;
+  const named = [...fold(text).matchAll(labels)].map((hit) => hit[1]!).filter((id) => /\d/u.test(id));
+  return !target.requisitionId || !named.length || named.some((id) => includesWords(id, target.requisitionId));
+}
+
 /** Whether the page still belongs to this application. Undefined when it does. */
 export function checkPage(page: FormPage, target: ApplicationTarget): { reason: StopReason; detail: string } | undefined {
   if (target.mode === 'manual') return { reason: 'manual_only', detail: 'This site is set to manual.' };
@@ -144,7 +167,8 @@ export function checkPage(page: FormPage, target: ApplicationTarget): { reason: 
   if (page.challenge) return { reason: 'challenge', detail: 'The site asks for a human check. Complete it yourself.' };
   const words = (s: string) => ` ${employerKey(s)} `;
   if (!employerKey(target.employer) || !words(`${page.title}\n${page.text}`).includes(words(target.employer))) return { reason: 'wrong_employer', detail: `The page does not name ${target.employer}.` };
-  const accounts = [...fold(page.text).matchAll(ACCOUNT)].flatMap((m) => m[0].match(EMAIL) ?? []);
+  if (page.requireJobEvidence && !identifiesJob(page, target)) return { reason: 'wrong_job', detail: 'The current page does not confirm the selected role or requisition. Continue by hand.' };
+  const accounts = accountsOn(page);
   if (accounts.some((a) => a !== fold(target.applicantEmail))) return { reason: 'changed_applicant', detail: 'The site is signed in with another account.' };
   return undefined;
 }
@@ -164,6 +188,7 @@ function planField(f: FormField, facts: readonly ApprovedFact[], docs: readonly 
   const owner = (reason: string, topic?: OwnerOnly): PlanEntry => ({ ...base, action: 'owner', reason, ...(topic && { topic }) });
   const topic = ownerOnly(f);
   if (topic) return owner(TOPIC_TEXT[topic], topic);
+  if (f.truncated) return owner('The current value could not be read in full.');
   if (twins.has(f.key)) return owner('Another field has the same name and section.');
   if (f.kind === 'file') {
     const kind = documentFor(f);
@@ -226,7 +251,7 @@ export function planStep(page: FormPage, target: ApplicationTarget, facts: reado
     ...(AUTOSAVE.test(fold(page.text)) ? [{ kind: 'autosave' as const, origin, detail: 'The page says it saves while you fill it in. Every answer is sent at once.' }] : []),
     ...(files.length ? [{ kind: 'upload' as const, origin, detail: `Attaching may upload at once: ${files.map((f) => f.source).join('; ')}` }] : []),
   ];
-  return { id: hash(JSON.stringify([target.employer, target.title, target.requisitionId, target.applicantEmail, origin, entries, transmissions])), origin, entries, transmissions };
+  return { id: hash(JSON.stringify([target.employer, target.title, target.requisitionId, target.applicantEmail, page.url, entries, transmissions])), origin, pageUrl: page.url, entries, transmissions };
 }
 
 /** The same plan without fields the owner leaves out: a different plan, so it needs its own approval. */
@@ -266,6 +291,7 @@ export async function fillStep(port: FormPort, target: ApplicationTarget, facts:
       const problem = checkPage(page, target);
       if (problem) return stopped(problem.reason, problem.detail);
       if (originOf(page.url) !== plan.origin) return stopped('unapproved_origin', 'The form moved to another site. Review it again.');
+      if (page.url !== plan.pageUrl) return stopped('field_changed', 'The form moved to another page. Review it again.');
       // An autosave notice that appears later was not part of the review.
       if (!auth.allow.includes('autosave') && AUTOSAVE.test(fold(page.text))) return stopped('not_authorized', 'The page now says it saves while you fill it in.');
       const f = pick(page, e.field);

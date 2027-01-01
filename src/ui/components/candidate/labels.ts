@@ -7,7 +7,7 @@ export const KIND_LABEL: Record<FactKind, string> = {
   location: 'Location preference', work_eligibility: 'Work eligibility', compensation: 'Compensation preference',
 };
 export const USE_LABEL: Record<FactUse, string> = { cv: 'CV', cover_letter: 'Cover letter', application_form: 'Application form' };
-export const LANGUAGE_LABEL: Record<DraftLanguage, string> = { en: 'English', fr: 'French', es: 'Spanish', de: 'German' };
+export const LANGUAGE_LABEL: Record<DraftLanguage, string> = { en: 'English', fr: 'French', es: 'Spanish', de: 'German', it: 'Italian', ar: 'Arabic' };
 export const FILE_LABEL: Record<AttachmentKind, string> = { cv: 'CV', cover_letter: 'Cover letter', portfolio: 'Portfolio sample', certificate: 'Certificate' };
 
 export const PROBLEM_TEXT: Record<FactProblem, string> = {

@@ -4,10 +4,15 @@ import { ApplicationLedger, type ApplicationRecord } from '../../../jobsearch/ap
 import type { FormPort } from '../../../jobsearch/application/draft';
 import { request } from '../../api/client';
 
+const dispatchKey = (id: string) => `jobApplicationDispatch:${id}`;
 let shared: ApplicationLedger | undefined;
 /** One ledger per panel; the lock keeps panels of several windows apart. */
 export const applicationLedger = (): ApplicationLedger =>
-  (shared ??= new ApplicationLedger(chrome.storage.local, Date.now, () => crypto.randomUUID(), async (fn) => await navigator.locks.request('jobApplications', fn)));
+  (shared ??= new ApplicationLedger(chrome.storage.local, Date.now, () => crypto.randomUUID(),
+    async (fn) => await navigator.locks.request('jobApplications', fn), {
+      run: <T,>(id: string, fn: () => Promise<T>) => navigator.locks.request(dispatchKey(id), fn),
+      active: async (id) => (await navigator.locks.query()).held?.some((lock) => lock.name === dispatchKey(id)) ?? false,
+    }));
 
 /** The page in a tab. What it holds stays out of the timeline and the logs. */
 export const pageInTab = (tabId: number): FormPort => browserForm((action) => request({ type: 'executeAction', action, initiator: 'user', confidential: true }), tabId);

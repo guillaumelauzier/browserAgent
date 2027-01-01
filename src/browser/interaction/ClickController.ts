@@ -9,6 +9,8 @@ export interface ClickOptions {
    */
   strategy?: 'dom';
   button?: 'left' | 'middle' | 'right';
+  /** Optional last check after mouse events but before native activation. */
+  beforeActivate?: () => void;
 }
 
 /**
@@ -21,6 +23,7 @@ export class ClickController {
     const point = assertActionable(el, { checkOcclusion: !opts.force });
     const button = opts.button === 'right' ? 2 : opts.button === 'middle' ? 1 : 0;
     dispatchSequence(el, point, button, (common, MouseEv) => {
+      opts.beforeActivate?.();
       // HTMLElement.click() runs activation behaviour (links, checkboxes, form submit buttons, <summary>).
       if (el instanceof HTMLElement) el.click();
       else el.dispatchEvent(new MouseEv('click', { ...common, buttons: 0 }));
