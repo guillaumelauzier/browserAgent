@@ -72,6 +72,63 @@ it('refuses a prepared Next when the owner edits the latest exchange before Send
   expect(clicked).not.toHaveBeenCalled();
 });
 
+it('holds a restored draft when a reload has lost the prepared coordinator exchange', async () => {
+  const button = mount('chatgpt', { ignoreClick: true });
+  const clicked = vi.fn();
+  button.addEventListener('click', clicked);
+  expect((await new ChatPage(document).insert('chatgpt', 'Next')).verified).toBe(true);
+  const reloaded = new ChatPage(document);
+  await expect(reloaded.submit('chatgpt', 'Next')).rejects.toThrow(/COORDINATOR_DRAFT_UNVERIFIED/);
+  expect(composerText(document.querySelector('#prompt-textarea')!)).toBe('Next');
+  expect(clicked).not.toHaveBeenCalled();
+});
+
+it('holds Next when the reply is regenerated while the rich editor is preparing the draft', async () => {
+  const button = mount('chatgpt', { ignoreClick: true });
+  const editor = document.querySelector('#prompt-textarea')!;
+  editor.classList.add('ProseMirror');
+  const clicked = vi.fn();
+  button.addEventListener('click', clicked);
+  editor.addEventListener('input', () => {
+    if (editor.textContent === 'Next') {
+      document.querySelector('[data-message-author-role="assistant"] .markdown')!.textContent = 'Regenerated answer';
+    }
+  });
+  const page = new ChatPage(document);
+  await expect(page.insert('chatgpt', 'Next')).rejects.toThrow(/COORDINATOR_HISTORY_CHANGED/);
+  expect(composerText(editor)).toBe('Next');
+  await expect(page.submit('chatgpt', 'Next')).rejects.toThrow(/COORDINATOR_HISTORY_CHANGED/);
+  expect(clicked).not.toHaveBeenCalled();
+});
+
+it('recognizes the latest role-less answer after older explicit turns, suppressing streaming and contradictory branches', () => {
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 30, 20));
+  document.body.innerHTML = `<main><div>
+    <section data-testid="conversation-turn-0"><div data-message-author-role="user">Old prompt</div></section>
+    <section data-testid="conversation-turn-1"><div data-message-author-role="assistant">Old answer</div></section>
+    <section data-testid="conversation-turn-2"><h5 class="sr-only">You said:</h5>
+      <div>New prompt <pre><code>not an assistant assignment</code></pre></div></section>
+    <section data-testid="conversation-turn-3" aria-busy="true"><h5 class="sr-only">ChatGPT said:</h5>
+      <div><pre><code>Partial draft</code></pre></div></section>
+    <section data-testid="conversation-turn-hidden" hidden><div data-message-author-role="assistant">Stale branch</div></section>
+  </div><form><div id="prompt-textarea" contenteditable="true"></div>
+    <button data-testid="send-button">Send</button></form></main>`;
+  const page = new ChatPage(document);
+  expect(page.inspect('chatgpt')).toMatchObject({ generating: true, lastAssistantText: '' });
+  const answer = document.querySelector('[data-testid="conversation-turn-3"]')!;
+  answer.removeAttribute('aria-busy');
+  answer.querySelector('code')!.textContent = 'Exact first line\n  indented line';
+  const ready = page.inspect('chatgpt');
+  expect(ready).toMatchObject({ generating: false, userCount: 2, assistantCount: 2, lastAssistantText: 'Exact first line\n  indented line' });
+  expect(ready.codeBlocks?.map((block) => block.text)).toEqual(['Exact first line\n  indented line']);
+  const replacement = answer.cloneNode(true) as Element;
+  replacement.querySelector('code')!.textContent = 'Edited or regenerated answer';
+  answer.replaceWith(replacement);
+  expect(page.inspect('chatgpt').lastAssistantText).toBe('Edited or regenerated answer');
+  replacement.setAttribute('data-turn', 'user');
+  expect(page.inspect('chatgpt').lastAssistantText).toBe('');
+});
+
 it('does not click Next twice while a delayed Send is awaiting confirmation', async () => {
   const button = mount('chatgpt', { ignoreClick: true });
   const page = new ChatPage(document, { submitConfirmMs: 300 });
@@ -83,6 +140,24 @@ it('does not click Next twice while a delayed Send is awaiting confirmation', as
   const first = page.submit('chatgpt', 'Next');
   expect(await page.submit('chatgpt', 'Next')).toMatchObject({ sent: 'unclear' });
   expect(await first).toMatchObject({ sent: 'verified' });
+  expect(clicked).toHaveBeenCalledOnce();
+});
+
+it.each(['edited previous message', 'hydrated extra history'])('holds Send as uncertain when the page shows Next with %s', async (change) => {
+  const button = mount('chatgpt', { ignoreClick: true });
+  const page = new ChatPage(document, { submitConfirmMs: 120 });
+  const clicked = vi.fn(() => {
+    const main = document.querySelector('main')!;
+    if (change === 'edited previous message') {
+      main.querySelector('[data-message-author-role="user"]')!.textContent = 'Edited question';
+    } else {
+      main.insertAdjacentHTML('afterbegin', '<div data-message-author-role="user">An older message</div>');
+    }
+    main.insertAdjacentHTML('beforeend', '<div data-message-author-role="user">Next</div>');
+  });
+  button.addEventListener('click', clicked);
+  expect((await page.insert('chatgpt', 'Next')).verified).toBe(true);
+  expect(await page.submit('chatgpt', 'Next')).toMatchObject({ sent: 'unclear' });
   expect(clicked).toHaveBeenCalledOnce();
 });
 

@@ -5,7 +5,7 @@ import { checkDomain } from '../../security/policy/SecurityPolicy';
 import type { ChatConfirmResult, ChatInsertResult, ChatInspection, ChatPlatformId, ChatSubmitResult } from '../../shared/types/messages';
 import type { DomainPolicySettings } from '../../shared/types/settings';
 import { AgentError } from '../../shared/types/results';
-import { conversationIdentity, sameConversation } from './identity';
+import { conversationIdentity, matchesChatWritePage, sameConversation } from './identity';
 import { canFocusHumanAttention, pageAttention } from './sessionAttention';
 
 /** Optional wait for a hydrated composer during preflight only. No page actions. */
@@ -150,8 +150,9 @@ export class BrowserChatDriver implements ChatDriver, NewChatOpener {
 
   private async checkWriteTab(tabId: number, platform: ChatPlatformId, expectedUrl: string): Promise<void> {
     const tab = await this.d.tabs.get(tabId);
-    if (conversationIdentity(expectedUrl)?.platform !== platform || !sameConversation(tab.url, expectedUrl)) {
-      throw new AgentError('INVALID_STATE', '[PROVIDER_THREAD_CHANGED] The assigned conversation is no longer open. Reopen it before retrying.');
+    if (!matchesChatWritePage(platform, tab.url, expectedUrl)) {
+      const code = platform === 'chatgpt' ? 'COORDINATOR_THREAD_CHANGED' : 'PROVIDER_THREAD_CHANGED';
+      throw new AgentError('INVALID_STATE', `[${code}] The assigned conversation is no longer open. Reopen it before retrying.`);
     }
     await this.allowed(tab.url);
   }

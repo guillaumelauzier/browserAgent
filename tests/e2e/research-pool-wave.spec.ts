@@ -74,7 +74,7 @@ async function savePool(send: Send, { tag, perProvider, folder = FOLDER, workshe
 
 interface Scenario {
   waves: number;
-  coordinatorLayout?: 'accessible';
+  coordinatorLayout?: 'accessible' | 'mixed';
   perplexityComposerDelayMs?: number;
   rotateResearcherEditors?: boolean;
   holdRegister?: boolean;
@@ -120,9 +120,9 @@ const loopStatus = async (send: Send, id: string) => {
 };
 
 test.describe('researcher-pool waves (real extension, mock chat sites, Drive and register)', () => {
-  test('accessible role-less coordinator, 1 + 4 + 4, two waves: one prompt per researcher, and "Next" follows receipts and the register', async ({ panel, send }) => {
+  test('mixed coordinator authorship, 1 + 4 + 4, two waves: one prompt per researcher, and "Next" follows receipts and the register', async ({ panel, send }) => {
     test.setTimeout(180_000);
-    const { pool, coordinator } = await setUpPool(panel, send, 'full', 4, { waves: 2, perplexityComposerDelayMs: 1200, rotateResearcherEditors: true, coordinatorLayout: 'accessible' });
+    const { pool, coordinator } = await setUpPool(panel, send, 'full', 4, { waves: 2, perplexityComposerDelayMs: 1200, rotateResearcherEditors: true, coordinatorLayout: 'mixed' });
     await expect(panel.getByTestId('loop-completion')).toContainText('Pool research successfully completed', { timeout: 120_000 });
 
     const s = await mockState();
@@ -165,7 +165,7 @@ test.describe('researcher-pool waves (real extension, mock chat sites, Drive and
 
   test('a coordinator that only claims to have updated the register: "Next" is held until the rows exist and the owner resumes', async ({ panel, send }) => {
     test.setTimeout(150_000);
-    const { dash } = await setUpPool(panel, send, 'held', 1, { waves: 1, holdRegister: true });
+    const { dash } = await setUpPool(panel, send, 'held', 1, { waves: 1, holdRegister: true, coordinatorLayout: 'accessible' });
     await expect(panel.getByTestId('loop-pool-gate-problems')).toContainText('is not in the register', { timeout: 60_000 });
     await expect(panel.getByTestId('loop-pool-wave')).toContainText('closed');
     const nexts = async () => (await mockState()).log.filter((m) => m.platform === 'chatgpt' && isNext(m)).length;

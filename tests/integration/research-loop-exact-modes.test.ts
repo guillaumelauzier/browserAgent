@@ -230,6 +230,22 @@ describe('saved prefetch settings and records', () => {
     for (const n of countBy(researcherSends(h)).values()) expect(n).toBe(1);
   });
 
+  it('holds a missing early Next record without adopting the unrelated latest reply or sending Next again', async () => {
+    const h = await exactLoop({ waves: 2, dispatchMode: 'prefetch', withhold: new Set([7]) });
+    await h.engine.start(h.id);
+    await h.until(async () => (await wave(h, 1)).filter((a) => a.researchDoneAt).length === 8, 300);
+    await seedLegacyPrefetch(h, false);
+    const first = (await h.engine.view(h.id)).rounds.find((r) => r.seq === 1)!;
+    first.exact!.prefetchNext!.turnId = 'fixture-missing-next';
+    await h.repo.putRound(first);
+    await crashed(h);
+    h.publishWithheld(7);
+    await h.until((p) => p.status === 'awaiting_user' && /COORDINATOR_PREFETCH_UNBOUND/.test(p.blockedReason ?? ''), 300);
+    expect(nexts(h)).toHaveLength(1);
+    expect(researcherSends(h)).toHaveLength(8);
+    expect(await wave(h, 2)).toEqual([]);
+  });
+
   it('reconciles a crash after the gated Next without sending it twice', async () => {
     const h = await exactLoop({ waves: 2, dispatchMode: 'prefetch' });
     const putTurn = h.repo.putTurn.bind(h.repo);
@@ -357,6 +373,31 @@ describe('exact coordinator rollover', () => {
     for (const s of researcherSends(h).slice(8, 16)) expect(s.at).toBeGreaterThanOrEqual(firstWaveDone);
     const allowed = new Set([MASTER, ...[1, 2].flatMap((w) => LABELS.map((_, i) => promptOf(w, i)))]);
     for (const t of h.typed()) expect(allowed.has(t.text)).toBe(true);
+  });
+
+  it('holds a replacement whose latest exchange changed after activation while the previous wave still had open work', async () => {
+    const h = await exactLoop({ waves: 2, masterPrompt: MASTER, withhold: new Set([7]) });
+    const url = await newCoordinator(h);
+    await h.engine.start(h.id);
+    await h.until(async () => (await wave(h, 1)).filter((a) => a.researchDoneAt).length === 8, 300);
+    await h.engine.rolloverBegin(h.id);
+    await h.engine.rolloverCapture(h.id, url);
+    await h.engine.rolloverSend(h.id);
+    for (let i = 0; i < 20 && (await h.engine.rolloverStatus(h.id))?.state !== 'activated'; i++) {
+      h.clock.tick(1_000);
+      await h.engine.rolloverCheck(h.id);
+    }
+    expect((await h.engine.rolloverStatus(h.id))?.state).toBe('activated');
+    const replacement = h.world.conv(url);
+    replacement.messages.push({ role: 'user', text: 'Owner tested an unrelated request.' }, { role: 'assistant', text: waveReply(2) });
+    replacement.lastChange = h.clock.now();
+    h.restart();
+    h.publishWithheld(7);
+    if ((await h.engine.view(h.id)).project.status === 'awaiting_user') await h.engine.resume(h.id);
+    await h.until((p) => p.status === 'awaiting_user' && /COORDINATOR_ROLLOVER_REPLY_UNBOUND/.test(p.blockedReason ?? ''), 300);
+    expect(researcherSends(h)).toHaveLength(8);
+    expect(h.world.userTexts(h.coord)).toEqual([OWNER_LINE]);
+    expect((await h.registry.get(h.rp.id))?.coordinator.active.generation).toBe(2);
   });
 
   it('prefetch: a reply held from the old coordinator is discarded on rollover, with the reason; wave IDs are kept and the next wave reads the new coordinator', async () => {

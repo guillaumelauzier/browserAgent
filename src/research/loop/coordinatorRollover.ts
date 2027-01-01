@@ -87,7 +87,8 @@ import {
   type AutoRolloverTiming,
 } from './autoRollover';
 import type { ChatDriver, NewChatOpener } from './ChatDriver';
-import { promptFingerprint, sealIntent } from './dispatch';
+import { promptFingerprint } from './dispatch';
+import { latestHandoffPosted, readdressUnsent } from './rolloverFlow';
 import { checkLoopConversationUrl, sameConversation } from './identity';
 import { redactConversationUrls } from './isolation';
 import { localRolloverManager, loopAsRegistryProject } from './localRollover';
@@ -149,7 +150,7 @@ export function localRolloverHolds(p: Pick<LoopProject, 'coordinatorRollover' | 
  * owner-facing reason to block the turn, after recording the proposal on the
  * loop (the caller saves it). Undefined otherwise. Never starts a rollover.
  */
-export function exhaustionProposal(p: LoopProject, turn: Pick<ChatTurn, 'session' | 'state'>, ins: Pick<ChatInspection, 'blocker' | 'lastAssistantText'>, now: number): string | undefined {
+export function exhaustionProposal(p: LoopProject, turn: Pick<ChatTurn, 'session' | 'state'>, ins: Parameters<typeof detectContextExhaustion>[0], now: number): string | undefined {
   if (turn.session !== 'coordinator' || (turn.state !== 'pending' && turn.state !== 'submitted')) return undefined;
   // An unlinked loop proposes once it is set up: before that there is no configuration to hand over.
   if (!p.orchestration && !p.initializedAt) return undefined;
@@ -606,25 +607,32 @@ export class LoopRollover {
         if (!ok.ok) return fail(ok.reason);
         const tabId = a.tabId!;
         // Write-ahead: from here a restart treats the handoff as possibly sent (never retyped).
-        await set({ ...a, step: 'sending', sendAttempts: a.sendAttempts + 1 });
+        const attempted = { ...a, sendAttempts: a.sendAttempts + 1 };
+        await set({ ...attempted, step: 'sending' });
         const notSent = async (reason: string): Promise<number | undefined> => {
-          if (a.sendAttempts >= MAX_AUTO_SEND_ATTEMPTS) return fail(`The handoff could not be sent: ${reason}`);
-          await set({ ...a, step: 'checked' }, `auto: not sent; one more attempt (${reason.slice(0, 200)})`);
+          if (attempted.sendAttempts >= MAX_AUTO_SEND_ATTEMPTS) return fail(`The handoff could not be sent: ${reason}`);
+          await set({ ...attempted, step: 'checked' }, `auto: not sent; one more attempt (${reason.slice(0, 200)})`);
           await io.event(p, 'warning', `The handoff was not sent (${redactConversationUrls(reason)}). It is typed once more, automatically.`);
           return 0;
         };
-        const typed = await chat.insert(tabId, 'chatgpt', text).catch(() => ({ verified: false, length: 0, expected: text.length }));
+        const typed = await chat.insert(tabId, 'chatgpt', text, a.newChatUrl).catch(() => ({ verified: false, length: 0, expected: text.length }));
         if (!typed.verified) return notSent(`it could not be typed completely (${typed.length} of ${typed.expected} characters)`);
+        const prepared = await this.look(tabId);
+        if (!prepared) return notSent('the prepared successor page could not be read');
+        const preparedCheck = checkNewChatPage(prepared, a.newChatUrl, true);
+        if (!preparedCheck.ok) return fail(preparedCheck.reason);
+        const current = await s.manager.get(i.id);
+        if (!current || TERMINAL_ROLLOVER.includes(current.state) || current.auto?.step !== 'sending') return undefined;
         // Checkpoint (#265), right before Send: a stop requested while typing sends nothing.
         if (await io.stopped?.()) {
-          await set({ ...a, step: 'checked' }, 'auto: stopped by the owner before Send; nothing was sent');
+          await set({ ...attempted, step: 'checked' }, 'auto: stopped by the owner before Send; nothing was sent');
           return undefined;
         }
         try {
-          const sent = await chat.submit(tabId, 'chatgpt', text);
-          const seen = sent.sent === 'verified' || ((await this.look(tabId))?.markers.includes(i.marker) ?? false);
+          const sent = await chat.submit(tabId, 'chatgpt', text, a.newChatUrl);
+          const seen = sent.sent === 'verified' || latestHandoffPosted(await this.look(tabId), text);
           if (seen) {
-            await set({ ...a, step: 'sent', sentAt: this.now() }, 'auto: handoff sent');
+            await set({ ...attempted, step: 'sent', sentAt: this.now() }, 'auto: handoff sent');
             await io.event(p, 'info', 'Handoff sent to the new ChatGPT chat. Waiting for its conversation address and the coordinator\'s confirmation.');
             return 0;
           }
@@ -632,7 +640,7 @@ export class LoopRollover {
           const err = toActionError(e);
           if (definitelyNotSent(err)) return notSent(err.message);
         }
-        return this.autoUnclear(p, io, s, i, a, 'Send was clicked, but the new chat did not show the handoff.');
+        return this.autoUnclear(p, io, s, i, attempted, 'Send was clicked, but the new chat did not show the handoff.');
       }
       case 'sending':
         // A restart while typing or sending: the handoff may have gone out.
@@ -640,9 +648,10 @@ export class LoopRollover {
       case 'sent':
       case 'unclear': {
         const ins = await this.look(a.tabId);
-        if (ins?.markers.includes(i.marker)) {
+        if (ins && a.master && latestHandoffPosted(ins, composeHandoff(a.master, i))) {
           const cap = captureConversationUrl(undefined, ins.url);
           if (cap.kind === 'captured') {
+            if (new URL(cap.url).origin !== new URL(a.newChatUrl).origin) return hold('The successor appeared on a different origin from the approved new chat. Verify it by hand.');
             try {
               await this.autoCapture(p, io, s, i, a, cap.url);
             } catch (e) {
@@ -666,19 +675,20 @@ export class LoopRollover {
           }
           const ins = tabId === undefined ? undefined : await this.look(tabId);
           if (tabId !== undefined && tabId !== a.tabId) await set({ ...a, tabId }, null);
-          if (ins) {
+          if (ins && i.handoff && latestHandoffPosted(ins, i.handoff.text)) {
             const c = chatgptAdapter.classify(ins, { url: i.newUrl! }, { baseline: a.baseline ?? { userCount: 0, assistantCount: 0 }, ...(a.poll && { poll: a.poll }), now: this.now(), quietMs: t.quietMs });
-            if (c.state === 'complete' && c.reply !== undefined) {
+            const alreadyRejected = c.poll && a.poll?.hash === `rejected:${c.poll.hash}`;
+            if (!alreadyRejected && c.state === 'complete' && c.reply !== undefined) {
               const pre = checkReady(c.reply, i.projectId, i.nonce);
               if (!pre.ok && pre.code === 'project') return fail('The confirmation in the new conversation names a different project.');
               i = await s.manager.verify(i.id, c.reply);
               if (i.state === 'rolled_back') return this.autoClosed(p, io, s, i, i.error ?? 'The confirmation was not accepted.');
               if (i.state === 'handoff_submitted') {
-                const { poll: _poll, ...rest } = a;
-                await set({ ...rest, baseline: { userCount: ins.userCount, assistantCount: ins.assistantCount } }, `auto: reply not accepted (${i.verifyAttempts})`);
+                const rejected = c.poll && { ...c.poll, hash: `rejected:${c.poll.hash}` };
+                await set({ ...a, ...(rejected && { poll: rejected }) }, `auto: reply not accepted (${i.verifyAttempts})`);
                 await io.event(p, 'warning', `The new coordinator's reply is not a valid confirmation: ${i.error ?? 'unknown problem'} (attempt ${i.verifyAttempts} of ${MAX_VERIFY_ATTEMPTS}). Nothing is typed; a later reply in that conversation is still read until the deadline.`);
               }
-            } else if (c.poll && JSON.stringify(c.poll) !== JSON.stringify(a.poll)) {
+            } else if (!alreadyRejected && c.poll && JSON.stringify(c.poll) !== JSON.stringify(a.poll)) {
               await set({ ...a, poll: c.poll }, null);
             }
           }
@@ -791,16 +801,7 @@ export class LoopRollover {
     const detail = await this.detail(p.id);
     for (const t of detail.turns) {
       if (t.session !== 'coordinator' || sameConversation(t.url, active.conversationUrl)) continue;
-      if (!t.submittedAt && !t.ack && (t.state === 'pending' || t.state === 'blocked' || t.state === 'failed')) {
-        // Never typed anywhere: it goes to the new coordinator instead, with the same text and marker.
-        t.url = active.conversationUrl;
-        delete t.conversationKey;
-        sealIntent(t);
-        if (t.state === 'blocked') {
-          t.state = 'pending';
-          delete t.error;
-          delete t.blockKind;
-        }
+      if (readdressUnsent(t, active.conversationUrl)) {
         readdressed++;
       } else if (t.submittedAt && (t.state === 'submitted' || t.state === 'blocked' || t.state === 'timed_out')) {
         // Sent to the old conversation and never answered: the owner decides whether to ask the new coordinator.

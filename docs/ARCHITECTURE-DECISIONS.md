@@ -245,3 +245,12 @@ A native messaging host or private connector transport would reduce copy
 steps. Either needs an independent architecture review, transport identity
 and revocation checks. The local protocol lets reviewers exercise the state
 machine without increasing Chrome permissions or exposing a control endpoint.
+
+### ADR-017 — Keep read-only coordinator adoption bound to the posted prompt
+
+- **Status** Proposed for #32.
+- **Context** Exact mode can start reading while ChatGPT is streaming the first wave. The service worker can restart before that reply finishes. Counts alone miss a user edit in place and can mistake an already rendered streaming bubble for a previous response.
+- **Alternatives** Counting turns alone misses edits. Storing the full owner prompt duplicates private content. An in-memory comparison loses its evidence on restart.
+- **Decision** Save the existing full-message comparison fingerprint as optional `TurnBaseline.adoptedUserFingerprint` in the local turn record. Compare it and the saved user count when accepting the reply. A visible streaming assistant bubble can finish in place. A matching fingerprint alone does not establish that a reply is complete. For writes, pass the already authorized conversation or plain new-chat address to the tab and content checks. Send requires the draft evidence from that same loaded page.
+- **Consequences** Existing turn records without the field still compare their saved user count. The fingerprint stays local and is excluded from read diagnostics. The provider interface, wire schemas and storage version stay the same.
+- **Evidence** Base `7d8cf28c`. The implementation and restart regressions are in the #31/#32 completion PR. See `tests/integration/research-loop-exact.test.ts` and `tests/integration/research-loop-exact-modes.test.ts` for the acceptance cases.

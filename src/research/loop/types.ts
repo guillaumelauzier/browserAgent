@@ -356,6 +356,8 @@ export type TurnState =
 export interface TurnBaseline {
   userCount: number;
   assistantCount: number;
+  /** Full posted-prompt comparison for a read-only coordinator adoption. */
+  adoptedUserFingerprint?: string;
 }
 
 export interface ChatTurn {

@@ -161,7 +161,11 @@ it('ignores full-profile inline compose and send controls and keeps editor line 
   const send = vi.fn(() => s.append('user', composerText(s.editor)));
   s.send.addEventListener('click', send);
   expect(composerText(s.editor)).toBe('  First\n\n    Last\u00a0');
-  expect((await s.page.submit('chatgpt', '  First\n\n    Last ')).sent).toBe('verified');
+  const prompt = '  First\n\n    Last ';
+  // Verify the exact prefilled draft without touching the inline editor.
+  expect((await s.page.insert('chatgpt', prompt)).verified).toBe(true);
+  expect(composerText(s.editor)).toBe('  First\n\n    Last\u00a0');
+  expect((await s.page.submit('chatgpt', prompt)).sent).toBe('verified');
   expect(send).toHaveBeenCalledTimes(1);
   expect(decoy).not.toHaveBeenCalled();
   expect(document.querySelector('#prompt-textarea')!.textContent).toBe('Owner inline edit');

@@ -240,6 +240,7 @@ const LIST_KEYS = ['assignments', 'prompts', 'research_assignments', 'tasks'];
 const PROMPT_KEYS = ['prompt', 'research_prompt', 'text', 'instructions'];
 const ID_KEYS = ['researcher_id', 'agent_id', 'researcherId', 'agentId'];
 const WHO_KEYS = [...ID_KEYS, 'researcher', 'researcher_session', 'session', 'assignee', 'target', 'to', 'agent'];
+const NUMERIC_WHO_KEYS = ['session', 'researcher', 'number', 'index'];
 
 const isAssignmentList = (v: unknown) => isRecord(v) && LIST_KEYS.some((k) => Array.isArray(v[k]));
 
@@ -307,22 +308,35 @@ function fromJson(list: readonly unknown[], roster: readonly ExactRosterEntry[],
     if (!pk) return { ...base, problem: 'This structured assignment has no prompt text.' };
     if (PROMPT_KEYS.some(key => typeof item[key] === 'string' && item[key] !== prompt)) return { ...base, problem: 'This structured assignment gives conflicting prompt text.' };
     if (provider && !/^(?:perplexity|gemini)$/i.test(provider)) return { ...base, problem: 'The assignment names an unsupported provider.' };
+    // Every recognized destination reference must identify the same researcher.
+    // In particular, picking the first alias is unsafe when the coordinator
+    // returns both a name and a conflicting session number.
+    const referencesAgree = (entry: ExactRosterEntry) => {
+      const named = WHO_KEYS.filter(key => !ID_KEYS.includes(key) && typeof item[key] === 'string');
+      const numeric = NUMERIC_WHO_KEYS.filter(key => typeof item[key] === 'number');
+      return [...named, ...numeric].every(key => {
+        const value = item[key];
+        const refs = resolveField(String(value), roster, typeof value === 'number' ? (provider ?? entry.provider) : provider);
+        return refs.length === 1 && refs[0]?.entry?.id === entry.id;
+      });
+    };
+    const checkReferences = (mapped: ExtractedPrompt): ExtractedPrompt => {
+      if (mapped.problem || !mapped.researcherId) return mapped;
+      const entry = roster.find(r => r.id === mapped.researcherId);
+      return entry && referencesAgree(entry) ? mapped : { ...mapped, problem: 'The assignment researcher references disagree.' };
+    };
     const ids = ID_KEYS.filter(key => key in item);
     if (ids.length) {
       const entry = roster.find(r => r.id === item[ids[0]!]);
       if (!entry || ids.some(key => item[key] !== entry.id)) return { ...base, problem: 'The assignment must name one exact researcher ID from this project.' };
       if (provider && entry.provider !== provider.toLowerCase()) return { ...base, problem: 'The researcher ID and provider disagree.' };
-      const aliases = WHO_KEYS.filter(key => !ID_KEYS.includes(key) && typeof item[key] === 'string');
-      if (aliases.some(key => {
-        const refs = resolveField(item[key] as string, roster, provider);
-        return refs.length !== 1 || refs[0]?.entry?.id !== entry.id;
-      })) return { ...base, problem: 'The researcher ID and other assignment references disagree.' };
+      if (!referencesAgree(entry)) return { ...base, problem: 'The researcher ID and other assignment references disagree.' };
       return { ...base, identifier: entry.id, researcherId: entry.id };
     }
     if (!wk) {
       // `{ "provider": "gemini", "session": 3 }`-style numbers.
-      const n = [item.session, item.researcher, item.number, item.index].find((v) => typeof v === 'number');
-      if (provider && typeof n === 'number') return mapRefs(base, resolveField(String(n), roster, provider));
+      const n = NUMERIC_WHO_KEYS.map(key => item[key]).find((v) => typeof v === 'number');
+      if (provider && typeof n === 'number') return checkReferences(mapRefs(base, resolveField(String(n), roster, provider)));
       return { ...base, problem: 'This structured assignment does not name a researcher.' };
     }
     const who = item[wk] as string;
@@ -332,7 +346,7 @@ function fromJson(list: readonly unknown[], roster: readonly ExactRosterEntry[],
       warnings.push(`Assignment ${index + 1} names ${who} but provider "${provider}".`);
       return { ...base, identifier: who, problem: `It names ${who} but the provider "${provider}": the two disagree.` };
     }
-    return mapRefs({ ...base, identifier: who }, refs);
+    return checkReferences(mapRefs({ ...base, identifier: who }, refs));
   });
 }
 

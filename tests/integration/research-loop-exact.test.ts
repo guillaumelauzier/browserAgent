@@ -14,6 +14,43 @@ import { LABELS, exactLoop, promptOf, waveReply } from './exactHarness';
 const order = (h: Awaited<ReturnType<typeof exactLoop>>) => h.rp.researchers.map((r) => r.conversationUrl!);
 
 describe('exact loop: full wave', () => {
+  it('adopts an initially streaming answer in place after restart and dispatches eight exact prompts once', async () => {
+    const h = await exactLoop({ waves: 1 });
+    const chat = h.world.conv(h.coord);
+    chat.messages[1]!.text = 'Partial answer';
+    const original = h.world.inspect.bind(h.world);
+    let streaming = true;
+    vi.spyOn(h.world, 'inspect').mockImplementation(async (tab) => {
+      const read = await original(tab);
+      return read.url === h.coord ? { ...read, generating: streaming } : read;
+    });
+    await h.engine.start(h.id);
+    await h.until(async () => (await h.repo.detail(h.id))!.turns.some((t) => t.kind === 'adopt' && t.state === 'submitted'));
+    expect(h.typed()).toEqual([]);
+    h.restart();
+    streaming = false;
+    chat.messages[1]!.text = waveReply(1);
+    chat.lastChange = h.clock.now();
+    await h.until(() => h.submitted().length === 8);
+    expect(h.submitted().map(({ text }) => text)).toEqual(LABELS.map((_, i) => promptOf(1, i)));
+    expect(h.world.userTexts(h.coord)).toEqual(['Owner master prompt (synthetic).']);
+  });
+
+  it('holds after restart when the adopted owner prompt was edited beyond its preview', async () => {
+    const h = await exactLoop({ waves: 1 });
+    const chat = h.world.conv(h.coord);
+    const prefix = 'Synthetic owner instructions. '.repeat(30);
+    chat.messages[0]!.text = prefix + 'First request';
+    await h.engine.start(h.id);
+    await h.until(async () => (await h.repo.detail(h.id))!.turns.some((t) => t.kind === 'adopt' && t.state === 'submitted'));
+    h.restart();
+    chat.messages[0]!.text = prefix + 'Different request';
+    chat.lastChange = h.clock.now();
+    await h.until((p) => p.status === 'awaiting_user' && /COORDINATOR_REPLY_UNBOUND/.test(p.blockedReason ?? ''));
+    expect(h.typed()).toEqual([]);
+    expect(h.submitted()).toEqual([]);
+  });
+
   it('reads the latest reply, submits all eight exact prompts once in order, verifies Drive independently, sends exactly "Next", then runs the second wave', async () => {
     const h = await exactLoop({ waves: 2 });
     await h.engine.start(h.id);

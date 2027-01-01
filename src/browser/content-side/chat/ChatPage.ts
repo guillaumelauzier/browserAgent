@@ -1,7 +1,7 @@
 import { AgentError } from '../../../shared/types/results';
 import { BUILD_INFO } from '../../../shared/buildInfo';
-import { normalizePostedText, postedFingerprint } from '../../../research/loop/dispatch';
-import { conversationIdentity, sameConversation } from '../../../research/loop/identity';
+import { normalizePostedText, postedFingerprint, promptFingerprint } from '../../../research/loop/dispatch';
+import { conversationIdentity, matchesChatWritePage, sameConversation } from '../../../research/loop/identity';
 import type { ChatConfirmResult, ChatInsertResult, ChatInspection, ChatSubmitResult } from '../../../shared/types/messages';
 import { sleep } from '../../../shared/util/timeout';
 import { accessibleName, collapse } from '../../dom/accessibility';
@@ -45,6 +45,7 @@ const PROVIDER_SEND_NAME = /^(?:send(?: message| prompt| query)?|submit(?: messa
 const providerVisible = (el: Element) => !el.closest(HIDDEN_PROVIDER_UI) && isVisible(el);
 
 const CHAT_TURN = '[data-testid^="conversation-turn-"]';
+const STREAMING_TURN = '[aria-busy="true"], [data-is-streaming="true"], [data-state="streaming"]';
 
 /** Layout classes, accessibility state and inactive branches are independent of text content. */
 function readable(el: Element): boolean {
@@ -224,13 +225,12 @@ export class ChatPage {
   }
 
   /**
-   * A role-less layout can still expose genuine turn action clusters. Only
-   * use this fallback when NEITHER explicit author selector recognized any
-   * turn. Never infer authorship from a code block, heading, or proximity to
-   * the composer. An ambiguous cluster or an unrecognized sibling fails
-   * closed rather than silently adopting an older response.
+   * Recover a single transcript from provider speaker labels and turn
+   * controls. Older registered turns can retain their explicit role when
+   * newer turns use this layout. Position checks the order of independently
+   * identified authors.
    */
-  private semanticTurns(p: ChatProfile): SemanticTurns {
+  private semanticTurns(p: ChatProfile, explicit: ReadonlyMap<Element, SemanticTurn['role']>): SemanticTurns {
     const result: SemanticTurns = { turns: [], userAnchors: 0, assistantAnchors: 0, state: 'not_applicable' };
     const a = p.semanticActions;
     if (!a) return result;
@@ -295,10 +295,11 @@ export class ChatPage {
     result.assistantAnchors = Math.max(goods.length, responseCopies.length);
     this.layoutCounts = { speakerLabels: speakers.length, copyControls: copies.length,
       responseActions: responseActions.length, codeContainers: main.querySelectorAll(CODE_CONTAINER).length };
-    if (!anchors.length && !speakers.length && !responseActions.length) return { ...result, state: 'no_controls' };
+    if (!anchors.length && !speakers.length && !responseActions.length && !explicit.size) return { ...result, state: 'no_controls' };
     const ambiguous = (): SemanticTurns => ({ ...result, turns: [], state: 'ambiguous' });
     // Copy response is also Copy. All other roles must use distinct elements.
-    if (speakers.length > MAX_SEMANTIC_TURNS || (!edits.length && !speakers.length) || goods.length !== bads.length ||
+    if (speakers.length > MAX_SEMANTIC_TURNS || explicit.size > MAX_SEMANTIC_TURNS ||
+        (!edits.length && !speakers.length && !explicit.size) || goods.length !== bads.length ||
         edits.length + result.assistantAnchors > MAX_SEMANTIC_TURNS ||
         new Set(anchors).size !== anchors.length ||
         copies.some(el => anchors.includes(el) && !responseCopies.includes(el))) return ambiguous();
@@ -319,13 +320,19 @@ export class ChatPage {
     };
     const paired = (wrapper: Element, role: SemanticTurn['role']): SemanticTurn | undefined => {
       if (wrapper.closest(TURN_EXCLUDED) || wrapper.matches(MESSAGE_EDITOR) || rawText(wrapper) || !mounted(wrapper)) return;
+      const declared = wrapper.getAttribute('data-turn');
+      if ((declared === 'user' || declared === 'assistant') && declared !== role) return;
       const speaker = authorAt(wrapper);
       if (speakers.some(el => wrapper.contains(el)) && speaker !== role) return;
       let children = Array.from(wrapper.children).filter(el => meaningful(el) && !speakers.includes(el));
-      if (speaker === role && wrapper.matches(CHAT_TURN) && children.length === 1 &&
+      const labelled = [...explicit.keys()].filter(el => wrapper.contains(el));
+      if (labelled.length > 1 || labelled.some(el => explicit.get(el) !== role)) return;
+      if (wrapper.matches(CHAT_TURN) && children.length === 1 &&
           ![...anchors, ...responseActions].some(el => children[0]!.contains(el))) {
-        const body = children[0]!;
-        if (mounted(body) && !body.matches(MESSAGE_EDITOR) && !body.querySelector(MESSAGE_EDITOR) && collapse(body.textContent)) {
+        const content = children[0]!;
+        const body = labelled[0] ?? (speaker === role ? content : undefined);
+        if (body && (body === wrapper || content.contains(body)) && mounted(body) &&
+            !content.matches(MESSAGE_EDITOR) && !content.querySelector(MESSAGE_EDITOR) && collapse(body.textContent)) {
           return { role, body, wrapper };
         }
       }
@@ -360,15 +367,15 @@ export class ChatPage {
       }
       return { role, body, wrapper };
     };
-    if (speakers.length || responseActions.length) {
+    if (speakers.length || responseActions.length || explicit.size) {
       // Only one linear transcript is allowed. Check every sibling, even
       // when the latest user message has no answer or an unknown tail.
-      let branch = (edits[0] ?? speakers[0])?.parentElement;
-      for (let depth = 0; branch && branch !== main && depth < MAX_SEMANTIC_ANCESTORS; depth++, branch = branch.parentElement) {
+      const seed = edits[0] ?? speakers[0] ?? explicit.keys().next().value;
+      for (let depth = 0, branch: Element | null | undefined = seed; branch && branch !== main && depth < MAX_SEMANTIC_ANCESTORS; depth++, branch = branch.parentElement) {
         const list = branch.parentElement;
         if (!list || rawText(list) || !edits.every(el => list.contains(el))) continue;
         const wrappers = Array.from(list.children).filter(meaningful);
-        if (!wrappers.length || wrappers.length > MAX_SEMANTIC_TURNS || !wrappers.some(wrapper => wrapper.contains(edits[0] ?? speakers[0]!))) continue;
+        if (!wrappers.length || wrappers.length > MAX_SEMANTIC_TURNS || !wrappers.some(wrapper => wrapper.contains(seed!))) continue;
         const candidates = wrappers.map((wrapper, i) => paired(wrapper, i % 2 ? 'assistant' : 'user'));
         if (!candidates.every((t): t is SemanticTurn => !!t)) continue;
         if ([...anchors, ...speakers, ...responseActions].some(el => !list.contains(el))) return ambiguous();
@@ -465,14 +472,17 @@ export class ChatPage {
   private conversationMessages(p: ChatProfile): { users: Element[]; assistants: Element[] } {
     const users = this.explicitMessages(p, 'user');
     const assistants = this.explicitMessages(p, 'assistant');
-    const explicit = [...users, ...assistants];
+    const explicit = new Map<Element, SemanticTurn['role']>([
+      ...users.map((el) => [el, 'user'] as const),
+      ...assistants.map((el) => [el, 'assistant'] as const),
+    ]);
     const wrappers = p === CHAT_PROFILES.chatgpt ? [...this.doc.querySelectorAll(CHAT_TURN)].filter(el => readable(el) && !el.closest(TURN_EXCLUDED) &&
       !el.parentElement?.closest('[data-message-author-role]')) : [];
-    const knownWrapper = (el: Element) => explicit.some(message => el.contains(message) || message.contains(el));
-    this.semantic = explicit.length && !wrappers.some(wrapper => !knownWrapper(wrapper))
+    const knownWrapper = (el: Element) => [...explicit.keys()].some(message => el.contains(message) || message.contains(el));
+    this.semantic = explicit.size && !wrappers.some(wrapper => !knownWrapper(wrapper))
       ? { turns: [], userAnchors: 0, assistantAnchors: 0, state: 'not_applicable' }
-      : p.semanticActions ? this.semanticTurns(p) : { turns: [], userAnchors: 0, assistantAnchors: 0, state: 'not_applicable' };
-    if (explicit.some(message => !this.semantic.turns.some(t => t.wrapper.contains(message) && (t.role === 'user') === users.includes(message)))) {
+      : p.semanticActions ? this.semanticTurns(p, explicit) : { turns: [], userAnchors: 0, assistantAnchors: 0, state: 'not_applicable' };
+    if ([...explicit].some(([message, role]) => !this.semantic.turns.some(t => t.wrapper.contains(message) && t.role === role))) {
       this.semantic.turns = [];
     }
     const unknownTail = wrappers.some(wrapper => !knownWrapper(wrapper) && assistants.every(message => !precedes(wrapper, message)));
@@ -702,9 +712,7 @@ export class ChatPage {
     // Reply counts can change as older history loads while the latest question still waits.
     const latest = lastAssistant && !users.some((u) => lastAssistant.compareDocumentPosition(u) & Node.DOCUMENT_POSITION_FOLLOWING) ? lastAssistant : undefined;
     const root = latest ? this.replyRoot(p, latest) : undefined;
-    const streaming = '[aria-busy="true"], [data-is-streaming="true"], [data-state="streaming"]';
-    const busy = platform === 'chatgpt' && (!!latest && !!(latest.closest(streaming) || latest.querySelector(streaming)) ||
-      [...this.doc.querySelectorAll(CHAT_TURN)].some(el => readable(el) && el.matches(streaming) && (!latest || precedes(latest, el))));
+    const busy = platform === 'chatgpt' && this.coordinatorStreaming(latest);
     const lastText = root ? this.replyText(p, root) : '';
     const markers = [...new Set(userTexts.flatMap((t) => t.match(MARKER_RE) ?? []))];
     const out: ChatInspection = {
@@ -943,8 +951,14 @@ export class ChatPage {
     }
   }
 
-  private writableComposer(p: ChatProfile): Element {
-    const messages = p.semanticActions || p.researcher ? this.conversationMessages(p) : undefined;
+  private coordinatorStreaming(latest: Element | undefined): boolean {
+    return !!(latest && (latest.closest(STREAMING_TURN) || latest.querySelector(STREAMING_TURN))) ||
+      [...this.doc.querySelectorAll(CHAT_TURN)].some(el => readable(el) && !el.closest(TURN_EXCLUDED) &&
+        (!latest || el.contains(latest) || precedes(latest, el)) &&
+        (el.matches(STREAMING_TURN) || [...el.querySelectorAll(STREAMING_TURN)].some(child => readable(child) && !child.closest(TURN_EXCLUDED))));
+  }
+
+  private writableComposer(p: ChatProfile, messages = p.semanticActions || p.researcher ? this.conversationMessages(p) : undefined): Element {
     const lastUser = messages?.users.at(-1);
     const lastAssistant = messages?.assistants.at(-1);
     const composer = this.composer(p);
@@ -955,6 +969,7 @@ export class ChatPage {
       throw new AgentError('INVALID_STATE', 'A research plan needs your approval in this conversation.');
     }
     if (research?.state === 'running' || this.stopButton(p) ||
+        (p === CHAT_PROFILES.chatgpt && this.coordinatorStreaming(lastAssistant)) ||
         (lastAssistant && (!lastUser || precedes(lastUser, lastAssistant)) && this.providerStreaming(p, lastAssistant))) {
       throw new AgentError('INVALID_STATE', 'This conversation is still generating a response. Wait for it to finish.');
     }
@@ -1006,24 +1021,25 @@ export class ChatPage {
   }
 
   private matchesWriteBinding(platform: ChatPlatform, expectedUrl?: string): boolean {
-    if (expectedUrl === undefined) return true;
-    const page = this.doc.location;
-    return conversationIdentity(expectedUrl)?.platform === platform && sameConversation(page.href, expectedUrl);
+    return expectedUrl === undefined || matchesChatWritePage(platform, this.doc.location.href, expectedUrl);
   }
 
   private checkWriteBinding(platform: ChatPlatform, expectedUrl?: string): void {
     if (!this.matchesWriteBinding(platform, expectedUrl)) {
-      throw new AgentError('INVALID_STATE', '[PROVIDER_THREAD_CHANGED] The assigned conversation is no longer open. Reopen it before retrying.');
+      const code = platform === 'chatgpt' ? 'COORDINATOR_THREAD_CHANGED' : 'PROVIDER_THREAD_CHANGED';
+      throw new AgentError('INVALID_STATE', `[${code}] The assigned conversation is no longer open. Reopen it before retrying.`);
     }
   }
 
   private async prepareDraft(platform: ChatPlatform, text: string, expectedUrl?: string): Promise<ChatInsertResult> {
     this.watch();
     const p = CHAT_PROFILES[platform];
-    if (platform === 'chatgpt') delete this.coordinatorDraft;
-    const composer = this.writableComposer(p);
+    const history = platform === 'chatgpt' ? this.conversationMessages(p) : undefined;
+    const composer = this.writableComposer(p, history);
     const expected = text.replace(/\r\n?/g, '\n').length;
     const url = this.doc.location?.href ?? '';
+    const draft = history && { address: url, history: this.historySeal(p, history) };
+    if (draft) this.coordinatorDraft = draft;
     const researcher = !!p.researcher;
     const read = () => {
       this.checkWriteBinding(platform, expectedUrl);
@@ -1109,9 +1125,7 @@ export class ChatPage {
       current = await reread();
     }
     const verified = matchesComposerText(current, text);
-    if (platform === 'chatgpt' && verified) {
-      this.coordinatorDraft = { address: url, history: this.historySeal(p, this.conversationMessages(p)) };
-    }
+    if (draft) this.checkCoordinatorDraft(p, draft, this.conversationMessages(p));
     return { verified, method, length: composerText(current).length, expected };
   }
 
@@ -1120,7 +1134,14 @@ export class ChatPage {
     const lastAssistant = assistants.at(-1);
     const body = lastAssistant && this.replyRoot(p, lastAssistant);
     return JSON.stringify([users.length, assistants.length, lastUser && postedFingerprint(this.userText(p, lastUser)),
-      body && postedFingerprint(this.replyText(p, body))]);
+      body && promptFingerprint(JSON.stringify([this.replyText(p, body), codeBlocksOf(body)]))]);
+  }
+
+  private checkCoordinatorDraft(p: ChatProfile, draft: { address: string; history: string }, history: { users: Element[]; assistants: Element[] }): void {
+    const address = this.doc.location?.href ?? '';
+    if ((draft.address !== address && !sameConversation(draft.address, address)) || draft.history !== this.historySeal(p, history)) {
+      throw new AgentError('INVALID_STATE', '[COORDINATOR_HISTORY_CHANGED] The coordinator conversation changed while the draft was prepared. Review the latest exchange and the draft before retrying. Nothing was sent.');
+    }
   }
 
   private paste(el: Element, text: string): { handled: boolean } | undefined {
@@ -1161,16 +1182,16 @@ export class ChatPage {
   private async verifySubmit(platform: ChatPlatform, expected: string, expectedUrl?: string): Promise<ChatSubmitResult> {
     const p = CHAT_PROFILES[platform];
     this.watch();
-    const composer = this.writableComposer(p);
-    const address = this.doc.location?.href ?? '';
     const history = this.conversationMessages(p);
+    const composer = this.writableComposer(p, history);
     const draft = platform === 'chatgpt' ? this.coordinatorDraft : undefined;
-    if (draft && ((draft.address !== address && !sameConversation(draft.address, address)) || draft.history !== this.historySeal(p, history))) {
-      throw new AgentError('INVALID_STATE', 'The coordinator conversation changed after the draft was verified. Check the latest message before retrying.');
-    }
+    if (draft) this.checkCoordinatorDraft(p, draft, history);
     if (!expected || !matchesComposerText(composer, expected)) {
       // Lengths only: never report the prompt, draft or mismatched characters.
       throw new AgentError('INVALID_STATE', `The message box does not hold the exact prompt (read ${composerText(composer).length}, expected ${expected.replace(/\r\n?/g, '\n').length} characters). Nothing was sent.`);
+    }
+    if (platform === 'chatgpt' && !draft) {
+      throw new AgentError('INVALID_STATE', '[COORDINATOR_DRAFT_UNVERIFIED] The prepared draft could not be verified in this page, which may have reloaded. Check the conversation and draft before retrying. Nothing was sent.');
     }
     const send = this.sendButton(p, composer);
     if (!send) throw new AgentError('TARGET_NOT_FOUND', 'The Send button was not found.');
@@ -1199,15 +1220,14 @@ export class ChatPage {
       const observed = this.doc.location?.href ?? '';
       // A new ChatGPT chat receives its private conversation ID after Send.
       // Existing chats may update query/hash, but never switch conversation.
-      if (platform === 'chatgpt' && address !== observed && !sameConversation(address, observed) &&
-          (conversationIdentity(address) || conversationIdentity(observed)?.platform !== 'chatgpt' || new URL(address).origin !== new URL(observed).origin)) {
+      if (platform === 'chatgpt' && url !== observed && !sameConversation(url, observed) &&
+          (conversationIdentity(url) || conversationIdentity(observed)?.platform !== 'chatgpt' || new URL(url).origin !== new URL(observed).origin)) {
         return { sent: 'unclear', evidence: ['The coordinator address changed after Send.'], userCount: users.length };
       }
       const previous = users.at(-2);
-      const matches = p.researcher
-        ? users.length === before + 1 && (previous ? normalizePostedText(this.userText(p, previous)) : undefined) === beforeText &&
-          normalizePostedText(latest ? this.userText(p, latest) : '') === normalizePostedText(expected)
-        : !!latest && users.length > before && latest !== history.users.at(-1) && norm(this.userText(p, latest)) === norm(expected);
+      const matches = latest && users.length === before + 1 &&
+        (previous ? normalizePostedText(this.userText(p, previous)) : undefined) === beforeText &&
+        normalizePostedText(this.userText(p, latest)) === normalizePostedText(expected);
       if (matches) {
         return { sent: 'verified', evidence: ['the prompt appeared as a new user message'], userCount: users.length };
       }
