@@ -18,7 +18,7 @@ describe('research loop with a researcher pool (opt-in)', () => {
     const respond = coordinator.respond;
     coordinator.respond = (text, c) => {
       const answer = respond(text, c);
-      if (text.startsWith('Next')) c.messages.at(-1)!.text += '\nOwner edit after Send';
+      if (text.includes('[bia nonce ')) c.messages.at(-1)!.text += '\nOwner edit after Send';
       return answer;
     };
     await s.engine.linkRegistry(s.id, s.rp.id);
