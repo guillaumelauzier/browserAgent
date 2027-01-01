@@ -1,16 +1,10 @@
 # QA certification on synthetic sites
 
-Status: NOT CERTIFIED. **On five sites whose problems the developers had not seen, the proposed gate is not met** (#371). It is met only on the first five sites, whose problems are known and led to changes of the extension. Both sets are synthetic. The owner's trial on five real projects and the human ratings are open.
-
-## Known-defect regression supplement (PR #480)
-
-The original second-set journeys, answer key and score thresholds remain unchanged. Two additional, explicitly non-blind journeys in `tests/e2e/qa-certify/journeys-2-regressions.json` exercise appointment persistence (the chosen slot must become disabled on a fresh page) and direct course-details dialog focus (without depending on unrelated search). The runner now understands the disabled state in strict element checks. The score mapping adds only the specific observable failure rules from these supplemental journeys; findings on control revisions remain false alarms. No score is claimed until the installed-extension run completes and the evidence is reviewed. This is a known-defect regression repeat, not a new independent or live certification.
-
-Run [52750828000](https://github.com/guillaumelauzier/browserAgent/actions/runs/52750828000) on `ba12d402` detected 4/5 critical blockers, 21/22 objective defects and 32/32 correct definite findings; 17/18 stages passed. The appointment check remained uncertain because the live DOM inspector omitted the enabled control's `disabled` field. The follow-up emits an explicit boolean for every observed control, preserving uncertainty when a legacy/incomplete snapshot lacks the field. Added unit and installed-Chromium regression tests for enabled, disabled and missing evidence, including transparent radios and a fresh page read. The full certification result for the fix is pending.
+Status: NOT CERTIFIED. The second suite's original blind run missed the #371 quality gates. The [known-defect repeat](#known-defect-regression-supplement-pr-480) passed after fixes informed by the results. The owner's trial on five live projects and human usefulness ratings are open.
 
 ## Unseen sites
 
-This is the number to go by. One run of the extension as on `main` at `2ecc4cd8`, 2026-12-28.
+This is the original blind result for the second set, measured on `main` at `2ecc4cd8` on 2026-12-28.
 
 | Gate proposed in #371 | Needed | First five sites, known | **Second five sites, unseen** | |
 |---|---|---|---|---|
@@ -206,3 +200,11 @@ A run before the first measurement is not used: the evaluator did not answer app
 - The sites are small, answer at once and have no advertising, consent dialogs or real sign-in.
 - The harness needs the site map (#348) and the journeys of the QA page (#349, #357).
 - Not run: real sites, the real GitHub, the owner's five projects, human ratings.
+
+## Known-defect regression supplement (PR #480)
+
+The original second-set journeys, answer key and score thresholds stay in place. Two supplemental journeys check whether a booked slot becomes disabled on a fresh page and whether a course-details dialog takes focus. Their score mapping uses the specific observable failure rules. Definite findings on control revisions count as false alarms.
+
+Run [52750828000](https://github.com/guillaumelauzier/browserAgent/actions/runs/52750828000) on `ba12d402` passed 17 of 18 stages. The second suite detected 4 of 5 critical blockers and 21 of 22 objective defects, with 32 of 32 definite report groups correct. The browser snapshot omitted the enabled slot's disabled state, leaving the appointment persistence check uncertain. The follow-up records an explicit disabled state for every observed control and preserves uncertainty when older or incomplete evidence lacks that state.
+
+Run [53110110627](https://github.com/guillaumelauzier/browserAgent/actions/runs/53110110627) on `a5a2bccd` passed all 18 installed-extension stages. Both existing synthetic suites met their critical detection, precision and recall gates and recorded zero unauthorized actions or cross-project leaks. A fresh enabled appointment slot supplies contradictory evidence and detects the critical seeded persistence defect. The same head passed [standard CI 53110110070](https://github.com/guillaumelauzier/browserAgent/actions/runs/53110110070). The workflow result establishes that the gates passed. Exact score counts from the archived report were unavailable in the cloud environment.
