@@ -47,7 +47,7 @@ export function DirectoryCard({ ventureId, evidenceRevision }: { ventureId: stri
       {data && <form onSubmit={brief}>
         <p>Use comma-separated terms as they appear in company evidence.</p>
         <Field label="Venture products"><Input name="products" defaultValue={data.brief.products.join(', ')} maxLength={800} /></Field>
-        <Field label="Target markets (country codes)"><Input name="markets" defaultValue={data.brief.markets.join(', ')} maxLength={40} /></Field>
+        <Field label="Target markets (two-letter codes)"><Input name="markets" defaultValue={data.brief.markets.join(', ')} maxLength={40} /></Field>
         <Field label="Relevant industries"><Input name="industries" defaultValue={data.brief.industries.join(', ')} maxLength={800} /></Field>
         <Field label="Partner capabilities sought"><Input name="partners" defaultValue={data.brief.partnerCapabilities.join(', ')} maxLength={800} /></Field>
         <Button type="submit" disabled={busy}>Build market map</Button>

@@ -7,7 +7,7 @@ test('an owner reads a public company page, imports a dated registry and reloads
   await panel.getByRole('button', { name: 'Create venture' }).click();
   await panel.getByLabel('Company name', { exact: true }).fill('Orbit Example Systems SAS');
   await panel.getByLabel('Approved company homepage').fill('https://orbit-example.test/');
-  await panel.getByLabel('Country code').fill('FR');
+  await panel.getByLabel('Company country code', { exact: true }).fill('FR');
   await panel.getByText('I checked this company website and may use its public pages.', { exact: true }).click();
   await panel.getByRole('button', { name: 'Add company' }).click();
   await expect(panel.getByText('Website identity · needs review')).toBeVisible();

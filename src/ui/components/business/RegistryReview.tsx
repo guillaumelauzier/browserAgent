@@ -53,6 +53,8 @@ const VERDICTS: Record<ReviewItem['kind'], Verdict[]> = {
 };
 
 export const humanize = (value: string) => value.replace(/_/g, ' ');
+/** Registry edition dates are UTC calendar dates, regardless of the reviewer's time zone. */
+export const registryDate = (epoch: number) => new Date(epoch).toISOString().slice(0, 10);
 
 export function ReviewDecision({ item, company, busy, onDecide }: { item: ReviewItem; company: CompanyFile; busy: boolean; onDecide(input: Omit<DecisionInput, 'reviewerRole'>): void }) {
   const [verdict, setVerdict] = useState<Verdict>('needs_evidence');
@@ -65,9 +67,9 @@ export function ReviewDecision({ item, company, busy, onDecide }: { item: Review
     <ul className="plain-list">
       {candidates.map(({ id, entry, signals, checkId }) => {
         const check = company.ledger.checks.find((x) => x.id === checkId);
-        return <li key={id}>{entry.legalName} · {registrationKey(entry.registration)} · {entry.locator} · {check?.sourceVersion} · {check?.asOf && new Date(check.asOf).toLocaleDateString()}<br />{signals.map(humanize).join(', ')}</li>;
+        return <li key={id}>{entry.legalName} · {registrationKey(entry.registration)} · {entry.locator} · {check?.sourceVersion} · {check?.asOf && registryDate(check.asOf)}<br />{signals.map(humanize).join(', ')}</li>;
       })}
-      {evidence.map((o) => <li key={o.id}>{typeof o.value === 'string' ? o.value : JSON.stringify(o.value)} · {humanize(o.sourceType)} · {new Date(o.observedAt).toLocaleDateString()}</li>)}
+      {evidence.map((o) => <li key={o.id}>{typeof o.value === 'string' ? o.value : JSON.stringify(o.value)} · {humanize(o.sourceType)} · {o.sourceType === 'registry' ? registryDate(o.observedAt) : new Date(o.observedAt).toLocaleDateString()}</li>)}
     </ul>
     {item.history.map((d) => <p key={d.id} className="muted">{humanize(d.verdict)} · {d.reviewerRole} · {new Date(d.decidedAt).toLocaleString()} · {d.note}</p>)}
     <Field label="Review decision"><Select value={verdict} onChange={(e) => setVerdict(e.target.value as Verdict)}>{VERDICTS[item.kind].map((v) => <option key={v} value={v}>{humanize(v)}</option>)}</Select></Field>
