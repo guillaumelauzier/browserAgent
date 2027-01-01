@@ -236,6 +236,7 @@ export type UiRequest =
   | { type: 'loopSetAlertPrefs'; projectId: string; notifyWithName: boolean }
   // CRM enrichment (#70). LinkedIn stays manual-only: no request here touches a page.
   | { type: 'crmView' }
+  | { type: 'crmMarketing'; minCohort: number }
   | { type: 'crmConfigure'; sheet?: { url: string; sheetId: number }; schema?: CrmSchema; retentionDays?: number; taxonomy?: IcpTaxonomy; batchRows?: number; destinations?: import('../../crm/distribution').DestinationSpec[] }
   | { type: 'crmImport' }
   | { type: 'crmReview'; contactId: string; action: ReviewAction; confirmUnavailable?: boolean }
@@ -522,6 +523,7 @@ export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap, Qa
   orchRegisterSharingGet: RegisterSharingView;
   orchRegisterSharingSet: RegisterSharingView;
   crmView: CrmView;
+  crmMarketing: import('../../crm/marketingView').MarketingView;
   crmConfigure: CrmView;
   crmImport: { view: CrmView; added: number; kept: number; issues: QueueImportIssue[] };
   crmReview: CrmView;

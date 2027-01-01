@@ -60,22 +60,41 @@ Keep the assessment area dedicated to this table and avoid concurrent sorts and 
 
 ## Marketing recommendations (#361)
 
-[`src/crm/marketing.ts`](../src/crm/marketing.ts) turns reviewed ICP results into a report per project and a ranked list of ideas to test. It uses no model, stores nothing, and has no side panel page yet. The caller supplies the records; it does not read contacts itself.
+In the CRM panel, open **Project marketing** and build a report from the
+versioned project ICPs configured in CRM. The report reads the local review
+queue and captures. It takes professional categories from the owner's
+matching ICP criteria, and uses the existing fit and conflict rules.
+Source notes use the recorded capture or review date. The tool excludes
+unreviewed, stale, unavailable, opted-out and duplicate contacts. It does
+not open profiles, call a model or write to a Sheet.
 
 **Privacy**
 
-- Contacts are counted once and never listed. Values that look like an address, link, handle or phone number count as missing.
-- A group with fewer than **10** contacts is hidden (`minCohort`, configurable, never below 5). When the hidden rest is itself that small, the next group is hidden too, so it cannot be found by subtraction. Small counts of exclusions, overlap and corrections are left out.
-- Shares are rounded to 5 percent. `modelInput` is the only text a model may receive, and it refuses anything that looks like contact details.
-- Limit: groups from different lists (role and industry) can still be compared with each other, and so can two reports with different settings. **Share a report only with people who may see the contacts.**
+- The report shares no contact names, IDs, links, direct contact details, raw
+  professional descriptions or organization records. Professional categories
+  come from configured terms that matched the contact's supplied evidence.
+- Below the selected cohort minimum (10 by default, minimum 5), groups are
+  hidden. The report also hides a complementary group when needed to prevent
+  calculation by subtraction. Treat repeated reports with different settings
+  as private because they can still be compared.
+- Results are generated on demand. The panel has no report upload or contact list export.
 
-**Findings** carry sample size, share of strong fits against everyone's, a cautious estimate (lower end of the 95 % interval), source months, rule version and confidence. Confidence falls with a small sample, old sources and many unknown fits. A finding also says when the group fits another project about as well, and when its share of contacts is changing.
+**Suggestions.** At least 30 reviewed fits are required before the report can
+rank messaging, channel, landing-page and CTA experiments. Suggestions
+include a metric, comparison period and a result that would falsify the idea.
+The observed sample is the reviewed list. Channel, copy changes and CTA
+choices are hypotheses. An earlier owner assessment under changed rules is
+excluded from the current fit counts. If there are enough paired records, the
+report compares those earlier decisions with the current rule outcomes.
 
-**Recommendations** need 30 contacts with a reviewed fit (`minSample`), otherwise the project is marked `insufficient_data`. Only groups that beat the average even in the cautious estimate are proposed, best first. Each has a message, channel, landing-page change, call to action, metric, comparison period and the result that would prove it wrong. Each statement names its findings or is marked as an assumption. Channel, page and call to action are always assumptions, because the data says nothing about them.
-
-**Review.** Corrections replace a value before counting. `compareRuleVersions` shows how a new rule version moves the same people.
-
-Nothing is sent, uploaded or advertised, and no result is presented as a cause.
+**QA evidence.** Link the exact current ICP version to an active project
+under Project Settings and finish an approved Full UX audit. The report
+shows supported, observed accessibility and layout failures from the
+linked project's most recent completed audit when the evidence is no older
+than 90 days. The local capability ledger supplies the observations;
+imported QA reports cannot supply them. Fix the issue and retest it
+before comparing conversion variants. The finding is evidence of website
+friction, and the experiment measures the effect of the change.
 
 ## Connections export import
 

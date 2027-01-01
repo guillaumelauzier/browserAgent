@@ -368,3 +368,30 @@ test.describe('Selected CRM rows through the extension', () => {
     await expect(fits).toContainText('Invoices: match — reviewed by owner, rules say weak');
   });
 });
+
+test('marketing panel aggregates owner-reviewed professional records locally', async ({ panel, send, request, context }) => {
+  const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit`;
+  await request.post(`${FIXTURE}/mock-google/reset`, { data: {
+    [SHEET_ID]: { title: 'Synthetic market evidence', sheets: [{ sheetId: 5, title: 'Contacts', values: [
+      ['CRM ID', 'Role'],
+      ...Array.from({ length: 40 }, (_, i) => [`SYN-${i}`, i < 20 ? 'Platform Engineer' : 'Stage Designer']),
+    ] }] },
+  } });
+  expect((await send({ type: 'googleConnect' })).ok).toBe(true);
+  expect((await send({
+    type: 'crmConfigure', sheet: { url, sheetId: 5 }, schema: { headerRow: 1, columns: { crmId: 'CRM ID', role: 'Role' } },
+    taxonomy: { version: 2, segments: [], projects: [
+      { id: 'technical', label: 'Technical', include: [{ attribute: 'role', match: { anyOf: ['Engineer'] } }] },
+      { id: 'design', label: 'Design', include: [{ attribute: 'role', match: { anyOf: ['Designer'] } }] },
+    ] },
+  })).ok).toBe(true);
+  expect((await send({ type: 'crmImport' })).ok).toBe(true);
+  for (let i = 0; i < 40; i++) expect((await send({ type: 'crmReview', contactId: `crm:syn-${i}`, action: 'contact_info_found' })).ok).toBe(true);
+  const external: string[] = [];
+  context.on('request', (r) => { if (!r.url().startsWith('chrome-extension://')) external.push(r.url()); });
+  await panel.getByRole('tab', { name: 'CRM' }).click();
+  await panel.getByRole('button', { name: 'Build marketing report' }).click();
+  await expect(panel.getByText('Engineer · high confidence')).toBeVisible();
+  await expect(panel.getByText('Designer · high confidence')).toBeVisible();
+  expect(external).toEqual([]);
+});
