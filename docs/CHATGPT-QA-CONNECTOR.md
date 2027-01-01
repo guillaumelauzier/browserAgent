@@ -145,8 +145,14 @@ outputs are removed on normal completion.
 - No arbitrary command, URL, selector, file path, prompt or model config can
   be supplied. Only the existing synthetic suite may run. No external
   Chrome messaging, browser permissions or live-profile access.
-- Tool arguments must be empty; starting is disabled until the local
-  operator explicitly enables runs. The dashboard accepts a start only
+- Starting is disabled until the local operator explicitly enables runs.
+  Start and status accept an optional UUID v4 `requestId`. Start returns the
+  ID and reusing it returns the same run in this process. Use that ID with
+  `browser_agent_qa_cancel` and poll until `cancelled`. A new run waits until the
+  child job exits and cleanup finishes. Older runs retain summary counts.
+  The process retains up to 128 accepted identities and refuses new ones
+  after capacity. A restart clears the in-memory history and unknown IDs
+  have no cross-restart replay guarantee. The dashboard accepts a start only
   with exact local Host and Origin plus an ephemeral same-origin token;
   framing and cross-origin reads are denied. The optional HTTP MCP route
   accepts local JSON POST requests only, rejects browser origins/cookies,
@@ -163,7 +169,7 @@ outputs are removed on normal completion.
   20-minute limit and is terminated as a process group on timeout.
 - A bounded report parser rejects malformed/oversized reports and reconciles test-level counts.
   Credential environment variables are not forwarded to the test process;
-  the only inputs from the MCP client are fixed tool names.
+  the only fixture inputs from the MCP client are fixed tool names and request IDs.
 - A previous macOS dashboard run collected 150 tests (145 expected, one unexpected, four skipped); the updated detailed reporter and owner tunnel call still need end-to-end verification.
   This feature is not a guarantee that the extension works, nor an
   authorization for general browser automation.
