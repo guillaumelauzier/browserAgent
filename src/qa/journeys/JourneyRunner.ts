@@ -94,8 +94,10 @@ interface Ctx {
   budgetMs: number;
   /** A step's action reached the page, or may have: only then is there something to clean up. */
   touched: boolean;
-  /** Page where the read-back checks already held before the last possible write. */
+  /** Page where the read-back checks already held before editing or writing. */
   readBackAlreadyMetAt?: string;
+  /** Page where we sampled form values before preparing the write. */
+  readBackFormBaselineAt?: string;
   /** Teardown goes on after a cancel. */
   cleanup: boolean;
   /** Re-runs for a reproduction are not part of the record's steps. */
@@ -429,21 +431,9 @@ export class JourneyRunner {
       already = evaluate(expect, view, before).state === 'met';
     }
 
-    // Capture a baseline only on the current page. Never navigate ahead of an approved action.
-    if (phase === 'steps' && changing) {
-      delete ctx.readBackAlreadyMetAt;
-      const rb = ctx.def.goal.readBack;
-      const readBackChecks = rb && (rb.checks ?? ctx.def.goal.checks);
-      if (rb && readBackChecks?.length) {
-        const tab = await this.p.getTab(ctx.tabId).catch(() => undefined);
-        const destination = rb.via === 'reload' ? tab?.url : new URL(renderText(rb.via.url, ctx.vars)).href;
-        if (tab?.url && tab.url === destination) {
-          const checks = this.render(ctx, readBackChecks);
-          const view = await this.read(ctx, checks);
-          if (ctx.refusal) return finish('untested', 'refused', { actual: ctx.refusal });
-          if (view.url === tab.url && evaluate(checks, view).state === 'met') ctx.readBackAlreadyMetAt = tab.url;
-        }
-      }
+    if (phase === 'steps') {
+      await this.captureReadBackBaseline(ctx, changing);
+      if (ctx.refusal) return finish('untested', 'refused', { actual: ctx.refusal });
     }
 
     const looks = phase === 'steps' && ACTS.has(action.type);
@@ -560,7 +550,9 @@ export class JourneyRunner {
         if (phase === 'read_back' && ctx.readBackAlreadyMetAt && view.url === ctx.readBackAlreadyMetAt) {
           return finish('uncertain', 'uncertain', {
             expected: 'the read-back independently establishes the result of the action',
-            actual: 'the read-back checks already held before the last possible write on this page; they do not prove that the claimed change was stored',
+            actual: ctx.readBackFormBaselineAt === view.url
+              ? 'the read-back checks already held before editing this page; they do not prove that the claimed change was stored'
+              : 'the read-back checks already held before the last possible write on this page; they do not prove that the claimed change was stored',
           });
         }
         return finish('pass');
@@ -719,6 +711,25 @@ export class JourneyRunner {
       // Contact was lost while it ran. INTERNAL proves nothing about the action, so the engine holds it as uncertain.
       return no('INTERNAL', `contact with the browser was lost: ${toActionError(e).message}`);
     }
+  }
+
+  /** Read only the current page. The draft already agrees with a form check just before Save, so sample before editing. */
+  private async captureReadBackBaseline(ctx: Ctx, changing: boolean): Promise<void> {
+    const rb = ctx.def.goal.readBack;
+    const expected = rb && (rb.checks ?? ctx.def.goal.checks);
+    if (!rb || !expected?.length) return;
+    const readsFormValues = expected.some((c) => c.kind === 'element' && c.value !== undefined);
+    if (!readsFormValues && !changing) return;
+    if (!readsFormValues) delete ctx.readBackAlreadyMetAt;
+
+    const tab = await this.p.getTab(ctx.tabId).catch(() => undefined);
+    const destination = rb.via === 'reload' ? tab?.url : new URL(renderText(rb.via.url, ctx.vars)).href;
+    if (!tab?.url || tab.url !== destination || (readsFormValues && ctx.readBackFormBaselineAt === tab.url)) return;
+    const checks = this.render(ctx, expected);
+    const view = await this.read(ctx, checks);
+    if (readsFormValues) ctx.readBackFormBaselineAt = tab.url;
+    if (view.url === tab.url && evaluate(checks, view).state === 'met') ctx.readBackAlreadyMetAt = tab.url;
+    else delete ctx.readBackAlreadyMetAt;
   }
 
   /** One reading of the page, with only the parts the checks need. Sets `ctx.refusal` when the scope says no. */
