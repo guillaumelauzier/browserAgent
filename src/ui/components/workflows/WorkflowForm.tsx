@@ -513,6 +513,8 @@ function ActionField({ path, field, kind }: { path: FormPath; field: string; kin
   }
 }
 
+const RECHECK_REPEATABILITY = new Set(['openTab', 'closeTab', 'back', 'forward', 'reload', 'click', 'clickAt', 'type', 'select', 'check', 'pressKey']);
+
 function ActionEditor({ path }: { path: FormPath }) {
   const { def, update } = useForm();
   const a = getAt(def, path);
@@ -535,7 +537,10 @@ function ActionEditor({ path }: { path: FormPath }) {
     <fieldset className="wf-fieldset">
       <legend className="field-label">Browser action</legend>
       <Problems path={path} />
-      <ChoiceField label="Action" path={[...path, 'type']} options={ACTION_TYPES} onPick={(t) => update((d) => setAt(d, path, changeActionType(getAt(d, path), t as ActionType)))} />
+      <ChoiceField label="Action" path={[...path, 'type']} options={ACTION_TYPES} onPick={(t) => update((d) => {
+        const next = setAt(d, path, changeActionType(getAt(d, path), t as ActionType));
+        return t !== type && RECHECK_REPEATABILITY.has(t) ? setAt(next, [...path.slice(0, -1), 'idempotent'], false) : next;
+      })} />
       {fields.map(([f, k]) => (
         <ActionField key={f} path={path} field={f} kind={k} />
       ))}
@@ -609,6 +614,58 @@ function RetryEditor({ path }: { path: FormPath }) {
   );
 }
 
+const CHECK_KINDS = ['title', 'url', 'element'] as const;
+
+function StepChecksEditor({ path, post }: { path: FormPath; post: boolean }) {
+  const { def, update } = useForm();
+  const value = getAt(def, path);
+  const checks = Array.isArray(value) ? value : [];
+  const title = post ? 'After the action' : 'Before the action';
+  return (
+    <fieldset className="wf-fieldset">
+      <legend className="field-label">{title}</legend>
+      <span className="field-hint">{post ? 'Read the page to confirm the expected result.' : 'Require this evidence before the action runs.'}</span>
+      <Problems path={path} />
+      {value !== undefined && !Array.isArray(value) && <OtherValue value={value} />}
+      {checks.map((check, index) => {
+        const item = [...path, index];
+        const kind = isObject(check) && check.kind;
+        return (
+          <fieldset className="wf-fieldset" key={index}>
+            <legend className="field-label">Check {index + 1}</legend>
+            <Problems path={item} />
+            <ChoiceField label="Evidence" path={[...item, 'kind']} options={CHECK_KINDS} onPick={(next) => update((d) => {
+              if (next === kind) return d;
+              return setAt(d, item, next === 'element' ? { kind: next, target: {} } : next === 'url' ? { kind: next, equals: '' } : { kind: next, contains: '' });
+            })} />
+            {kind === 'title' && <TextField label="Title contains" path={[...item, 'contains']} />}
+            {kind === 'url' && <>
+              <TextField label="Destination" path={[...item, 'equals']} optional />
+              <TextField label="Host" path={[...item, 'host']} optional />
+            </>}
+            {kind === 'element' && <>
+              <TargetEditor path={[...item, 'target']} optional={false} />
+              <NumberField label="Match count" path={[...item, 'count']} />
+              {post && <NumberField label="New matches" path={[...item, 'added']} />}
+              <OptionalBoolField label="Absent" path={[...item, 'absent']} />
+              <TextField label="Value" path={[...item, 'value']} optional />
+              <OptionalBoolField label="Checked" path={[...item, 'checked']} />
+              <OptionalBoolField label="Expanded" path={[...item, 'expanded']} />
+              <OptionalBoolField label="Disabled" path={[...item, 'disabled']} />
+            </>}
+            {kind && <OtherFields path={item} known={
+              kind === 'title' ? ['kind', 'contains'] : kind === 'url' ? ['kind', 'equals', 'host'] :
+              ['kind', 'target', 'count', ...(post ? ['added'] : []), 'absent', 'value', 'checked', 'expanded', 'disabled']
+            } />}
+            <Button size="sm" onClick={() => update((d) => setOptionalList(d, path, checks.filter((_, n) => n !== index)))}>Remove check {index + 1}</Button>
+          </fieldset>
+        );
+      })}
+      <Button size="sm" onClick={() => update((d) => setAt(d, path, [...checks, { kind: 'title', contains: '' }]))}>{post ? 'Add expected result' : 'Add prerequisite'}</Button>
+    </fieldset>
+  );
+}
+
 function StepBody({ path, step }: { path: FormPath; step: Record<string, Json> }) {
   const { def, update, announce } = useForm();
   switch (step.type) {
@@ -619,6 +676,8 @@ function StepBody({ path, step }: { path: FormPath; step: Record<string, Json> }
           <CheckField label="Safe to repeat (idempotent)" path={[...path, 'idempotent']} hint="Repeating it has no extra effect, e.g. opening or reading a page. Leave unchecked for clicks that change something." />
           <OptionalBoolField label="Checkpoint" path={[...path, 'checkpoint']} />
           <RetryEditor path={[...path, 'retry']} />
+          <StepChecksEditor path={[...path, 'require']} post={false} />
+          <StepChecksEditor path={[...path, 'expect']} post />
         </>
       );
     case 'agent':

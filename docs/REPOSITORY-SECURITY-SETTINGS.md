@@ -15,6 +15,53 @@ States: **enabled** (the API shows the protection on), **disabled** (off or abse
 
 Results depend on the caller's token. Run by the owner (admin token), the `unavailable` rows will resolve to a real state.
 
+## Read-only re-audit on 2027-01-01
+
+Base `842737a51c1e9272d13f0739391209b6e6dde6df`. The current integration
+credential can read the public settings below. Values in the earlier audits
+refer to those audits' dates and credentials.
+
+| Setting | State | Evidence |
+|---|---|---|
+| Rulesets and effective rules on `main` | Absent | `/rulesets` and `/rules/branches/main` both returned empty lists (200) |
+| Protected flag and required status checks | Off | `/branches/main`: `protected=false`, enforcement off, empty contexts (200). The classic protection detail endpoint returned 403. |
+| CI results on base | Passed | Check-runs API lists successful `checks`, `e2e` and all four `e2e-shard` jobs. |
+| Dependabot version updates | Configured | `.github/dependabot.yml` is tracked. |
+| Dependabot alerts | Disabled | Alert-list endpoint explicitly says alerts are disabled (403). The separate vulnerability-alerts and automatic security fixes endpoints were unavailable (403). |
+| Secret scanning, push protection, non-provider patterns and validity checks | Unavailable | The repository response omitted all relevant `security_and_analysis` fields. Alert-list endpoint returned 403. |
+| CodeQL and code scanning | Unavailable | Default setup and analyses endpoints returned 403. There is no advanced CodeQL workflow in this checkout. |
+| Private vulnerability reporting | Disabled | `/private-vulnerability-reporting` returned `enabled=false` (200). |
+| Actions permissions and workflow-token default | Unavailable | Both permission endpoints returned 403. Both tracked workflows declare `contents: read`, use full action SHAs, and disable credential persistence on checkout. |
+| Dependency review and OpenSSF Scorecard | Absent | The workflow inventory returned only the standard CI and synthetic certification workflows (200). |
+| Release immutability | Unavailable | The endpoint returned 403. The releases endpoint returned an empty list (200). |
+
+`npm audit --omit=dev --json` and `npm audit --json` both reported zero
+known vulnerabilities on this lockfile. This measures npm advisories at the
+time of the audit. It leaves administrative enforcement and dependency graph
+availability to the owner.
+
+### Extension and workflow boundaries checked
+
+- The production MV3 manifest declares no native messaging or external
+  extension connection and requests site access at runtime. The background
+  checks the same-extension page sender before routing UI commands or
+  attaching a UI event stream. Research DOM wakeups have their own narrow
+  handler. Session/local access restrictions have explicit failure
+  reporting.
+- Workflows run through the background policy and approval path. The durable
+  ledger commits intent before a step, uses a transaction for its record and
+  checkpoint, and distinguishes uncertain work after a restart. Sensitive
+  actions keep their independent approval requirement.
+- Page observations are treated as data. Domain and project checks happen
+  outside the model. The current QA MCP process runs a fixed fixture command
+  with an environment allowlist and sanitizes reported evidence. Its
+  loopback transport assumes the local OS user and the owner's private tunnel.
+
+The missing `main` enforcement and disabled private reporting remain
+owner decisions under this issue. Restricted endpoints need an owner
+credential for confirmation. No settings, credentials, or branch rules
+were changed in this audit.
+
 ## Observed state (2026-12-19)
 
 All requests were `GET`; status is the HTTP status returned to the audit.

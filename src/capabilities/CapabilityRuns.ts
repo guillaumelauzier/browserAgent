@@ -7,7 +7,7 @@
  * click, a second panel or a repeated message gets the run that exists.
  */
 import type { ActiveProject, ProjectService } from '../projects/ProjectService';
-import type { ProjectRunRef } from '../projects/types';
+import type { ProjectRunRef, RunPlan } from '../projects/types';
 import { ItemRun, type ItemContext as RecoveryContext, type ItemRecord, type RecoveryItem, type RecoveryPlan, type RecoveryRepository } from '../recovery';
 import { buildSnapshot, type FindingSnapshot } from '../qa/findings/group';
 import type { RawRunFacts } from '../qa/report/contract';
@@ -208,11 +208,14 @@ export class CapabilityRuns {
       this.settings(c, meta.settings);
       return this.take(async () => {
         const plan = (await this.d.projects.plans(meta.projectId)).find((p) => p.id === ref.planId);
-        // Approved but not started: an earlier try on a wrong tab.
-        if (plan?.status !== 'approved') await this.d.projects.approve(ref, false);
-        await this.d.projects.start(ref, meta.background ? undefined : tabId);
-        const where = meta.background ? { browserSession: await this.d.browserSession() } : { tabId };
-        const started = (await this.d.store.patch(ref.planId, (m) => Object.assign(m, { startedAt: this.now(), ...where })))!;
+        let running = plan;
+        if (running?.status !== 'running') {
+          // Approved but not started: an earlier try on a wrong tab.
+          if (plan?.status !== 'approved') await this.d.projects.approve(ref, false);
+          running = await this.d.projects.start(ref, meta.background ? undefined : tabId);
+        }
+        const started = await this.recordStarted(meta, running);
+        if (!started) throw state('The starting tab or browser session is gone. Review the run again.');
         try {
           await this.proceed(started);
         } catch (e) {
@@ -265,7 +268,8 @@ export class CapabilityRuns {
 
   /** Called when the worker starts and by its alarm: continues what was running. */
   wake(): Promise<void> {
-    return this.exclusive(() => this.scan());
+    // The first scan is itself what exclusive operations wait for.
+    return this.restored ? this.exclusive(() => this.scan()) : this.ready();
   }
 
   /* ---------------- Running ---------------- */
@@ -281,8 +285,24 @@ export class CapabilityRuns {
   private async scan(): Promise<void> {
     // Tabs that an earlier worker left open.
     await this.scheduler?.recoverTabs().catch(() => undefined);
-    for (const meta of (await this.d.store.read()).runs) {
-      if (meta.startedAt === undefined || meta.endedAt !== undefined) continue;
+    const plansByProject = new Map<string, RunPlan[]>();
+    for (const saved of (await this.d.store.read()).runs) {
+      if (saved.endedAt !== undefined) continue;
+      let meta = saved;
+      if (meta.startedAt === undefined) {
+        let plans = plansByProject.get(meta.projectId);
+        if (!plans) {
+          plans = await this.d.projects.plans(meta.projectId);
+          plansByProject.set(meta.projectId, plans);
+        }
+        const plan = plans.find((p) => p.id === meta.planId);
+        // The project ledger is authoritative if the worker stopped after
+        // acquiring the tab but before copying the start into panel storage.
+        if (plan?.status !== 'running') continue;
+        const started = await this.recordStarted(meta, plan);
+        if (!started) continue;
+        meta = started;
+      }
       if (this.live.has(meta.planId)) {
         this.wakeFor(meta.planId, this.now() + WATCHDOG_MS);
         continue;
@@ -318,6 +338,18 @@ export class CapabilityRuns {
       }
       await this.take(() => this.proceed(meta)).catch((e: unknown) => this.stop(meta.planId, e instanceof Error ? e.message : 'The run could not be continued.'));
     }
+  }
+
+  private async recordStarted(meta: RunMeta, plan: RunPlan): Promise<RunMeta | undefined> {
+    const session = await this.d.browserSession();
+    const tabId = plan.tabIds[0];
+    if (plan.digest !== meta.digest || plan.browserSession !== undefined && plan.browserSession !== session ||
+        !meta.background && (tabId === undefined || plan.tabIds.length !== 1)) {
+      await this.d.projects.end(plan.id, 'cancelled');
+      return undefined;
+    }
+    const where = meta.background ? { browserSession: session } : { tabId: tabId! };
+    return this.d.store.patch(meta.planId, (m) => Object.assign(m, { startedAt: plan.startedAt ?? this.now(), ...where }));
   }
 
   /** Refuses while other work holds the browser. Holds it from here on, so that nothing starts in between. */
@@ -463,8 +495,12 @@ export class CapabilityRuns {
   /** Also frees the tab. A plan that is stale or already ended needs nothing. */
   private async finish(planId: string, how: 'finished' | 'cancelled'): Promise<void> {
     await this.saveReport(planId);
+    try {
+      await this.d.projects.end(planId, how);
+    } catch (error) {
+      if (!(error instanceof AgentError) || error.code !== 'NOT_FOUND') throw error;
+    }
     await this.d.store.patch(planId, (m) => (m.endedAt ??= this.now()));
-    await this.d.projects.end(planId, how).catch(() => undefined);
   }
 
   /* ---------------- Small parts ---------------- */

@@ -252,6 +252,18 @@ describe('control', () => {
 });
 
 describe('worker restart', () => {
+  it('recovers the original tab when the worker stopped after the project start and before saving panel metadata', async () => {
+    const { ref } = await w.review(['/shop']);
+    await w.service.approve(ref, false);
+    await w.service.start(ref, 1);
+    expect(w.visits).toEqual([]);
+    const fresh = w.create();
+    await fresh.wake();
+    expect(await w.until(ref.planId, over, fresh)).toMatchObject({ status: 'finished' });
+    expect(w.visits).toEqual([w.site('alpha', '/shop')]);
+    expect((await w.service.plans(w.ids.alpha)).find((p) => p.id === ref.planId)).toMatchObject({ status: 'finished', tabIds: [] });
+  });
+
   it('continues with the open pages and does not repeat finished ones', async () => {
     w.pages['/a'] = { gate: new Promise(() => undefined) };
     const { ref } = await w.review(['/', '/a']);
