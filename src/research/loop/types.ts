@@ -356,6 +356,8 @@ export type TurnState =
 export interface TurnBaseline {
   userCount: number;
   assistantCount: number;
+  /** Last posted user bubble before a researcher Send, when readable. */
+  lastUserFingerprint?: string;
 }
 
 export interface ChatTurn {

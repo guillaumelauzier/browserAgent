@@ -24,7 +24,7 @@ import { DEFAULT_QUOTA_COOLDOWN_MS, MAX_PUBLICATION_FOLLOWUPS, dispatchHold, obs
 import { detectQuota, MAX_NOTICE_REPLY_CHARS, quietSince } from '../orchestration/adapters/common';
 import { findErrorNotice } from '../orchestration/adapters/notices';
 import { detectPerplexityQuota } from '../orchestration/adapters/perplexity';
-import { acknowledge, intentProblem, mayTypeWithoutConfirmation, recordAttempt, sealIntent } from './dispatch';
+import { acknowledge, intentProblem, mayTypeWithoutConfirmation, previousUserMatches, recordAttempt, sealIntent } from './dispatch';
 import { ExactLoop, resolved as exactResolved, submittedMatches, type ExactOwnerAction } from './exactLoop';
 import { ExactScheduling, isInUseMessage } from './exactScheduling';
 import type { ConversationLease } from '../orchestration/leases';
@@ -228,6 +228,7 @@ const fnv = (s: string) => {
 /** Strong evidence of a new message since the saved attempt, not merely an increased count. */
 function newPromptInHistory(turn: ChatTurn, ins: ChatInspection): boolean {
   if (!turn.baseline || ins.userCount !== turn.baseline.userCount + 1) return false;
+  if (turn.session !== 'coordinator' && !previousUserMatches(turn.baseline, ins)) return false;
   if (turn.marker) {
     if (!ins.markers.includes(turn.marker)) return false;
     if (turn.session === 'coordinator') return ins.lastUserFingerprint !== undefined
@@ -2582,7 +2583,11 @@ export class ResearchLoopEngine {
     // Checkpoint (#265): nothing is typed once the owner's stop was requested.
     await this.checkpoint(p.id);
     // Write-ahead: recorded before anything is typed.
-    turn.baseline = { userCount: ins.userCount, assistantCount: ins.assistantCount };
+    turn.baseline = {
+      userCount: ins.userCount,
+      assistantCount: ins.assistantCount,
+      ...(researcher && ins.lastUserText && ins.lastUserFingerprint && { lastUserFingerprint: ins.lastUserFingerprint }),
+    };
     turn.state = 'submitting';
     turn.attempts += 1;
     delete turn.error;
@@ -2665,6 +2670,10 @@ export class ResearchLoopEngine {
       if (isStopRequested(e)) return cancelled();
       throw e;
     }
+    const verifyPosted = async () => {
+      const observed = await this.d.chat.inspect(tabId, platform).catch(() => undefined);
+      return !!observed && (!researcher || !observed.blocker) && sameConversation(observed.url, turn.url) && newPromptInHistory(turn, observed);
+    };
     try {
       const sent = researcher ? await chat.submit(tabId, platform, turn.text, turn.url) : await chat.submit(tabId, platform, turn.text);
       if (sent.sent === 'verified') {
@@ -2673,12 +2682,13 @@ export class ResearchLoopEngine {
         acknowledge(turn, 'send_verified', this.now());
       } else {
         // A read only, so it is not stopped: it can still show that the message went out.
-        const again = await this.d.chat.inspect(tabId, platform).catch(() => undefined);
-        const seen = again && sameConversation(again.url, turn.url) && newPromptInHistory(turn, again);
+        const seen = await verifyPosted();
         turn.state = seen ? 'submitted' : 'uncertain';
         recordAttempt(turn, seen ? 'sent' : 'unclear', this.now());
         if (seen) acknowledge(turn, 'page_confirmed', this.now());
-        if (!seen) turn.error = 'Send was clicked, but the conversation did not show the message. It may or may not have been sent: check the conversation before sending again.';
+        if (!seen) turn.error = researcher
+          ? '[PROVIDER_SEND_UNCONFIRMED] The newest message could not confirm Send. Check the conversation before sending again.'
+          : 'Send was clicked, but the conversation did not show the message. It may or may not have been sent: check the conversation before sending again.';
       }
     } catch (e) {
       // Stopped while Send was being pressed (#265): it may or may not have gone out, so it is reconciled, never resent.
@@ -2694,10 +2704,18 @@ export class ResearchLoopEngine {
       if (isStopRequested(e)) return cancelled();
       const err = toActionError(e);
       // Refusals before the click (box changed, button disabled or missing) sent nothing.
-      const beforeClick = err.code === 'INVALID_STATE' || err.code === 'TARGET_NOT_FOUND' || err.code === 'TARGET_NOT_INTERACTABLE';
-      turn.state = beforeClick ? (turn.attempts >= this.t.maxTypingAttempts ? 'failed' : 'pending') : 'uncertain';
-      recordAttempt(turn, beforeClick ? 'not_sent' : 'unclear', this.now(), err.message);
-      turn.error = beforeClick ? `${err.message} Nothing was sent.` : `Sending was interrupted (${err.message}). It may or may not have been sent: check the conversation before sending again.`;
+      if (researcher && err.code === 'TIMEOUT') {
+        const seen = await verifyPosted();
+        turn.state = seen ? 'submitted' : 'uncertain';
+        recordAttempt(turn, seen ? 'found_in_history' : 'unclear', this.now(), 'Provider Send confirmation timed out.');
+        if (seen) acknowledge(turn, 'page_confirmed', this.now());
+        else turn.error = '[PROVIDER_SEND_TIMEOUT] Confirmation timed out and the newest message could not prove Send. Check the conversation before retrying.';
+      } else {
+        const beforeClick = err.code === 'INVALID_STATE' || err.code === 'TARGET_NOT_FOUND' || err.code === 'TARGET_NOT_INTERACTABLE';
+        turn.state = beforeClick ? (turn.attempts >= this.t.maxTypingAttempts ? 'failed' : 'pending') : 'uncertain';
+        recordAttempt(turn, beforeClick ? 'not_sent' : 'unclear', this.now(), err.message);
+        turn.error = beforeClick ? `${err.message} Nothing was sent.` : `Sending was interrupted (${err.message}). It may or may not have been sent: check the conversation before sending again.`;
+      }
     }
     if (turn.state === 'submitted') {
       turn.submittedAt = this.now();

@@ -14,6 +14,30 @@ import { LABELS, exactLoop, promptOf, waveReply } from './exactHarness';
 const order = (h: Awaited<ReturnType<typeof exactLoop>>) => h.rp.researchers.map((r) => r.conversationUrl!);
 
 describe('exact loop: full wave', () => {
+  it.each([false, true])('reconciles an interrupted researcher Send using exact adjacent messages (previous edited: %s)', async (edited) => {
+    const h = await exactLoop({ waves: 1 });
+    const first = order(h)[0]!;
+    const thread = h.world.conv(first);
+    const original = 'Earlier owner query. '.repeat(30);
+    thread.messages.push({ role: 'user', text: original }, { role: 'assistant', text: 'Earlier answer.' });
+    const submit = h.world.submit.bind(h.world);
+    vi.spyOn(h.world, 'submit').mockImplementation(async (tab, platform, prompt) => {
+      const result = await submit(tab, platform, prompt);
+      if (h.world.tabs.get(tab) !== first) return result;
+      if (edited) thread.messages[0]!.text = original + 'Edited after typing.';
+      throw new AgentError('TIMEOUT', 'Synthetic chatSubmit timeout.');
+    });
+    await h.engine.start(h.id);
+    if (edited) {
+      await h.until((p) => p.status === 'awaiting_user' && /PROVIDER_SEND_TIMEOUT/.test(p.blockedReason ?? ''));
+      h.restart();
+      expect((await h.engine.view(h.id)).turns.find((t) => t.session === 'perplexity')).toMatchObject({ state: 'uncertain' });
+    } else {
+      await h.until(() => h.submitted().length === 8);
+      expect((await h.engine.view(h.id)).turns.find((t) => t.session === 'perplexity')?.ack?.via).toBe('page_confirmed');
+    }
+    expect(h.submitted().filter((s) => s.url === first)).toEqual([{ url: first, text: promptOf(1, 0) }]);
+  });
   it('reads the latest reply, submits all eight exact prompts once in order, verifies Drive independently, sends exactly "Next", then runs the second wave', async () => {
     const h = await exactLoop({ waves: 2 });
     await h.engine.start(h.id);

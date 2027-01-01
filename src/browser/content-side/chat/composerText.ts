@@ -7,6 +7,14 @@ export function composerText(el: Element): string {
 /** A provider-owned ProseMirror editing host, not arbitrary markup in a prompt. */
 export const isProseMirrorComposer = (el: Element): boolean => el.matches('.ProseMirror[contenteditable="true"]');
 
+/** Gemini can retain its editor's atomic link chip in a posted query. */
+export function geminiPostedText(el: Element): string {
+  if ([...el.querySelectorAll('span.inline-chip')].some((chip) => chipUrl(chip) !== undefined)) {
+    return editableText(el, false, true);
+  }
+  return (el as HTMLElement).innerText ?? el.textContent ?? '';
+}
+
 // Gemini Quill displays a document title in place of its URL. Only decode the
 // observed atomic embed, including both Quill caret guards. Never substitute
 // arbitrary links, strip invisible characters globally or normalize the URL.

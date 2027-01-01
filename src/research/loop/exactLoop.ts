@@ -58,7 +58,7 @@
 import { driveAccessDiagnostic } from './driveAccessDiagnostic';
 import type { ChatDriver } from './ChatDriver';
 import type { LoopRepository } from './LoopRepository';
-import { acknowledge, normalizePostedText, postedFingerprint, promptFingerprint, recordAttempt } from './dispatch';
+import { acknowledge, normalizePostedText, postedFingerprint, previousUserMatches, promptFingerprint, recordAttempt } from './dispatch';
 import { parseDriveFileId, sameConversation } from './identity';
 import { NEXT_MESSAGE } from './protocol';
 import { launchIntentProblem, fullWaveProblem } from './poolLaunch';
@@ -698,7 +698,8 @@ export class ExactLoop {
         const ins = await this.h.chat.inspect(tabId, SESSION_PLATFORM[turn.session]);
         shown = ins.lastUserText;
         if (!sameConversation(ins.url, turn.url) || ins.blocker?.kind === 'login' || ins.blocker?.kind === 'captcha') break;
-        ok = !!turn.baseline && ins.userCount === turn.baseline.userCount + 1 && submittedMatches(ins.lastUserText, turn.text, ins.lastUserFingerprint);
+        ok = !!turn.baseline && ins.userCount === turn.baseline.userCount + 1 &&
+          previousUserMatches(turn.baseline, ins) && submittedMatches(ins.lastUserText, turn.text, ins.lastUserFingerprint);
         if (ok || recheck) break;
         if (attempt < 3) await (this.h.wait ?? defaultWait)(250);
       }
@@ -840,8 +841,8 @@ export class ExactLoop {
     } catch {
       return false;
     }
-    if (!sameConversation(ins.url, turn.url) || ins.blocker?.kind === 'login' || ins.blocker?.kind === 'captcha' || !ins.userCount || !submittedMatches(ins.lastUserText, turn.text, ins.lastUserFingerprint)) return false;
-    if (turn.baseline && ins.userCount !== turn.baseline.userCount + 1) return false;
+    if (!sameConversation(ins.url, turn.url) || ins.blocker || !ins.userCount || !submittedMatches(ins.lastUserText, turn.text, ins.lastUserFingerprint)) return false;
+    if (turn.baseline && (ins.userCount !== turn.baseline.userCount + 1 || !previousUserMatches(turn.baseline, ins))) return false;
     const now = this.h.now();
     recordAttempt(turn, 'found_in_history', now, 'exact mode: the newest user message is the prompt');
     acknowledge(turn, 'found_in_history', now);

@@ -85,6 +85,40 @@ describe('Gemini page through ChatPage (synthetic UI)', () => {
     expect(ins.canSend).toBe(false);
   });
 
+  it('recognizes the current streaming exchange before an assistant bubble appears', async () => {
+    document.body.innerHTML = geminiPage({ turns: [{ user: 'Earlier question', reply: ['Old reply'] }, { user: 'New question' }] });
+    const exchange = document.querySelectorAll('.conversation-container')[1]!;
+    exchange.setAttribute('aria-busy', 'true');
+    expect(inspect()).toMatchObject({ generating: true, lastAssistantText: '' });
+    await expect(page.insert('gemini', 'Another prompt')).rejects.toThrow(/still generating/);
+    exchange.removeAttribute('aria-busy');
+    expect(inspect().generating).toBe(false);
+  });
+
+  it('verifies a newest posted query that retained a Gemini link chip', async () => {
+    document.body.innerHTML = geminiPage({ turns: [{ user: 'Earlier question', reply: ['Earlier answer'] }] });
+    const url = receipt.drive_url;
+    const send = document.querySelector('button[aria-label="Send message"]')!;
+    let clicks = 0;
+    send.addEventListener('click', () => {
+      clicks++;
+      document.querySelector('.conversation-container')!.insertAdjacentHTML('afterend',
+        `<div class="conversation-container"><user-query><div class="query-text">Read <span class="inline-chip">\ufeff<span contenteditable="false"><a class="inline-chip-pill" href="${url}">Synthetic title</a></span>\ufeff</span></div></user-query></div>`);
+    });
+    expect((await page.insert('gemini', `Read ${url}`)).verified).toBe(true);
+    expect(await page.submit('gemini', `Read ${url}`)).toMatchObject({ sent: 'verified', userCount: 2 });
+    expect(clicks).toBe(1);
+    expect(inspect().lastUserText).toBe(`Read ${url}`);
+  });
+
+  it('only collects document anchors from the identified answer body', () => {
+    document.body.innerHTML = geminiPage({ turns: [{ user: 'q', reply: ['Current answer.'] }] });
+    const response = document.querySelector('model-response')!;
+    response.insertAdjacentHTML('beforeend', '<aside><a href="https://docs.google.com/document/d/DecoyFolder0000/edit">Stale reference</a></aside>');
+    response.querySelector('message-content')!.insertAdjacentHTML('beforeend', `<a href="${receipt.drive_url}">Current receipt</a>`);
+    expect(inspect().links).toEqual([{ href: receipt.drive_url, text: 'Current receipt' }]);
+  });
+
   it('reports suggestion chips of the latest reply only (never clicked)', () => {
     let clicks = 0;
     document.body.innerHTML = geminiPage({
