@@ -27,6 +27,9 @@ export function waveReply(wave: number, labels: readonly string[] = LABELS): str
 }
 
 export interface ExactOptions {
+  pools?: { perplexity: number; gemini: number };
+  optional?: readonly number[];
+  disabled?: readonly number[];
   /** Number of independent browser sessions per provider (default four). */
   perProvider?: number;
   /** Researchers publish into their own submission folders (default true); false: into the research root. */
@@ -77,8 +80,13 @@ async function exactProject(env: ExactEnv, engine: () => ResearchLoopEngine, o: 
   env.legacyDrive.folders.set(o.folderId, `Fixture research root ${o.name}`);
   const tag = o.tag;
   const count = o.perProvider ?? 4;
+  const researchers = roster(o.pools?.perplexity ?? count, o.pools?.gemini ?? count, tag).map((r, i) => ({
+    ...r,
+    enabled: !o.disabled?.includes(i),
+    required: !o.disabled?.includes(i) && !o.optional?.includes(i),
+  }));
   const rp: RegistryProject = await registry.save(
-    createProject({ id: `prj-${tag}`, name: o.name, coordinatorUrl: chatgptUrl(`${tag}-coord-1`), researchers: roster(count, count, tag), drive: { folderId: o.folderId, registerSpreadsheetId: SHEET_ID, registerRange: 'Register!A1:B' } }, T0, seqRandom(`${tag}x`)),
+    createProject({ id: `prj-${tag}`, name: o.name, coordinatorUrl: chatgptUrl(`${tag}-coord-1`), researchers, drive: { folderId: o.folderId, registerSpreadsheetId: SHEET_ID, registerRange: 'Register!A1:B' } }, T0, seqRandom(`${tag}x`)),
     null,
   );
   const coord = rp.coordinator.active.conversationUrl;
@@ -87,8 +95,11 @@ async function exactProject(env: ExactEnv, engine: () => ResearchLoopEngine, o: 
   if (o.ownFolders !== false) env.scopes.set(rp.id, folders);
 
   const maxWaves = o.waves ?? 2;
-  const labels = count === 4 ? LABELS : rp.researchers.map((r) => r.label);
-  const reply = o.reply ?? ((wave: number) => waveReply(wave, labels));
+  const variablePool = !!(o.pools || o.optional || o.disabled);
+  const labels = !variablePool && count === 4 ? LABELS : rp.researchers.map((r) => r.label);
+  const reply = o.reply ?? (variablePool
+    ? (n) => waveReply(n, rp.researchers.filter((r) => r.enabled && r.required).map((r) => r.id))
+    : (n) => waveReply(n, labels));
   let wave = 1;
   /** When each "Next" reached the coordinator. */
   const nextAt: number[] = [];

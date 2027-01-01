@@ -40,7 +40,7 @@ export function canRetryFirstExactRead(detail: LoopProjectDetail): boolean {
 
 export function firstReplyImportProblem(detail: LoopProjectDetail): string | undefined {
   const { project: p, rounds, turns } = detail;
-  if (!p.orchestration) return 'Link the saved eight-researcher pool first.';
+  if (!p.orchestration) return 'Link the saved researcher pool first.';
   const problem = firstReplyRecoveryProblem(detail);
   if (problem) return problem;
   if (canRetryFirstExactRead(detail)) return undefined;
@@ -59,16 +59,18 @@ export function canImportFirstReply(detail: LoopProjectDetail): boolean {
 export function previewReply(reply: string, roster: readonly ExactRosterEntry[], projectId?: string) {
   if (typeof reply !== 'string' || !reply.trim() || reply.length > MAX_INSPECTED_REPLY_CHARS)
     return { error: 'Paste a complete coordinator reply of up to one million characters.' };
-  if (roster.length !== 8 || roster.some(r => !r.usable) || new Set(roster.map(r => r.id)).size !== 8)
-    return { error: 'Review the eight enabled researcher conversations first.' };
+  const enabled = roster.filter((r) => r.usable);
+  const required = enabled.filter((r) => r.required !== false);
+  if (!required.length || new Set(roster.map((r) => r.id)).size !== roster.length)
+    return { error: 'Review the enabled researcher conversations first.' };
   // splitFences ends with a text segment for every closed fence, even at EOF.
   if (splitFences(reply).at(-1)?.kind === 'block') return { error: 'A code block is unfinished. Copy the complete reply.' };
   const result = extractExactPrompts({ text: reply, ...(projectId !== undefined && { projectId }) }, roster);
-  const problem = fullWaveProblem(result, roster.map(r => r.id));
+  const problem = fullWaveProblem(result, required.map((r) => r.id), enabled.map((r) => r.id));
   if (problem) return { error: problem };
   if (result.warnings.length || !['json', 'code_block'].includes(result.format))
-    return { error: 'Use eight labelled fenced code blocks or one unambiguous JSON assignment list.' };
-  if (new Set(result.prompts.map(x => x.text.replace(/\s+/g, ' ').trim())).size !== 8)
+    return { error: 'Use labelled fenced code blocks or one unambiguous JSON assignment list.' };
+  if (new Set(result.prompts.map(x => x.text.replace(/\s+/g, ' ').trim())).size !== result.prompts.length)
     return { error: 'Two assignments contain the same prompt. Review the original reply.' };
   return { prompts: dispatchOrder(result.prompts, roster) };
 }

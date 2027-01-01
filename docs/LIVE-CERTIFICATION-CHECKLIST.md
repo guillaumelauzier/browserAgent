@@ -7,7 +7,7 @@ Status: **NOT EXECUTED.** This is an owner-run checklist. Nothing in it runs wit
 - it adds fault drills;
 - it ends with a trace from each requirement to the fixture evidence and to the live step that confirms it.
 
-Work through the stages in order, and stop at the first FAIL. Each stage is small enough to run in one sitting.
+Work through the stages in order, and stop at the first FAIL. Complete the supervised stages before attempting the overnight stage.
 
 ## Before you start
 
@@ -47,6 +47,7 @@ Opening tabs only navigates: no prompt, lease or start. You still choose which o
 | T5 | Two more projects (5 in total, 45 tabs). | 5 groups, 45 session tabs, no duplicates. Any batch above 12 new tabs shows a preview and waits for **Open N tabs**. |
 | T6 | Quit Chrome and reopen the profile. Close 3 tabs of one project before quitting. | After about 5 s, the restored tabs are adopted and the 3 missing tabs reopen, with no duplicates and one group per project. If more than 12 tabs are missing in total, the dashboard asks you first. |
 | T7 | Drag a session tab out of its group, then save its pool. | It goes back to its project's group. No second group appears. |
+| T8 | With auto-restore enabled, save a separate 1 + 8 + 8 test pool. Reload the extension and revisit the dashboard. | The 17-tab batch requires approval when more than 12 tabs must open. Each restored tab is associated with its verified conversation. There are zero prompt submissions. |
 
 Record per step: tabs opened, reused and restored; groups per project; whether the active tab changed.
 
@@ -92,6 +93,21 @@ Run only what happens naturally or what you can do yourself without breaking a p
 | F4 | A coordinator rollover in one project while the others are mid-wave (guide section 10). | Only that project's coordinator changes; its researchers and their tabs are unchanged. The other projects are unaffected. Receipts go to the new coordinator once. |
 | F5 | Quit Chrome during a wave in 3 projects. | Missing tabs are restored and no prompt is sent twice. "Next" waits for each gate. |
 
+## Stage G: 1 + 8 + 8 and overnight continuity
+
+Run this stage only after stages A, B, D and T pass on the same candidate SHA. Create a dedicated test Drive root, a test register worksheet and separate conversation links for each project. If you use per-researcher folders, create them under their test project root and run **Verify Drive** with the intended Google account. Keep Chrome running in an awake profile for the unattended interval. Use harmless, distinct test assignments, an explicit wave budget and the configured provider budgets.
+
+| Step | Do | Pass when |
+|---|---|---|
+| G1 | Approve a three-wave launch with 1 coordinator, 8 Perplexity and 8 Gemini. Start a separate approved 1 + 4 + 4 project while the large pool runs. | The dashboard shows each project’s own status and assignments. All authorized prompts are delivered verbatim once. Work that reaches a provider budget waits for the configured window. |
+| G2 | Withhold one required document and have a provider report it as delivered. Add the actual document to the intended folder and verify it independently with the register after observing the hold. | No `Next` is sent while either check is missing. Once both checks pass, the loop sends one `Next` for that completed wave. |
+| G3 | Before approving another wave, try **Verify Drive** with a test account that lacks access, and move a test submission folder outside its project. Restore the authorized account and folder afterward. | Verification explains the account or destination problem. No researcher prompt is dispatched against the changed destination. Work can resume after the owner rechecks it. |
+| G4 | During a wave, pause one project, capture a replacement coordinator and cancel the rollover before sending a handoff. Reload the extension, then resume the project. | The original generation and unfinished assignments are retained. The other project keeps running. Each wave is reconciled before a fresh `Next`. |
+| G5 | Optional separate test with explicit restricted recovery consent. Use a single test submission folder and an eligible inline-only assignment. Recheck a held or ambiguous write from Drive after reload. | Recovery uses the opted-in folder and verifies the exact file and content. Ambiguous writes require reconciliation and produce no second upload. |
+| G6 | After supervised checks pass, authorize an overnight run with a bounded wave count and record its start time. Review both projects after the unattended interval. | All completed waves have verified documents and register rows in their own test destinations. Outstanding work shows a concrete hold or queued reason. There are zero duplicate or unauthorized sends, writes or cross-project deliveries. |
+
+Record the candidate SHA, times, per-project counts, sanitized reason codes and stage outcomes. Retain raw prompts, URLs, file IDs, content, OAuth details and project names locally. This stage is **NOT EXECUTED** until the owner runs it on the candidate build.
+
 ## Requirement trace
 
 Fixture evidence is synthetic: fake pages, tabs, Drive and register. Live is this checklist.
@@ -123,4 +139,4 @@ Follow the guide's [Reporting results](RESEARCH-OWNER-GUIDE.md#reporting-results
 - post one sanitized comment on #42, with the candidate SHA and one line per step (PASS, FAIL, BLOCKED or NOT RUN);
 - keep the raw evidence local.
 
-Live certification of multi-project operation is reached only when stages T, D and E pass at one candidate SHA, after A and B.
+Multi-project live certification requires stages T, D and E at one candidate SHA after A and B. Use stage G for the larger pool and overnight certification.

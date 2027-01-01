@@ -156,7 +156,7 @@ export interface ProposedConfig {
 }
 
 export interface LoopProject {
-  /** Explicit, bounded eight-agent launch; local-only, absent on ordinary Exact loops. */
+  /** Explicit, bounded pool launch; local-only, absent on ordinary Exact loops. */
   exactPoolLaunch?: PoolLaunchIntent;
   /** Local preference; opening tabs never authorizes sending messages. */
   autoOpenOnSave?: boolean;
@@ -848,7 +848,7 @@ export interface LoopProjectView extends LoopProjectDetail {
   /** Exact mode: the researchers the coordinator can address (labels and stable IDs, never URLs), for the owner's assign control. */
   importPoolRevision?: number;
   importReplyProblem?: string;
-  exactRoster?: { id: string; label: string; provider: LoopAgent; usable: boolean }[];
+  exactRoster?: { id: string; label: string; provider: LoopAgent; usable: boolean; required?: boolean }[];
 }
 
 /** Input for creating or editing a loop's configuration. */
