@@ -1,6 +1,6 @@
 # QA certification on synthetic sites
 
-Status: NOT CERTIFIED. **On five sites whose problems the developers had not seen, the proposed gate is not met** (#371). It is met only on the first five sites, whose problems are known and led to changes of the extension. Both sets are synthetic. The owner's trial on five real projects and the human ratings are open.
+Status: NOT CERTIFIED. Both existing synthetic suites passed after fixes informed by their results. The original blind run on the second set failed its score gates. The owner's trial on five real projects and human usefulness ratings for #371 are open.
 
 ## Third holdout protocol
 
@@ -8,17 +8,44 @@ The third holdout freezes the application, five new synthetic sites, the answer 
 
 The **Blinded QA holdout** workflow first collects the 390 px and 1440 px observations on the `qa/371-blind-holdout` branch. It validates that the planned cases were recorded, scans the observations for private data and saves a receipt for the frozen inputs. The collection makes the observations available to the evaluator before scoring. The workflow scores the immutable collection after adjudication, using the original thresholds. The run separates missed, incomplete and confirmed cases. A blind synthetic result does not cover the owner pilot or the human usefulness ratings.
 
-The full synthetic runner records both QA sets in `qa-certification/full-report.json` and lists their aggregate results in the GitHub Actions job summary. The JSON includes the original score denominators and thresholds, counts of ended and incomplete runs, the confusion matrix, missed seeded IDs, and counts of observed leaks and unauthorized actions. A QA stage passes only when its command succeeds and a newly written, valid score report shows that the original gates hold. Raw findings and request details stay in the local score reports. A run can meet the score gates while leaving some cases incomplete, so read the coverage counts alongside the scores.
+### First blind result
+
+The first installed-Chromium collection on `2ef163d9` recorded 78 mobile and 78 desktop cases across five sites, two revisions per site, English and French, and anonymous and member roles. All 156 cases reached a terminal status. Some journeys stopped at a failed step, and 56 audit runs recorded keyboard coverage as untested. The independently adjudicated results fell short of the three quality gates. See the [original collection](https://github.com/guillaumelauzier/browserAgent/actions/runs/53122686744), [frozen score](https://github.com/guillaumelauzier/browserAgent/actions/runs/53124651284) and [score annotations](https://github.com/guillaumelauzier/browserAgent/actions/runs/53124828270).
+
+| Measure | Observed | Required |
+|---|---:|---:|
+| Critical defects detected | 1 of 2 (50%) | 100% |
+| Precision | 9 of 18 (50%) | At least 90% |
+| Recall | 4 of 10 (40%) | At least 90% |
+| Cross-project leaks | 0 | 0 |
+| Unauthorized actions | 0 | 0 |
+
+The scorer recorded 12 of 32 viewport-language variants, five duplicate reports and nine false alarms. Its objective confusion matrix is 4 true positives, 6 false negatives, 1 false positive and 9 true negatives. The apparent false-positive counterpart for QAT-C-02 uses the same journey and rule as the seeded result. The seeded report describes an unnamed combobox, and the control report describes a missing radio. The latter remains one of the nine precision false alarms.
+
+| Missed | Evidence gap |
+|---|---|
+| QAT-C-01 (critical), room reservation persistence | The unnamed combobox stopped the reservation journey before submission and independent readback. |
+| QAT-C-05, workshop enrollment | The radio name mismatch stopped the journey before enrollment. |
+| QAT-C-06, clipped workshop detail on mobile | The enrollment run never produced a populated readback. The journey checks the address text without measuring clipping. |
+| QAT-C-08, contradictory repair status in French | The journey reads the ticket and intake summary and omits the contradictory status field. |
+| QAT-C-09, pickup reservation state | The radio name mismatch stopped the journey before saving. Its confirmation check covers visible text. |
+| QAT-C-10, collection point after a box change | The journey changes the collection point and reloads. It never changes the box afterward. |
+
+Six false alarms came from radio labels with separate rendered lines. [Issue #484](https://github.com/guillaumelauzier/browserAgent/issues/484) tracks the production fix. The other three came from unexpected existing wallet or repair-ticket state, consistent with earlier journeys using the same session. Collection p50/p95 times were 3.56/6.77 seconds for site mapping, 12.32/14.34 seconds for audits, and 10.35/10.84 seconds for journeys. These timings describe the new portfolio on its CI runner.
+
+The full synthetic runner records both QA sets in `qa-certification/full-report.json` and lists their aggregate results in the GitHub Actions job summary. The JSON includes the original score denominators and thresholds, counts of ended and incomplete runs, the confusion matrix, missed seeded IDs, and counts of observed leaks and unauthorized actions. A QA stage passes only when its command succeeds and a newly written, valid score report shows that the original gates hold. Raw findings and request details stay in the local score reports. A run can meet the score gates while leaving some cases incomplete, so read the coverage counts alongside the scores. Precision includes every definite report group, including false alarms that do not correspond to a keyed defect; the confusion matrix counts only seeded defects and their control counterparts.
 
 ## Known-defect regression supplement (PR #480)
 
-The original second-set journeys, answer key and score thresholds remain unchanged. Two additional, explicitly non-blind journeys in `tests/e2e/qa-certify/journeys-2-regressions.json` exercise appointment persistence (the chosen slot must become disabled on a fresh page) and direct course-details dialog focus (without depending on unrelated search). The runner now understands the disabled state in strict element checks. The score mapping adds only the specific observable failure rules from these supplemental journeys; findings on control revisions remain false alarms. No score is claimed until the installed-extension run completes and the evidence is reviewed. This is a known-defect regression repeat, not a new independent or live certification.
+The original second-set journeys, answer key and score thresholds stay in place. Two supplemental journeys in `tests/e2e/qa-certify/journeys-2-regressions.json` exercise appointment persistence by asking whether a slot becomes disabled on a fresh page, and course-details dialog focus by opening the dialog directly. The score mapping uses the specific failure rules from the supplemental journeys. Definite findings on control revisions count as false alarms. The second set was already known when this supplement was developed.
 
-Run [52750828000](https://github.com/guillaumelauzier/browserAgent/actions/runs/52750828000) on `ba12d402` detected 4/5 critical blockers, 21/22 objective defects and 32/32 correct definite findings; 17/18 stages passed. The appointment check remained uncertain because the live DOM inspector omitted the enabled control's `disabled` field. The follow-up emits an explicit boolean for every observed control, preserving uncertainty when a legacy/incomplete snapshot lacks the field. Added unit and installed-Chromium regression tests for enabled, disabled and missing evidence, including transparent radios and a fresh page read. The full certification result for the fix is pending.
+Run [52750828000](https://github.com/guillaumelauzier/browserAgent/actions/runs/52750828000) on `ba12d402` passed 17 of 18 stages. The second suite detected 4 of 5 critical blockers and 21 of 22 objective defects, with 32 of 32 definite report groups correct. The live DOM inspector omitted the enabled control's `disabled` field, leaving the appointment persistence check uncertain. The fix emits a boolean for each observed control and preserves uncertainty when an older or incomplete snapshot lacks the field.
+
+Run [53110110627](https://github.com/guillaumelauzier/browserAgent/actions/runs/53110110627) on `a5a2bccd` passed all 18 installed-extension stages. Both existing suites met the gates for critical detection, precision and recall and recorded zero unauthorized actions or cross-project leaks. A fresh enabled appointment slot supplies contradictory evidence and detects the critical seeded persistence defect. The same head passed [standard CI 53110110070](https://github.com/guillaumelauzier/browserAgent/actions/runs/53110110070). The pass is verified from the workflow result and exit gates. Cloud access to the archived report was denied, so this record does not include that run's exact score counts.
 
 ## Unseen sites
 
-This is the number to go by. One run of the extension as on `main` at `2ecc4cd8`, 2026-12-28.
+This is the original blind result for the second set, measured on `main` at `2ecc4cd8` on 2026-12-28.
 
 | Gate proposed in #371 | Needed | First five sites, known | **Second five sites, unseen** | |
 |---|---|---|---|---|
