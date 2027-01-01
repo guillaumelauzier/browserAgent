@@ -67,14 +67,17 @@ describe('in a run', () => {
   function setup(probes: (PageProbe | undefined)[], step = click(), allowed: () => boolean = () => true, refuse?: string, code: ErrorCode = 'TARGET_NOT_FOUND') {
     let now = 1_000;
     let i = 0;
+    let booked = false;
     const probe = vi.fn(async () => probes[Math.min(i++, probes.length - 1)]);
     const runner = new JourneyRunner({
       scope: { check: async () => (allowed() ? { ok: true } : { ok: false, code: 'NO', reason: 'no' }) },
       executeAction: async (action) => {
         const ok = { success: true, action, verification: { status: 'verified' as const, evidence: [] }, timestamp: now, durationMs: 1 };
-        if (action.type === 'inspectPage') return { ...ok, result: { text: 'Booked' } };
-        if (action.type === 'snapshot') return { ...ok, result: { url: BASE, title: '', elements: [], truncated: 0 } };
-        return action.type === 'click' && refuse ? { ...ok, success: false, verification: { status: 'not_applicable', evidence: [] }, error: { code, message: refuse, retryable: false } } : ok;
+        if (action.type === 'inspectPage') return { ...ok, result: { url: `${BASE}/`, text: booked ? 'Booked' : 'Shop' } };
+        if (action.type === 'snapshot') return { ...ok, result: { url: `${BASE}/`, title: '', elements: [], truncated: 0 } };
+        if (action.type === 'click' && refuse) return { ...ok, success: false, verification: { status: 'not_applicable', evidence: [] }, error: { code, message: refuse, retryable: false } };
+        if (action.type === 'click') booked = true;
+        return ok;
       },
       getTab: async () => ({ id: 7, windowId: 1, url: `${BASE}/`, title: 'Shop', active: true, status: 'complete', agentControlled: true }),
       store: new MemoryJourneyStore(), probe, now: () => now, sleep: async (ms) => void (now += ms),
