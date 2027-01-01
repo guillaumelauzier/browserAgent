@@ -70,7 +70,7 @@ export type NewChatCheck = { ok: true } | { ok: false; reason: string };
  * message box may hold the extension's own partial text from a first attempt
  * that was definitively not sent (typing replaces it).
  */
-export function checkNewChatPage(ins: Pick<ChatInspection, 'url' | 'blocker' | 'composer' | 'generating' | 'userCount' | 'assistantCount'>, newChatUrl: string, draftAllowed = false): NewChatCheck {
+export function checkNewChatPage(ins: Pick<ChatInspection, 'url' | 'blocker' | 'composer' | 'generating' | 'userCount' | 'assistantCount' | 'readDiagnostic'>, newChatUrl: string, draftAllowed = false): NewChatCheck {
   if (ins.blocker?.kind === 'captcha') return { ok: false, reason: 'ChatGPT asks for a human-verification check. The extension never solves it.' };
   if (ins.blocker?.kind === 'login') return { ok: false, reason: 'ChatGPT is not signed in in this browser profile.' };
   if (!isNewChatPage(ins.url, newChatUrl)) {
@@ -82,7 +82,9 @@ export function checkNewChatPage(ins: Pick<ChatInspection, 'url' | 'blocker' | '
   }
   if (ins.blocker) return { ok: false, reason: `ChatGPT shows a notice: ${ins.blocker.message.slice(0, 200)}` };
   if (!ins.composer.found) return { ok: false, reason: 'The ChatGPT message box was not found (not signed in, a dialog covers it, or the page changed).' };
-  if (ins.generating || ins.userCount > 0 || ins.assistantCount > 0) return { ok: false, reason: 'The new chat is not empty.' };
+  if (ins.generating || ins.userCount > 0 || ins.assistantCount > 0 || (ins.readDiagnostic?.conversationTurns ?? 0) > 0 || ins.readDiagnostic?.semanticState === 'ambiguous') {
+    return { ok: false, reason: 'The new chat is not empty or its transcript could not be verified. Open a verified empty chat.' };
+  }
   if (ins.composer.length > 0 && !draftAllowed) return { ok: false, reason: 'The message box already holds text; nothing is typed over a draft.' };
   return { ok: true };
 }

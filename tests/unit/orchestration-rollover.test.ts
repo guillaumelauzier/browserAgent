@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { IndexedDbRegistryStore, MemoryRegistryStore } from '../../src/research/orchestration/RegistryStore';
+import { intentProblem } from '../../src/research/loop/dispatch';
+import { readdressUnsent } from '../../src/research/loop/rolloverFlow';
+import type { ChatTurn } from '../../src/research/loop/types';
 import { validateProject } from '../../src/research/orchestration/registry';
 import {
   IndexedDbRolloverStore,
@@ -41,6 +44,20 @@ async function invariants(s: Awaited<ReturnType<typeof setup>>) {
 }
 
 describe('coordinator rollover (#31)', () => {
+  it('moves a proven-unsent prompt to the successor without reusing the old conversation baseline', () => {
+    const old = chatgptUrl('fixture-predecessor');
+    const saved: ChatTurn = { id: 'fixture-turn', projectId: 'fixture-project', session: 'coordinator', kind: 'next',
+      text: 'Next', url: old, state: 'failed', attempts: 1, baseline: { userCount: 6, assistantCount: 6 },
+      attemptLog: [{ at: T0, outcome: 'not_sent' }], createdAt: T0, updatedAt: T0 };
+    const uncertain = { ...saved, attemptLog: [{ at: T0, outcome: 'unclear' as const }] };
+    expect(readdressUnsent(uncertain, NEW)).toBe(false);
+    expect(uncertain.url).toBe(old);
+    expect(readdressUnsent(saved, NEW)).toBe(true);
+    expect(saved).toMatchObject({ url: NEW, text: 'Next', state: 'pending', attempts: 0, attemptLog: [{ outcome: 'not_sent' }] });
+    expect(saved.baseline).toBeUndefined();
+    expect(intentProblem(saved, NEW)).toBeUndefined();
+    expect(intentProblem(saved, old)).toMatch(/conversation changed/);
+  });
   it('happy path: freeze, capture, handoff, verify, atomic activation, archive old URL', async () => {
     const s = await setup();
     const m = s.mgr();
@@ -161,6 +178,22 @@ describe('coordinator rollover (#31)', () => {
     await s.registry.save(bumped, cur.revision);
     expect((await m.activate(i.id)).state).toBe('rolled_back');
     expect((await s.registry.get(s.project.id))!.coordinator.active.conversationUrl).toBe(chatgptUrl('p-coord-other'));
+  });
+
+  it('recovery releases an obsolete freeze when another successor is already active', async () => {
+    const s = await setup();
+    const m = s.mgr();
+    const i = await m.begin(s.project.id, 'context_exhausted', { pending: PENDING, waves: WAVES });
+    await m.captureConversation(i.id, NEW);
+    const p = (await s.registry.get(s.project.id))!;
+    p.coordinator.archived.push({ ...p.coordinator.active, state: 'archived', archivedAt: T0 });
+    const other = chatgptUrl('fixture-successor-other');
+    p.coordinator.active = { generation: 2, conversationUrl: other, state: 'active', activatedAt: T0 };
+    await s.registry.save(p, p.revision);
+    const restarted = s.mgr();
+    expect(await restarted.recover()).toEqual([expect.objectContaining({ id: i.id, state: 'rolled_back' })]);
+    expect(await restarted.isFrozen(s.project.id)).toBe(false);
+    expect((await invariants(s)).coordinator.active.conversationUrl).toBe(other);
   });
 
   const steps: ((m: RolloverManager, i: RolloverIntent) => Promise<unknown>)[] = [
