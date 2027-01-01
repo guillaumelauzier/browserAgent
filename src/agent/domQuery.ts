@@ -1,3 +1,4 @@
+import { MAX_INSPECT_HEADINGS, safeLinkHref } from '../browser/dom/pageInspection';
 import type { InspectPageAction, SnapshotAction } from '../shared/types/actions';
 import type { PageInspection, PageSnapshot, ResolvedElement, SelectOption } from '../shared/types/results';
 import { addressesModel } from './complexity';
@@ -66,6 +67,8 @@ export interface DomTarget {
 export type CountComparator = 'exactly' | 'at_least' | 'at_most';
 
 export type DomQuery =
+  | { kind: 'address'; expected: string; assert: boolean }
+  | { kind: 'outline' }
   /** "How many visible Delete buttons are there?" */
   | { kind: 'count'; target: DomTarget }
   /** "There are exactly 2 Delete buttons": passes or fails. */
@@ -535,6 +538,8 @@ export const DOM_QUERY_MAX_ELEMENTS = 2000;
 /** The single read of a query: the visible text for a text check, else every interactive element (hidden ones marked). */
 export function domQueryRead(q: DomQuery): SnapshotAction | InspectPageAction {
   if (q.kind === 'text') return { type: 'inspectPage', include: ['text'], maxTextLength: VISIBLE_TEXT_CHARS };
+  if (q.kind === 'address') return { type: 'inspectPage', include: [] };
+  if (q.kind === 'outline') return { type: 'inspectPage', include: ['headings'] };
   return { type: 'snapshot', maxElements: DOM_QUERY_MAX_ELEMENTS, includeHidden: true };
 }
 
@@ -582,6 +587,12 @@ export type DomQueryOutcome =
   /** The page cannot answer it with certainty (ambiguous target, page read cut, no readable state). */
   | 'inconclusive';
 
+export interface PageOutline {
+  title: string;
+  url: string;
+  headings: { level: number; text: string }[];
+}
+
 export interface DomQueryResult {
   kind: DomQueryKind;
   /** The query in words ("visible "Delete" buttons"): from the owner's words and fixed nouns. */
@@ -595,6 +606,7 @@ export interface DomQueryResult {
   hidden: number;
   /** Every match, hidden ones included, in document order (at most MAX_EVIDENCE). */
   matches: DomQueryMatch[];
+  outline?: PageOutline;
   /** An options query: the dropdown's options (at most 200; untrusted page text). */
   options?: OptionEvidence[];
   /** An options query: the dropdown has more options than were listed. */
@@ -656,6 +668,10 @@ export function describeTarget(t: DomTarget, plural = t.plural): string {
 /** What a plan step says the read does (shown in the plan to approve). */
 export function describeDomQuery(q: DomQuery): string {
   switch (q.kind) {
+    case 'address':
+      return 'Compare the current tab’s address with the supplied URL in code (read-only)';
+    case 'outline':
+      return 'Extract the title, address and visible headings of the current page (read-only)';
     case 'text':
       return `Read the visible text of the current page and check, in code, whether ${q.match === 'exact' ? `it is exactly "${quote(q.text)}"` : q.absent ? `it does not show "${quote(q.text)}"` : `it shows "${quote(q.text)}"`} (read-only)`;
     case 'count':
@@ -750,10 +766,10 @@ export function evidenceLines(r: Pick<DomQueryResult, 'matches' | 'total' | 'hid
 }
 
 interface Read {
-  /** An element snapshot (for every kind but `text`). */
+  /** An element snapshot for control queries. */
   snapshot?: Pick<PageSnapshot, 'elements' | 'truncated'>;
-  /** The visible text read (for `text`). */
-  page?: Pick<PageInspection, 'text' | 'textTruncated'>;
+  /** The page parts read for a page-level query. */
+  page?: Partial<Pick<PageInspection, 'title' | 'url' | 'headings' | 'text' | 'textTruncated'>>;
 }
 
 const yesNo = (b: boolean): string => (b ? 'Yes' : 'No');
@@ -765,6 +781,7 @@ const plural = (n: number, one: string, many: string): string => `${n} ${n === 1
  */
 export function evaluateDomQuery(q: DomQuery, read: Read): DomQueryResult {
   if (q.kind === 'text') return evaluateText(q, read.page);
+  if (q.kind === 'address' || q.kind === 'outline') return evaluateMetadata(q, read.page);
   const snap = read.snapshot ?? { elements: [], truncated: 0 };
   const complete = !(snap.truncated > 0);
   const t = q.target;
@@ -813,6 +830,32 @@ export function evaluateDomQuery(q: DomQuery, read: Read): DomQueryResult {
     case 'options':
       return onPartialRead(q, filtered, evaluateOptions(q, t, filtered, base, cut), cut);
   }
+}
+
+function evaluateMetadata(q: Extract<DomQuery, { kind: 'address' | 'outline' }>, page: Read['page']): DomQueryResult {
+  const base = { kind: q.kind, total: 0, hidden: 0, matches: [], modelCalls: 0 as const };
+  const description = q.kind === 'address' ? 'The current tab’s address matches the supplied URL' : 'The title, address and visible headings of the current page';
+  if (!page?.url) return { ...base, description, complete: false, outcome: 'inconclusive', answer: 'The current page’s address could not be read.' };
+  if (q.kind === 'outline') {
+    const url = safeLinkHref(page.url, page.url);
+    if (!url || !Array.isArray(page.headings)) return { ...base, description, complete: false, outcome: 'inconclusive', answer: 'The structured page outline could not be read.' };
+    const headings = page.headings.slice(0, MAX_INSPECT_HEADINGS).map(({ level, text }) => ({ level, text }));
+    // InspectPage bounds the list without a truncation flag. At that boundary the listing may be partial.
+    const complete = headings.length < MAX_INSPECT_HEADINGS;
+    return {
+      ...base, description, total: headings.length, complete, outcome: complete ? 'answered' : 'inconclusive',
+      answer: complete ? 'The page outline was extracted.' : 'The heading limit was reached. The outline may be partial.',
+      outline: { title: page.title ?? '', url, headings },
+    };
+  }
+  let same: boolean;
+  try {
+    same = new URL(page.url).href === q.expected;
+  } catch {
+    return { ...base, description, complete: false, outcome: 'inconclusive', answer: 'The browser did not return a readable address.' };
+  }
+  const answer = same ? 'The current tab’s address matches the supplied URL.' : 'The current tab’s address differs from the supplied URL.';
+  return { ...base, description, complete: true, outcome: q.assert ? (same ? 'passed' : 'failed') : 'answered', answer };
 }
 
 /**
@@ -1078,6 +1121,7 @@ export interface DomQueryEvidence {
   matches: Omit<DomQueryMatch, 'ref'>[];
   options?: OptionEvidence[];
   optionsTruncated?: boolean;
+  outline?: PageOutline;
   selectionKept?: { selected: string };
   complete: boolean;
   readMs: number;
@@ -1094,6 +1138,7 @@ export function domQueryEvidence(r: DomQueryResult, timing: DomQueryTiming): Dom
     hidden: r.hidden,
     matches: r.matches.map(({ ref: _ref, ...m }) => m),
     ...(r.options && { options: r.options }),
+    ...(r.outline && { outline: r.outline }),
     ...(r.optionsTruncated && { optionsTruncated: true }),
     ...(r.selectionKept && { selectionKept: r.selectionKept }),
     complete: r.complete,

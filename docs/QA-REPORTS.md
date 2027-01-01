@@ -4,6 +4,8 @@ Status: implemented (#355). Tested on synthetic runs only; not live-certified. T
 
 A report is made from one finished test run. The run holds the [findings snapshot](QA-FINDINGS.md) and the facts of the run: what was planned, what became of each planned item, and when it started and ended. A run never changes after it is made.
 
+The evidence preview shows one recent failure for each available build, viewport, locale and user condition before showing repeated failures. Exported JSON keeps the full run snapshot for a developer who needs every occurrence.
+
 ```text
 FindingSnapshot + RawRunFacts ──createRun──▶ QaRun ──buildReport──▶ ReportView ──▶ Markdown, HTML, CSV, side panel
                                                │          ▲

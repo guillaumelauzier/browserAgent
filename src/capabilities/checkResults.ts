@@ -63,6 +63,9 @@ export interface PageFacts {
 export function checkObservations(results: readonly PageResult[], page: PageFacts, ctx: RunContext): RawObservation[] {
   const byRule = new Map<string, PageResult[]>();
   for (const r of results) if (!repeated(r)) byRule.set(r.checkId, [...(byRule.get(r.checkId) ?? []), r]);
+  // An incomplete scan may prove a failure, but cannot prove the whole rule passed.
+  const incompleteA11y = results.some((r) => r.outcome === 'untested' && /^a11y\.coverage\.(?:page|frame|shadow)$/.test(r.checkId));
+  const incompleteLayout = results.some((r) => r.outcome === 'untested' && r.checkId === 'visual.coverage');
   return [...byRule].flatMap(([checkId, all], i): RawObservation[] => {
     const w = wordingOf(checkId);
     if (!w) return [];
@@ -77,6 +80,8 @@ export function checkObservations(results: readonly PageResult[], page: PageFact
     const where = places.length ? ` Where: ${places.slice(0, MAX_ELEMENTS).join('; ')}${places.length > MAX_ELEMENTS ? ` and ${places.length - MAX_ELEMENTS} more` : ''}.` : '';
     const actual = `${same.length > 1 ? `${same.length} results. First: ` : ''}${worst.message.slice(0, MAX_MESSAGE)}${where}${doubts ? ` ${doubts} more for a person to judge.` : ''}`;
     const coverage = /\.(?:coverage|configuration)/.test(checkId);
+    const evidenced = worst.method === 'programmatic' && (worst.outcome === 'fail' ||
+      (worst.outcome === 'pass' && !(checkId.startsWith('a11y.') ? incompleteA11y : incompleteLayout)));
     return [{
       id: `${ctx.checkId}-check-${i + 1}`,
       runId: ctx.runId,
@@ -103,7 +108,7 @@ export function checkObservations(results: readonly PageResult[], page: PageFact
       confidence: worst.outcome === 'uncertain' ? 'low' : 'high',
       acceptanceTest: `${w.goal}, in a repeated check of the same page`,
       observedAt: worst.observedAt,
-      evidence: [],
+      evidence: evidenced ? [{ kind: 'text', ref: 'page-check', text: actual.slice(0, MAX_ACTUAL) }] : [],
     }];
   });
 }

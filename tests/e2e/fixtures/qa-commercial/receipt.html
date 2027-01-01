@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Workspace rehearsal receipt</title>
+<main><h1>Workspace rehearsal receipt</h1><p id="receipt">No saved rehearsal.</p></main>
+<script>
+  const saved = localStorage.getItem('synthetic-workspace-code');
+  if (saved) document.getElementById('receipt').textContent = `Workspace code: ${saved}`;
+</script>
+</html>

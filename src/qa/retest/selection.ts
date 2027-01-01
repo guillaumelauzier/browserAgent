@@ -5,21 +5,25 @@ import { pinsOf, type RunConditions } from './pins';
 import type { ReplayItem } from './runner';
 
 /** Failures by where and for whom they happened: the same check on another device is another path. */
-function byPlace(observations: readonly RedactedObservation[]): RedactedObservation[][] {
+function byPlace(observations: readonly RedactedObservation[], conditions: RunConditions | undefined): RedactedObservation[][] {
   const places = new Map<string, RedactedObservation[]>();
   for (const o of observations) {
-    const place = JSON.stringify([o.route, o.viewport.width, o.viewport.height, o.locale ?? '', o.userState, o.audience.label, o.journey?.digest ?? '']);
-    places.set(place, [...(places.get(place) ?? []), o]);
+    const place = JSON.stringify([o.route, o.viewport.width, o.viewport.height, o.locale ?? conditions?.locale ?? '', o.userState, o.audience.label,
+      o.journey?.id, o.journey?.version, o.journey?.digest]);
+    const existing = places.get(place);
+    if (existing) existing.push(o);
+    else places.set(place, [o]);
   }
   return [...places.values()];
 }
 
 /** One item for each place where the finding failed, shortest path first. */
 export function failingItems(f: RedactedFinding, conditions: RunConditions | undefined): ReplayItem[] {
-  return byPlace(f.occurrences.filter((o) => o.basis === 'observed' && o.failures > 0))
+  return byPlace(f.occurrences.filter((o) => o.basis === 'observed' && o.failures > 0), conditions)
     .map((group): ReplayItem => {
-      const newest = group.at(-1)!;
-      const shortest = group.reduce((a, b) => (b.steps.length < a.steps.length ? b : a));
+      const newest = group.reduce((a, b) => b.observedAt >= a.observedAt ? b : a);
+      const shortest = group.filter((o) => o.build === newest.build)
+        .reduce((a, b) => b.steps.length < a.steps.length ? b : a, newest);
       return {
         fingerprint: f.fingerprint,
         title: f.title,
@@ -64,10 +68,11 @@ export interface Selection {
 export function selectChecks(defects: readonly RedactedFinding[], conditions: RunConditions | undefined, limit: number, target?: string, refused: (item: ReplayItem) => string | undefined = () => undefined): Selection {
   const chosen = defects.find((f) => f.fingerprint === target);
   const all = chosen ? failingItems(chosen, conditions) : [];
-  const own = all.filter((i) => !refused(i));
+  const refusedOwn = all.map((item) => ({ item, reason: refused(item) }));
+  const own = refusedOwn.filter(({ reason }) => !reason).map(({ item }) => item);
   const items = own.slice(0, limit);
   const out: Selection = { items, cut: all.length - items.length, leftOut: [] };
-  const no = all.map(refused).find(Boolean);
+  const no = refusedOwn.find(({ reason }) => reason)?.reason;
   if (chosen && no) out.leftOut.push({ fingerprint: chosen.fingerprint, title: chosen.title, why: 'not-replayable', reason: no });
   const rank = (f: RedactedFinding): number => {
     if (chosen && f.component === chosen.component) return 0;

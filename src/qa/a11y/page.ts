@@ -6,11 +6,12 @@ import { bareUrl, contains, deepActive, find, flatParent, frameDocument, isFrame
 import { computeOrder, readableFrames, tabIndexOf } from './focusOrder';
 import { checkFocusStyle, checkOtherScheme } from './restyle';
 import { Sink } from './sink';
-import { checkControls, checkCoverage, checkHeadings, checkImages, checkLabels, checkLandmarks } from './structure';
+import { checkControls, checkCoverage, checkHeadings, checkImages, checkLabels, checkLandmarks, checkPageIdentity } from './structure';
 import { checkTargets } from './targetSize';
 import type { ElementState, FocusProbe, FrameSeen, PageScan, ScanOptions } from './types';
 
 const PAGE_RULES: RuleId[] = [
+  'a11y.title.page', 'a11y.name.dialog',
   'a11y.name.control', 'a11y.role.control', 'a11y.role.hidden-focus', 'a11y.name.frame', 'a11y.label.field', 'a11y.label.association', 'a11y.label.in-name', 'a11y.error.text',
   'a11y.landmark.bypass', 'a11y.landmark.unique', 'a11y.heading.text', 'a11y.heading.order', 'a11y.image.alternative', 'a11y.contrast.text', 'a11y.contrast.control', 'a11y.contrast.other-scheme', 'a11y.target.size', 'a11y.focus.style',
   'a11y.keyboard.reachable', 'a11y.keyboard.order', 'a11y.keyboard.stop-visible',
@@ -72,6 +73,7 @@ export function createPageApi(doc: Document): PageApi {
         checkLabels(dom, sink);
         checkLandmarks(dom, sink, order.stops.filter((s) => s.dom === dom).map((s) => s.el), dom === top);
         checkHeadings(dom, sink);
+        checkPageIdentity(dom, sink, dom === top);
         checkImages(dom, sink);
         checkContrast(dom, sink, options.exceptions);
         checkTargets(dom, sink, options.exceptions);

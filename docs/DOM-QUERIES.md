@@ -25,6 +25,8 @@ Write one sentence about the page you are on. Put names and values in quotes whe
 | Text on the page | "Verify that the page shows "Order saved"" · ""Order saved" is displayed" · "Is "Order saved" shown?" |
 | Text absent from the visible page | `Verify the page does not show "Order pending"` · `Confirm that "Order pending" is not visible` |
 | Exact visible text | `Verify that the page text is exactly "Order saved"` |
+| Current tab URL | `Verify that the current URL equals "https://example.test/items?mode=list#details"` |
+| Structured page outline | `Extract the page title, URL and headings as JSON` |
 
 Kinds of element: button, link, checkbox, radio button, switch or toggle, field (input, text box, text area), dropdown (select, combo box, list box) and menu item.
 
@@ -44,6 +46,8 @@ The answer starts with the result. Under it come the matching elements, in page 
 Add `as JSON` or `in JSON` to a supported query, such as `List Country dropdown options as JSON` or `Verify there are exactly 2 Delete buttons as JSON`. The result panel returns a JSON document and offers **Download JSON** with the private export confirmation.
 
 The version 1 schema requires the query `kind`, `description`, `outcome`, `total`, `hidden`, `complete`, `modelCalls` and `matches`. A dropdown query can include `options`, `optionsTruncated` and `selectionKept`. The schema is checked before the result is returned and again before the download is offered. A failed assertion has `"outcome": "failed"`. Hidden matches contribute to the hidden count. Their content is excluded, and sensitive visible field values are redacted.
+
+The `outline` result includes the title, a sanitized address and visible headings in document order with their levels. At the 60-heading limit, the result is marked incomplete. A URL check compares the browser’s current address after URL normalization, including the query and fragment, without opening the supplied address or exporting either address in the verdict.
 
 ### How the task is reported
 

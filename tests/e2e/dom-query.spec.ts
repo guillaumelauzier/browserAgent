@@ -21,6 +21,43 @@ test.describe('#238 DOM queries (mock model request counter)', () => {
     await send({ type: 'updateSettings', patch: { executionMode: 'supervised' } });
   });
 
+  test('reads the exact tab URL and visible heading outline with zero model calls', async ({ send, openFixture, panel }) => {
+    const { page, tabId } = await openFixture('/country-select.html');
+    await page.evaluate(() => {
+      history.replaceState(null, '', '?layout=test#form');
+      const visible = document.createElement('h2');
+      visible.textContent = 'Synthetic outline heading';
+      const hidden = document.createElement('h2');
+      hidden.hidden = true;
+      hidden.textContent = 'Hidden outline heading';
+      document.body.append(visible, hidden);
+    });
+    await panel.getByRole('tab', { name: 'Agent' }).click();
+    const cases = [
+      { instruction: `Verify that the current URL equals "${page.url()}"`, kind: 'address', outcome: 'passed' },
+      { instruction: `Verify that the current URL equals "${FIXTURE}/country-select.html"`, kind: 'address', outcome: 'failed' },
+      { instruction: 'Extract page title, URL and headings as JSON', kind: 'outline', outcome: 'answered' },
+    ];
+    for (const { instruction, kind, outcome } of cases) {
+      const started = await send<TaskRecord>({ type: 'startTask', instruction, tabId });
+      expect(started.ok).toBe(true);
+      if (!started.ok) throw new Error('Could not start the metadata task');
+      await expect(panel.getByTestId('plan-approval')).toBeVisible();
+      await panel.getByRole('button', { name: 'Approve plan & start' }).click();
+      await expect(panel.getByTestId('task-status')).toHaveText('Completed');
+      const result = await send<TaskRecord>({ type: 'getTask', id: started.data.id });
+      expect(result.ok).toBe(true);
+      if (!result.ok) throw new Error('Could not read the metadata task');
+      expect(result.data.domQuery).toMatchObject({ kind, outcome, modelCalls: 0 });
+      if (kind === 'outline') {
+        const headings = parseDomQueryJson(result.data.summary ?? '')?.outline?.headings;
+        expect(headings).toContainEqual({ level: 2, text: 'Synthetic outline heading' });
+        expect(headings).not.toContainEqual({ level: 2, text: 'Hidden outline heading' });
+      }
+    }
+    expect(await chatRequests()).toBe(0);
+  });
+
   test('count and assert the visible Delete buttons with zero model requests and no page change', async ({ send, openFixture, panel }) => {
     const { page, tabId } = await openFixture('/add-remove.html');
     await page.locator('#add').click();

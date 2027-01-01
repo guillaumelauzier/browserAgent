@@ -20,7 +20,7 @@ export interface RedactedShot {
 
 export type ShotResult = { ok: true; shot: RedactedShot } | { ok: false; reason: string };
 
-const maskPlace = (m: PageMeasure) => JSON.stringify([m.documentId, m.viewport, m.scroll.x, m.scroll.y, m.masks.filter((x) => x.kind !== 'dynamic').map((x) => [x.selector, x.rect])]);
+const maskPlace = (m: PageMeasure) => JSON.stringify([m.documentId, m.viewport, m.scroll.x, m.scroll.y, m.masks.filter((x) => x.kind !== 'dynamic').map((x) => JSON.stringify([x.kind, x.selector, x.rect])).sort()]);
 
 /** Content digest of the picture, independent of how the PNG was compressed. */
 export async function digestOf(img: RgbaImage): Promise<string> {
@@ -43,7 +43,7 @@ function inspect(img: RgbaImage, areas: readonly Rect[]): { covered: number; ope
         if (seen[p]) continue;
         seen[p] = 1;
         covered++;
-        if (img.data[p * 4] || img.data[p * 4 + 1] || img.data[p * 4 + 2]) open++;
+        if (img.data[p * 4] || img.data[p * 4 + 1] || img.data[p * 4 + 2] || img.data[p * 4 + 3] !== 255) open++;
       }
     }
   }
@@ -73,7 +73,9 @@ export async function captureRedacted(port: VisualBrowserPort, px: VisualPixels,
   if (!scale.ok) return refuse(`No picture was kept: ${scale.reason}`);
 
   // Both measurements count: a region that changed only in one of them is still changing.
-  const masks = [...after.masks, ...before.masks.filter((b) => !after.masks.some((a) => a.selector === b.selector))];
+  const maskKey = (m: MaskRegion) => JSON.stringify([m.kind, m.selector, m.rect]);
+  const known = new Set(after.masks.map(maskKey));
+  const masks = [...after.masks, ...before.masks.filter((b) => !known.has(maskKey(b)))];
   const planned: SensitiveRegion[] = masks.flatMap((m) => planRedaction({ imageWidth: size.width, imageHeight: size.height }, after.viewport, [], [m.rect]));
   let dataUrl = raw;
   if (planned.length) {

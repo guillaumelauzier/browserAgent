@@ -14,7 +14,7 @@ import { isVisible } from './DOMInspector';
  */
 
 export const MAX_INSPECT_LINKS = 200;
-const MAX_HEADINGS = 60;
+export const MAX_INSPECT_HEADINGS = 60;
 const TEXT_CAP = 200_000;
 
 /** Parameter-name parts that mark a credential-like value. Whole parts only: "keyword", "author" or "postcode" are kept. */
@@ -95,7 +95,7 @@ export function inspectDocument(doc: Document, opts: { include: readonly Inspect
   if (include.has('headings')) {
     const headings: { level: number; text: string }[] = [];
     for (const h of Array.from(root.querySelectorAll('h1, h2, h3, h4, h5, h6'))) {
-      if (headings.length >= MAX_HEADINGS) break;
+      if (headings.length >= MAX_INSPECT_HEADINGS) break;
       if (!isVisible(h)) continue;
       const text = clip(collapse((h as HTMLElement).innerText ?? h.textContent ?? ''), 200);
       if (text) headings.push({ level: Number(h.tagName.slice(1)), text });
