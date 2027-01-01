@@ -172,4 +172,40 @@ test.describe('controls a page hides from a simple reader', () => {
     await expect(page.locator('#late')).toBeChecked();
     await expect(page.locator('#gone')).not.toBeChecked();
   });
+
+  test('native and inherited disabled states agree with actionability and checked readback', async ({ context, exec, openFixture }) => {
+    const path = '/native-disabled-state.html';
+    await context.route(`${FIXTURE}${path}`, (route) => route.fulfill({ contentType: 'text/html', body: `<!doctype html>
+      <fieldset disabled style="padding:16px">
+        <div><legend><input id="nested-legend" aria-label="Nested legend field"></legend></div>
+        <legend><input id="first-legend" aria-label="First direct legend field"></legend>
+        <legend><input id="second-legend" aria-label="Second direct legend field"></legend>
+        <a id="fieldset-info" href="#details">Fieldset information</a>
+      </fieldset>
+      <div aria-disabled="true"><button>Temporarily unavailable</button><button aria-disabled="false" onclick="document.title='override clicked'">Available override</button></div>
+      <div aria-disabled="true"><input id="aria-check" type="checkbox"></div><label id="aria-label" for="aria-check">Unavailable filter</label>
+      <label><input id="reverts" type="checkbox" onchange="queueMicrotask(() => { this.checked = false; })">Reverting choice</label>
+      <label><input id="replaced" type="checkbox" onchange="queueMicrotask(() => { this.replaceWith(this.cloneNode()); })">Re-rendered choice</label>
+      <div id="details">Explanation</div>` }));
+    const { page, tabId } = await openFixture(path);
+    const initial = await exec({ type: 'snapshot', tabId });
+    expect(initial.success).toBe(true);
+    const byName = (name: string) => (initial.result as PageSnapshot).elements.find((el) => el.name === name);
+    for (const [name, disabled] of [
+      ['Nested legend field', true], ['First direct legend field', false], ['Second direct legend field', true],
+      ['Fieldset information', false], ['Temporarily unavailable', true], ['Available override', false],
+    ] as const) expect(byName(name), name).toMatchObject({ disabled });
+    for (const target of [
+      { role: 'button', name: 'Temporarily unavailable', exact: true }, { selector: '#aria-label' },
+    ]) expect((await exec({ type: 'click', tabId, target })).error?.code).toBe('TARGET_NOT_INTERACTABLE');
+    await expect(page.locator('#aria-check')).not.toBeChecked();
+    expect((await exec({ type: 'click', tabId, target: { role: 'link', name: 'Fieldset information', exact: true } })).success).toBe(true);
+    await expect(page).toHaveURL(/#details$/);
+    expect((await exec({ type: 'click', tabId, target: { role: 'button', name: 'Available override', exact: true } })).success).toBe(true);
+    await expect(page).toHaveTitle('override clicked');
+    const reverted = await exec({ type: 'check', tabId, target: { role: 'checkbox', name: 'Reverting choice', exact: true }, checked: true });
+    expect(reverted).toMatchObject({ success: true, verification: { status: 'failed' }, result: { checked: false, clicked: true } });
+    const replaced = await exec({ type: 'check', tabId, target: { role: 'checkbox', name: 'Re-rendered choice', exact: true }, checked: true });
+    expect(replaced).toMatchObject({ success: true, verification: { status: 'no_observable_change' }, result: { clicked: true } });
+  });
 });

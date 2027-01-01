@@ -147,14 +147,19 @@ function nativeLabelName(el: Element): string | undefined {
   return labels.length ? collapse(labels.map((label) => renderedName(label, el)).join(' ')) : undefined;
 }
 
-function hiddenFromName(el: Element, style: CSSStyleDeclaration | undefined): boolean {
-  return el.hasAttribute('hidden') || el.getAttribute('aria-hidden') === 'true' || style?.display === 'none' ||
+function hiddenFromName(el: Element, style: CSSStyleDeclaration | undefined, includeAria = true): boolean {
+  return el.hasAttribute('hidden') || (includeAria && el.getAttribute('aria-hidden') === 'true') || style?.display === 'none' ||
     style?.visibility === 'hidden' || style?.visibility === 'collapse' || style?.contentVisibility === 'hidden';
 }
 
-function hiddenInTree(el: Element): boolean {
-  for (let node: Element | null = el; node; node = node.parentElement ?? ((node.getRootNode() as ShadowRoot).host || null)) {
-    if (hiddenFromName(node, node.ownerDocument.defaultView?.getComputedStyle(node))) return true;
+export function composedParent(el: Element): Element | null {
+  const root = el.getRootNode();
+  return el.assignedSlot ?? el.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
+}
+
+function hiddenInTree(el: Element, includeAria = true): boolean {
+  for (let node: Element | null = el; node; node = composedParent(node)) {
+    if (hiddenFromName(node, node.ownerDocument.defaultView?.getComputedStyle(node), includeAria)) return true;
   }
   return false;
 }
@@ -270,7 +275,9 @@ export function accessibleName(el: Element): string {
   }
   const role = getRole(el);
   if (NAME_FROM_CONTENT.has(role) || tag === 'summary') {
-    const t = renderedName(el, el);
+    // Hidden snapshot entries keep their diagnostic text. They remain marked
+    // hidden and cannot be mistaken for a visible control by actionability.
+    const t = renderedName(el, el, hiddenInTree(el, false));
     if (t) return t;
   }
   return collapse(el.getAttribute('title'));

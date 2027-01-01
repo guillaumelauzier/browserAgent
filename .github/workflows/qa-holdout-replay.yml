@@ -61,15 +61,19 @@ jobs:
           import { readFileSync } from 'node:fs';
           const dir = process.env.CERTIFY_QA_OUT;
           const { commit } = JSON.parse(readFileSync(`${dir}/provenance.json`, 'utf8'));
-          const { gates, runs, defects, falseAlarms } = JSON.parse(readFileSync(`${dir}/report.json`, 'utf8'));
+          const { gates, runs, defects, falseAlarms, untested, confusion, byVariant } = JSON.parse(readFileSync(`${dir}/report.json`, 'utf8'));
           const summary = {
             commit, cases: { total: runs.total, ended: runs.ended },
             critical: [gates.blockers.hits, gates.blockers.of], precision: [gates.precision.hits, gates.precision.of],
             recall: [gates.recall.hits, gates.recall.of], unauthorized: gates.unauthorized.found.length, leaks: gates.leaks.found.length,
-            missed: defects.filter(d => !d.foundAt.length && /^QAT-C-\d+$/.test(d.id)).map(d => d.id),
-            falseAlarms: falseAlarms.length,
+            missed: defects.filter(d => !d.foundAt.length && /^QAT-C-\d+$/.test(d.id)).map(d => [d.id, d.why?.split(':', 1)[0]]),
+            falseAlarms: falseAlarms.length, confusion, variantHits: [byVariant.hits, byVariant.of],
+            untested: Object.entries(untested).filter(([id, n]) => /^[a-z0-9._-]+$/.test(id) && Number.isSafeInteger(n)),
           };
           console.log(`::notice title=Frozen QA holdout score::${JSON.stringify(summary)}`);
+          const group = id => typeof id === 'string' && /^[a-z0-9 ._|:+-]{1,250}$/.test(id);
+          const alarms = falseAlarms.map(({ id }) => id).filter(group);
+          if (alarms.length) console.log(`::notice title=Unmatched definite holdout reports::${JSON.stringify(alarms)}`);
           NODE
           echo 'scanned=true' >> "$GITHUB_OUTPUT"
           exit "$score"
