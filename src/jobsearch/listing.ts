@@ -50,7 +50,7 @@ export interface Requirement {
   kind: 'mandatory' | 'preferred' | 'unclear';
 }
 
-export type WarningCode = 'payment_request' | 'hidden_instructions' | 'no_employer' | 'no_title' | 'unsafe_link' | 'deadline_conflict' | 'deadline_unreadable';
+export type WarningCode = 'payment_request' | 'hidden_instructions' | 'no_employer' | 'no_title' | 'unsafe_link' | 'deadline_conflict' | 'deadline_unreadable' | 'identity_conflict';
 export interface ListingWarning {
   code: WarningCode;
   /** The words that triggered it, shortened. */
@@ -200,11 +200,16 @@ function remoteOf(text: string): JobListing['remote'] {
 }
 
 function offerOf(field: string | undefined, description: string, words: RegExp): { value: Offer } {
-  const text = fold(field ?? '') || (fold(description).split(/\n|(?<=[.!?])\s/).find((s) => words.test(s)) ?? '');
-  if (!text) return { value: 'unknown' };
-  if (/\b(?:no|not|cannot|unable|without|kein\w*|nicht|pas|aucune?|non|nessun\w*|sans)\b|(?:^|\s)لا(?:\s|$)|بدون/.test(text)) return { value: 'not_offered' };
-  if (/\b(?:yes|offered|available|provided?|ja|geboten|oui|offerte?|si|offert[oa]|fornit[oa])\b|متوفر|نعم|توفر/.test(text)) return { value: 'offered' };
-  return { value: 'unknown' };
+  const statements = fold(description).split(/\n|(?<=[.!?])\s/).filter((line) => words.test(line));
+  if (field) statements.unshift(fold(field));
+  const observed = new Set(statements.flatMap((text): Offer[] => {
+    if (/\b(?:required|must already|optional|erforderlich|obligatoire|requis|richiest[oa])\b|يشترط|مطلوب/.test(text)) return [];
+    if (/\b(?:no|not|cannot|unable|without|kein\w*|nicht|pas|aucune?|non|nessun\w*|sans)\b|(?:^|\s)لا(?:\s|$)|بدون/.test(text)) return ['not_offered'];
+    if (/\b(?:may|might|subject to|may be|eventuell|gegebenenfalls|pourrait|sous reserve|potrebbe)\b/.test(text)) return [];
+    if (/\b(?:yes|offered|available|provided?|ja|geboten|oui|offerte?|si|offert[oa]|fornit[oa])\b|متوفر|نعم|توفر/.test(text)) return ['offered'];
+    return [];
+  }));
+  return { value: observed.size === 1 ? [...observed][0]! : 'unknown' };
 }
 const SPONSORSHIP = /\b(?:sponsor\w*|work (?:permit|visa)|visa|arbeitsbewilligung|arbeitserlaubnis|permis de travail|permesso di lavoro)\b|كفالة|ت[اأإآ]شيرة/;
 const RELOCATION = /\b(?:relocation|umzugs\w*|demenagement|trasferimento)\b|الانتقال/;
