@@ -390,7 +390,11 @@ class KeyboardRun {
           break;
         }
         outside = 0;
-        if (at.selector === last && ++inner > MAX_INNER) break;
+        if (at.selector === last && ++inner > MAX_INNER) {
+          // The only stop so far kept every Tab: a dialog with one control, where the focus has nowhere else to go.
+          if (visited.size === 1) directions++;
+          break;
+        }
         if (key === 'Tab' && !stops.some((s) => s.selector === at.selector)) {
           stops.push(at);
           looks.push(await this.look(at.selector));
