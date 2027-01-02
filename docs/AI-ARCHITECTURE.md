@@ -71,6 +71,10 @@ gates, read-only enforcement and domain rules are unchanged: the shortcuts
 only skip a model decision for a read or a completion check, never an
 approval.
 
+## Completion claims (#538)
+
+A step the model reports as done is checked before it counts: against what was done, against what the page shows, and for the last step or a doubtful one by a second reading of the page. What nobody can confirm goes to the owner. Rules, records and measured results: [agent evaluation](AGENT-EVALUATION.md). The flag is `verifyClaims` in `OrchestratorDeps`, on in the extension.
+
 ## Deterministic interaction engine (Milestone 02)
 
 An instruction made only of unambiguous interactions is compiled into

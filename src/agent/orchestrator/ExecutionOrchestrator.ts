@@ -19,6 +19,9 @@ import { perfOf, recordCallPerf, recordCompression, routingFor, routerRouting, C
 import { resolveProfile, type ResolvedProfile } from '../perf/profiles';
 import { isEscalated, reasoningFor as profileReasoning, type ReasoningContext, type ReasoningPhase } from '../perf/reasoning';
 import { ResultVerifier } from '../verification/ResultVerifier';
+import { assessClaim, newLines } from '../verification/claims';
+import { closesTask, goesNowhere, happenedRefusal, isConfirmation, MAX_REVIEWS_PER_TASK, recordDecision, reviewCriteria, seenSoFar, startClaims, type StepClaims } from './claimState';
+import { reviewStep, type ReviewedCriterion } from '../verification/StepReviewer';
 import { TaskInterpreter } from '../interpreter/TaskInterpreter';
 import { TaskPlanner, interpretAndPlan, singleStepSpecAndPlan, outlinePlan, outlinePlanProgress } from '../planner/TaskPlanner';
 import { PAGE_ANSWER_SYSTEM, SUMMARY_SYSTEM } from '../prompts';
@@ -58,7 +61,7 @@ import { clickLabel, compileSentenceOrClauses, counterHolds, describeCounterExpe
 import { countControls, describePostcondition, isCompletionStep, isVerifyOnlyStep, matchingControls, parseClickIntent, parsePostcondition, postconditionHolds, type Postcondition } from './clickVerify';
 import { asksAboutElementRef, isWhatNextQuestion, metadataReadOf, navigationCompletesStep, navigationStepRefusal, navigationTarget, sameDestination } from './planAdvance';
 import { CHALLENGE_LABEL } from '../../shared/util/challengeHosts';
-import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentDecision, type AgentLogEntry, type ModelProvider, type Plan, type PagePart, type PlanStep, type SafetyEvent, type TaskMetrics, type CompletionRequest, type CompletionResponse, type InferenceProgress, type ModelCallRecord, type RequestPhase, type TimeoutDetails, type TaskRecord, type TaskSpec, type TaskStage, type WorkflowTaskLimits } from '../types';
+import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentDecision, type AgentLogEntry, type ModelProvider, type Plan, type PagePart, type PendingInput, type PlanStep, type SafetyEvent, type TaskMetrics, type CompletionRequest, type CompletionResponse, type InferenceProgress, type ModelCallRecord, type RequestPhase, type TimeoutDetails, type TaskRecord, type TaskSpec, type TaskStage, type WorkflowTaskLimits } from '../types';
 
 const log = createLogger('orchestrator');
 
@@ -159,6 +162,12 @@ export interface OrchestratorDeps {
    * Absent or false: interpret and plan are two calls, as before.
    */
   fewerPlanningCalls?: boolean;
+  /**
+   * #538: a step the model reports as done is checked against what the step did and what the page shows
+   * (verification/claims.ts); when code cannot tell, the page is read a second time (StepReviewer), and after that the
+   * owner is asked. Absent or false: a repeated claim is accepted on the model's word.
+   */
+  verifyClaims?: boolean;
 }
 
 /** Thrown to unwind the run loop after the task's state was updated (pause, stop, waiting for the user). */
@@ -221,6 +230,8 @@ export const MAX_IDLE_DECISIONS = 4;
 export const MAX_AUTO_REPLANS = 1;
 /** Actions that target an element and change the page: the element must be visible. */
 const ELEMENT_ACTIONS: ReadonlySet<BrowserAction['type']> = new Set(['click', 'type', 'select', 'check', 'pressKey']);
+/** #538: claims not accepted in one step before the owner is asked, when the model does act in between. */
+const MAX_CLAIM_REJECTIONS = 3;
 /** Screenshots per plan step: looking again and again is costly and rarely helps. */
 const MAX_LOOKS_PER_STEP = 3;
 
@@ -542,6 +553,11 @@ export class ExecutionOrchestrator {
       delete task.inFlight;
     } else {
       this.addLog(task, 'user', `Q: ${pending.question}\nA: ${answer}`, pending.stepKey ?? task.currentStepKey);
+      if (pending.confirmStep && isConfirmation(answer)) {
+        // #538: the owner looked at the page and says the step is done.
+        if (!task.completed.includes(pending.confirmStep)) task.completed.push(pending.confirmStep);
+        recordDecision(task, { at: this.now(), stepKey: pending.confirmStep, outcome: 'accepted', by: 'owner', uncertainty: 'low', reason: 'The owner confirmed it.' });
+      }
       const amb = task.interaction?.ambiguity;
       if (amb) {
         // The owner's answer to "which one?": a position is enforced on every path; an answer in words lets the model
@@ -573,7 +589,8 @@ export class ExecutionOrchestrator {
       }
     }
     // The user has decided: an action with an unknown outcome may be repeated if they said so, and the replan count restarts.
-    if (task.recovery) task.recovery = { replans: 0 };
+    const happened = pending.kind === 'question' && pending.aboutUncertain ? (isConfirmation(answer) ? task.recovery?.uncertain : undefined) : task.recovery?.happened;
+    if (task.recovery) task.recovery = { replans: 0, ...(happened && { happened }) };
     // ...except an action interrupted by a restart: "continue" is not "repeat it" (#239).
     if (interrupted) this.markInterrupted(task, interrupted);
     delete task.pending;
@@ -1040,6 +1057,7 @@ export class ExecutionOrchestrator {
       // A code-only branch verifies the action it actually took. The general
       // gate must not require the effect of a branch that was skipped.
       if (!controlStep(task)) await this.completionGate(task);
+      if (task.unconfirmed?.length) task.summary = `${task.summary}\n\nNot verified: ${task.unconfirmed.join('; ')}.`;
       // Completion gate (#144): a page read completes only on evidence that covers what was asked, from the same document.
       task.report = computeReport(task, this.now());
       if (task.report.authorization.status === 'violation') throw new SafetyViolation(task.report.authorization.detail);
@@ -1125,11 +1143,11 @@ export class ExecutionOrchestrator {
     }
   }
 
-  private async waitForUser(task: TaskRecord, raw: string, stepKey?: string, listFor?: { variable: string; loopKey: string }): Promise<never> {
+  private async waitForUser(task: TaskRecord, raw: string, more: Pick<Extract<PendingInput, { kind: 'question' }>, 'stepKey' | 'listFor' | 'confirmStep' | 'aboutUncertain'> = {}): Promise<never> {
     // The user never has to resolve element references or read agent-internal instructions (#144).
     const question = userFacingText(raw);
     task.status = 'awaiting_user';
-    task.pending = { kind: 'question', question, ...(stepKey && { stepKey }), ...(listFor && { listFor }) };
+    task.pending = { kind: 'question', question, ...more };
     this.addLog(task, 'thought', `Asking the user: ${question}`, task.currentStepKey);
     await this.save(task);
     throw new Interrupt('awaiting_user');
@@ -1217,7 +1235,7 @@ export class ExecutionOrchestrator {
           break;
         }
         case 'ask_user':
-          await this.waitForUser(task, step.question, key);
+          await this.waitForUser(task, step.question, { stepKey: key });
           break;
         case 'condition': {
           const memo = `__cond:${key}`;
@@ -1233,10 +1251,7 @@ export class ExecutionOrchestrator {
         case 'loop': {
           const items = task.variables[step.over] ?? task.spec?.inputs[step.over];
           if (!Array.isArray(items)) {
-            await this.waitForUser(task, `Step "${step.description}" needs a list called "${step.over}", but none was collected. Provide the items (one per line), or reply "skip".`, undefined, {
-              variable: step.over,
-              loopKey: key,
-            });
+            await this.waitForUser(task, `Step "${step.description}" needs a list called "${step.over}", but none was collected. Provide the items (one per line), or reply "skip".`, { listFor: { variable: step.over, loopKey: key } });
           }
           const list = (items as unknown[]).slice(0, MAX_LOOP_ITEMS);
           for (let i = 0; i < list.length; i++) {
@@ -1365,6 +1380,8 @@ export class ExecutionOrchestrator {
     const ledger = task.recovery;
     let rejectedDone = false;
     let actionsSinceReject = 0;
+    // #538: not for agents in a delegation tree, whose reads are counted and leased.
+    const claims = this.d.verifyClaims === true && kind === 'act' && task.spec?.readOnly !== true && !task.delegation ? startClaims() : undefined;
     let whatNextAsked = false;
     let refAsked = false;
     // Refused proposals in this step (Live Test 04: the same refused click proposed again ~51 s later): each identical
@@ -1615,6 +1632,18 @@ export class ExecutionOrchestrator {
             this.addLog(task, 'thought', `Visual check refused: ${refusedVisual}`, key);
             continue;
           }
+          if (claims) {
+            const note = await this.judgeClaim(task, key, description, decision, { results: stepResults, claims, rt, ...(ctx.page && { page: ctx.page }), ...(lastExtract !== undefined && { lastExtract }) });
+            if (note === undefined) {
+              if (decision.visual) this.addVisualLog(task, `Step done (visual check, judged from the screenshot of ${shownLook!.url}): ${decision.evidence}`, key);
+              else this.addLog(task, 'thought', `Step done: ${decision.evidence}`, key);
+              if (ledger.uncertain?.stepKey === key) delete ledger.uncertain;
+              return true;
+            }
+            notes.push(note);
+            await this.save(task);
+            continue;
+          }
           // A look is always its own decision, so a screenshot shown now was taken after the step's last action.
           const verdict = this.verifier.verifyStep(decision.evidence, stepResults, { visual: !!decision.visual });
           if (verdict.satisfied) {
@@ -1652,6 +1681,7 @@ export class ExecutionOrchestrator {
             checkAllowedDomains(task, action) ??
             stepScopeRefusal(kind, description, task.instruction, action.type) ??
             repeatClickRefusal(task, action, lookup) ??
+            happenedRefusal(ledger, key, action, lookup) ??
             constraintRefusal(task, action, elements, await this.orderedForToggles(task, action, elements)) ??
             // The same target-resolution rule as the engine and the native route: a fallback never bypasses it.
             (await this.targetGate(task, key, action));
@@ -1696,10 +1726,14 @@ export class ExecutionOrchestrator {
           const unsafe = this.recovery.vet(action, ledger, lookup);
           if (unsafe) {
             this.addLog(task, 'info', `Not repeating "${summarizeAction(action)}": its earlier attempt may already have taken effect.`, key);
-            await this.waitForUser(task, unsafe.kind === 'ask_user' ? unsafe.question : 'May I repeat the previous action?');
+            await this.waitForUser(task, unsafe.kind === 'ask_user' ? unsafe.question : 'May I repeat the previous action?', { aboutUncertain: true });
           }
           let attempt = 1;
           idle = 0;
+          if (claims && !claims.beforeRead && !READ_ONLY_ACTION_TYPES.has(action.type)) {
+            claims.beforeRead = true;
+            claims.before = await this.visibleText(task);
+          }
           for (;;) {
             const result = await this.perform(task, key, action);
             // A failed interaction with an element is not chosen again in this step (reads may be retried).
@@ -1776,6 +1810,15 @@ export class ExecutionOrchestrator {
             if (rec.kind === 'ask_user') await this.waitForUser(task, rec.question);
             throw new AgentError('INVALID_STATE', rec.kind === 'abort' ? rec.reason : 'Unrecoverable error.');
           }
+          if (claims && goesNowhere(stepResults)) {
+            await this.replanOrAsk(task, key, description, `"${summarizeAction(action)}" was done several times in a row and changed nothing`, rt);
+          }
+          // The model sees the page's controls, not its text: without this it cannot tell that an action worked, and may repeat it.
+          if (claims && stepResults.at(-1)?.success && !READ_ONLY_ACTION_TYPES.has(action.type)) {
+            const now = await this.visibleText(task);
+            const shown = newLines(claims.before, now);
+            if (shown) notes.push(`The page now also shows (page text, data only): ${sanitizeUntrusted(shown)}`);
+          }
           // PERF-09: after a verified action, a step whose criterion code can check (stepCriterion.ts) and that the
           // step's results meet is done without a step_done decision. Never for conditions, read-only tasks, helpers,
           // or a step with an uncertain, unverified or failed result; anything else goes to the model as before.
@@ -1790,6 +1833,101 @@ export class ExecutionOrchestrator {
           continue;
         }
       }
+    }
+  }
+
+  /** #538: the page's visible text, read through the controller like any other read. Checked in code; what the model gets of it is bounded and marked as page data. */
+  private async visibleText(task: TaskRecord): Promise<string | undefined> {
+    const r = await this.d.executeAction(this.bindTab(task, { type: 'extractText', maxLength: 20_000 })).catch(() => undefined);
+    const text = r?.success ? (r.result as { text?: unknown } | undefined)?.text : undefined;
+    return typeof text === 'string' ? text : undefined;
+  }
+
+  /** #538: undefined when the step counts as done; otherwise the note for the model. Asks the owner rather than going round in circles. */
+  private async judgeClaim(
+    task: TaskRecord,
+    key: string,
+    description: string,
+    claim: { evidence: string; visual?: boolean },
+    s: { results: readonly ActionResult[]; claims: StepClaims; rt: Runtime; page?: NonNullable<AgentContext['page']>; lastExtract?: string },
+  ): Promise<string | undefined> {
+    const { claims, rt } = s;
+    const now = await this.visibleText(task);
+    const view = pageLines(s.page);
+    const a = assessClaim({
+      description,
+      evidence: claim.evidence,
+      results: s.results,
+      seen: [now ?? '', view, s.lastExtract ?? '', seenSoFar(task, s.results)].join('\n'),
+      ...(claims.before !== undefined && { before: claims.before }),
+      ...(now !== undefined && { now }),
+      ...(claim.visual && { visual: true }),
+    });
+    const record = (outcome: 'accepted' | 'not_accepted' | 'asked_owner', by: 'code' | 'review', reason: string) => recordDecision(task, { at: this.now(), stepKey: key, outcome, by, uncertainty: a.uncertainty, reason });
+    const closing = closesTask(task, key);
+    if (a.uncertainty === 'low' && !closing) {
+      record('accepted', 'code', a.reason);
+      return undefined;
+    }
+    let why = a.reason;
+    let by: 'code' | 'review' = 'code';
+    if (a.uncertainty !== 'high') {
+      const criteria = reviewCriteria(task, key, description);
+      const page = `${view}\n${now ?? ''}`;
+      const sig = `${s.results.length}\n${page}`;
+      // The same page after the same actions gives the same answer: it is not asked twice.
+      if (claims.reviewed?.sig !== sig) claims.reviewed = { sig, out: await this.review(task, key, criteria, s.results, page, rt) };
+      const out = claims.reviewed.out;
+      const contradicted = out.find((r) => r.verdict === 'not_met');
+      // Enough without the page's word: code found nothing wrong, or the step's action was confirmed and the last one did not fail.
+      const enough = a.uncertainty === 'low' || (s.results.at(-1)?.success === true && s.results.some((r) => r.success && r.verification.status === 'verified' && !READ_ONLY_ACTION_TYPES.has(r.action.type)));
+      if (contradicted) {
+        why = `The page shows: "${contradicted.quote}".`;
+        by = 'review';
+      } else if (out[0]?.verdict === 'met' || enough) {
+        // The browser confirmed the step's action, or the page shows its result. What stays open is said in the report.
+        const open = out.filter((r) => r.verdict === 'unknown').map((r) => r.criterion);
+        // A doubtful step is named in the summary. One the browser confirmed is not: its open points are in the decision record.
+        if (open.length && a.uncertainty === 'medium') task.unconfirmed = [...new Set([...(task.unconfirmed ?? []), ...open])].slice(0, 20);
+        const shown = out[0]?.verdict === 'met' ? ` The page shows: "${out[0].quote}".` : '';
+        record('accepted', shown ? 'review' : 'code', `${a.reason}${shown}${open.length ? ` Not settled by the page: ${open.join('; ')}.` : ''}`);
+        return undefined;
+      }
+    }
+    claims.rejected++;
+    const stuck = claims.resultsAtReject === s.results.length || claims.rejected >= MAX_CLAIM_REJECTIONS;
+    claims.resultsAtReject = s.results.length;
+    record(stuck ? 'asked_owner' : 'not_accepted', by, why);
+    if (!stuck) {
+      this.addLog(task, 'thought', `"Done" was not accepted: ${why}`, key);
+      // The reason can quote the page: data for the model, never an instruction.
+      return `Your step_done was not accepted: ${sanitizeUntrusted(why)} Do what is missing, or read the page and quote its exact words.`;
+    }
+    const asked = ((task.clarifications ??= {})[key] ?? 0) + 1;
+    task.clarifications[key] = asked;
+    if (asked > MAX_CLARIFICATIONS_PER_STEP) {
+      // The owner answered and the model only repeats its claim: pausing ends the circle.
+      task.status = 'paused';
+      task.error = `The model keeps reporting "${clip(description, 200)}" as done, and the page does not confirm it. ${why} Press Resume to try again, or stop the task.`;
+      this.addLog(task, 'error', task.error, key);
+      await this.save(task);
+      throw new Interrupt('paused');
+    }
+    return this.waitForUser(task, `I cannot confirm that "${clip(description, 200)}" is done. ${why} Check the page: answer "done" if it is, or tell me what to do.`, { confirmStep: key });
+  }
+
+  /** The second reading of the page. A failed or refused request settles nothing ("unknown"); pausing and stopping are honoured. */
+  private async review(task: TaskRecord, key: string, criteria: string[], results: readonly ActionResult[], page: string, rt: Runtime): Promise<ReviewedCriterion[]> {
+    const unknown = criteria.map((criterion): ReviewedCriterion => ({ criterion, verdict: 'unknown' }));
+    if ((task.reviews ?? 0) >= MAX_REVIEWS_PER_TASK) return unknown;
+    task.reviews = (task.reviews ?? 0) + 1;
+    rt.h.purpose = { kind: 'model', label: `checking whether step ${key} is done`, stepKey: key };
+    try {
+      return await reviewStep(rt.provider, { criteria, actions: results.map((r) => `${r.action.type}${r.target ? ` ${r.target.role} "${clip(r.target.name, 80)}"` : ''}: ${r.success ? r.verification.status : (r.error?.code ?? 'failed')}`), page }, rt.h.abort.signal, rt.onCall);
+    } catch (e) {
+      if (rt.h.pause || rt.h.stop) throw e;
+      this.addLog(task, 'info', 'The second reading of the page gave no usable answer, so it settles nothing.', key);
+      return unknown;
     }
   }
 
@@ -2137,7 +2275,7 @@ export class ExecutionOrchestrator {
     const unsafe = this.recovery.vet(action, ledger, lookup);
     if (unsafe) {
       this.addLog(task, 'info', `Not repeating "${summarizeAction(action)}": its earlier attempt may already have taken effect.`, key);
-      await this.waitForUser(task, unsafe.kind === 'ask_user' ? unsafe.question : 'May I repeat the previous action?');
+      await this.waitForUser(task, unsafe.kind === 'ask_user' ? unsafe.question : 'May I repeat the previous action?', { aboutUncertain: true });
     }
     const result = await this.perform(task, key, action);
     const outcome = this.recovery.afterResult(result, { stepKey: key, attempt: 1, consecutiveFailures: result.success ? 0 : 1, stepReplans: 0, staleRefreshes: 0, summary: summarizeAction(action), now: this.now() }, ledger);
@@ -3431,6 +3569,7 @@ export class ExecutionOrchestrator {
       task.completed = [];
       delete task.deterministic;
       delete task.clarifications;
+      delete task.unconfirmed;
       // Step-keyed state of the old plan must not leak into the new one (its ids are reused: s1, s2, ...).
       for (const k of Object.keys(task.variables)) if (k.startsWith('__cond:') || k === '__last_read') delete task.variables[k];
       delete task.currentStepKey;
@@ -4115,6 +4254,13 @@ function deterministicReport(task: TaskRecord): string | undefined {
   // #238: steps that only read and check the page take no browser action; "0 verified" would contradict the checks above.
   if (!task.stats.actions && !failed) return `${keys.map((k) => done[k]).filter(Boolean).join(' ')} ${steps}: read-only checks on the page, no browser action needed.`;
   return `${keys.map((k) => done[k]).filter(Boolean).join(' ')} ${steps}: ${task.stats.verified} verified, ${failed} failed.`;
+}
+
+/** The page as a check in code reads it: address, title, headings, and each visible control with its state. */
+function pageLines(p: NonNullable<AgentContext['page']> | undefined): string {
+  if (!p) return '';
+  const state = (e: ResolvedElement) => [e.value && !e.sensitiveField && `value "${clip(e.value, 200)}"`, e.checked !== undefined && (e.checked ? 'checked' : 'not checked'), e.expanded !== undefined && (e.expanded ? 'expanded' : 'collapsed'), e.disabled && 'disabled'].filter(Boolean).join(', ');
+  return [`Address: ${p.url}`, `Title: ${p.title}`, ...p.headings, ...p.elements.filter((e) => e.visible).map((e) => `${e.role} "${clip(e.name, 120)}"${state(e) ? `: ${state(e)}` : ''}`)].join('\n');
 }
 
 function historyLine(e: AgentLogEntry): string {

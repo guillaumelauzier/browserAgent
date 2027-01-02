@@ -531,6 +531,8 @@ const orchestrator = new ExecutionOrchestrator({
   },
   // PERF-10 (#174): one interpret-and-plan call; a single-step simple task is planned in code (profile skipPlannerForSingleStep).
   fewerPlanningCalls: true,
+  // #538: "done" is checked against the step's actions and the page before it counts.
+  verifyClaims: true,
   describeProvider: async () => {
     const c = await providers.getConfig();
     return { baseUrl: c.baseUrl, model: c.model };

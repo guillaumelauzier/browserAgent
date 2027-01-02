@@ -90,6 +90,7 @@ function mockPlanSteps(last) {
   }
   const nav = last.match(/NAVTITLE (https?:\/\/\S+)/);
   if (nav) return [{ id: 's1', kind: 'subgoal', description: `Navigate to ${nav[1]}` }, { id: 's2', kind: 'subgoal', description: 'Retrieve the webpage title' }];
+  if (last.includes('FRAMELOOK')) return [{ id: 's1', kind: 'subgoal', description: 'Look at the page and its frames' }];
   return [{ id: 's1', kind: 'subgoal', description: 'Work on the counter page' }];
 }
 
@@ -111,6 +112,8 @@ function decide(body) {
     return toolReply('submit_task_and_plan', { goal: instruction, inputs: {}, constraints: [], success_criteria: [], steps: mockPlanSteps(last) });
   }
   if (tools.includes('submit_plan')) return toolReply('submit_plan', { steps: mockPlanSteps(last) });
+  // #538: the second reading of a page. This mock cannot judge a page, and says so.
+  if (tools.includes('submit_review')) return toolReply('submit_review', { criteria: [...(last.split('WHAT THE BROWSER DID')[0] ?? '').matchAll(/^(\d+)\. /gm)].map((m) => ({ id: Number(m[1]), verdict: 'unknown' })) });
   if (!tools.length) return textReply('Mock summary: the task finished.');
   const goal = last.match(/^TASK GOAL: (.*)$/m)?.[1] ?? '';
   const history = last.split('RECENT HISTORY')[1]?.split('\n\n')[0] ?? '';

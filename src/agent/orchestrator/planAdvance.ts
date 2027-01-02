@@ -65,13 +65,17 @@ export function navigationCompletesStep(description: string, instruction: string
   return !!target && sameDestination(reachedUrl, target);
 }
 
+/** How a step that asks to read something begins. "Work through the Address stage" and "Give the article a title" do not. */
+const ASKS_TO_READ =
+  /^\s*(?:(?:then|and|finally|next|now|please|also|first|lastly)[,\s]+)*(?:read|report|get|note|capture|record|tell|show|list|return|state|display|extract|collect|inspect|find|identify|check|confirm|verify|look\s+at|remember|retrieve|obtain|fetch|print|output|provide|give\s+(?:me|us)|what|what's|which|(?:the\s+)?(?:page\s+|current\s+|tab\s+)*(?:title|url|address))\b/i;
+
 /**
  * A step that only reads the current page's title and/or address: carried out
  * from the browser's tab record, without a model decision. Undefined for any
  * other step.
  */
 export function metadataReadOf(description: string, tab: { id: number; url: string; title: string } | undefined): { action: InspectPageAction; parts: PagePart[] } | undefined {
-  if (!tab) return undefined;
+  if (!tab || !ASKS_TO_READ.test(description)) return undefined;
   // Planner wording such as "the resulting page" or "the new page" means the tab as it is now.
   const text = description.replace(/\b(?:resulting|destination|new|loaded|opened|target)\s+(page|webpage|web page|site|tab)\b/gi, 'current $1');
   const scope = decideScope({ instruction: text, tab });

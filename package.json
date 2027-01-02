@@ -10,6 +10,7 @@
   },
   "scripts": {
     "dev": "node scripts/dev.mjs",
+    "eval:agent": "EVAL_REPORT=1 vitest run tests/integration/agent-eval.test.ts",
     "bench:loop": "vitest run -c vitest.perf.config.ts tests/perf/loop-scale",
     "bench:recovery": "vitest run -c vitest.perf.config.ts tests/perf/sw-recovery",
     "bench:idb": "vitest run -c vitest.perf.config.ts tests/perf/indexeddb-latency",
