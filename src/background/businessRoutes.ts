@@ -20,7 +20,12 @@ export async function routeBusiness(req: BusinessRequest, workbench: BusinessWor
       case 'businessCompany': return await workbench.view(req.ventureId, req.companyId);
       case 'businessCreateVenture': return await workbench.createVenture(req.name);
       case 'businessAddCompany': return await workbench.addCompany(req.ventureId, req.input);
-      case 'businessRemove': return req.companyId === undefined && optionalDirectory ? await optionalDirectory.removeVenture(req.ventureId, () => workbench.remove(req.ventureId)) : await workbench.remove(req.ventureId, req.companyId);
+      case 'businessRemove': {
+        const { ventureId, companyId } = req;
+        const remove = () => workbench.remove(ventureId, companyId);
+        if (!optionalDirectory) return await remove();
+        return companyId === undefined ? await optionalDirectory.removeVenture(ventureId, remove) : await optionalDirectory.removeCompany(ventureId, companyId, remove);
+      }
       case 'businessCapture': return await workbench.capture(req.ventureId, req.companyId, req.input);
       case 'businessRegistry': return await workbench.registry(req.ventureId, req.companyId, req.input);
       case 'businessDecide': return await workbench.decision(req.ventureId, req.companyId, req.input);
@@ -33,6 +38,7 @@ export async function routeBusiness(req: BusinessRequest, workbench: BusinessWor
       case 'businessPreviewDirectory': return await directory().preview(req.ventureId, req.view);
       case 'businessApplyDirectory': return await directory().apply(req.ventureId, req.view, req.hash);
       case 'businessReconcileDirectory': return await directory().reconcile(req.ventureId, req.view);
+      case 'businessGiveUpDirectory': return await directory().giveUp(req.ventureId, req.view, req.accepted);
       default: throw new AgentError('INVALID_ACTION', 'Unknown business request.', false);
     }
   } catch (error) {

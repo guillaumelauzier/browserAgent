@@ -104,6 +104,13 @@ function rowIdentity(record: BusinessRecord, now: number): RowIdentity | undefin
   return key ? { key, provisional: !reg, ...(domain && { domainKey: `domain:${domain}` }) } : undefined;
 }
 
+/** Every key this company may have had in a worksheet, earlier registrations included. */
+export function companyKeys(record: BusinessRecord): Set<string> {
+  const registrations = (record.fields.registration ?? []).flatMap((o) => registrationKey(o.value) ?? []);
+  const domains = (record.fields.officialDomain ?? []).map((o) => o.value.toLowerCase().replace(/^www\./, ''));
+  return new Set([...registrations.map((r) => `reg:${r}`), ...domains.map((d) => `domain:${d}`)]);
+}
+
 export function buildRows(view: View, companies: readonly Company[], now: number): { rows: ViewRow[]; unplaced: Unplaced[] } {
   const unplaced: Unplaced[] = [];
   const rows: ViewRow[] = [];

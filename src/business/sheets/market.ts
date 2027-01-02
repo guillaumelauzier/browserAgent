@@ -22,7 +22,7 @@ export interface MarketProposal extends Classification {
 }
 
 export const EMPTY_BRIEF: MarketBrief = { products: [], markets: [], industries: [], partnerCapabilities: [] };
-const RULES = 2;
+const RULES = 3;
 const TERMS = ['products', 'markets', 'industries', 'partnerCapabilities', 'businessModels'] as const;
 
 export function normalizeBrief(input: MarketBrief, now: number): MarketBrief | undefined {
@@ -90,7 +90,9 @@ export async function proposeMarketRoles(record: BusinessRecord, brief: MarketBr
     const citation = (o: Observation<string>) => JSON.stringify([normalizeName(o.value), o.sourceType, o.url, o.method, o.confidence]);
     const unique = [...new Map([...evidence].sort((a, b) => a.observedAt - b.observedAt).map((o) => [citation(o), o])).entries()].sort(([a], [b]) => a.localeCompare(b));
     const overlap = [...new Set(competing.map((o) => o.value))];
-    const digest = await sha256Hex(JSON.stringify([RULES, record.id, brief, kind, unique.map(([key]) => key), reason]));
+    // Only the terms that count here: another part of the brief must not undo a confirmation.
+    const asked = [competitor ? brief.products : brief.partnerCapabilities, brief.markets, brief.industries, brief.businessModels ?? []].map((list) => list.map(normalizeName).sort());
+    const digest = await sha256Hex(JSON.stringify([RULES, record.id, asked, kind, unique.map(([key]) => key), reason]));
     rows.push({ view, kind, digest, fit, state: 'proposed', confidence: strong ? 'medium' : 'low', observationIds: unique.map(([, o]) => o.id), reason, productOverlap: view === 'competitors' ? overlap : [...new Set(opportunity.map((o) => o.value))] });
   }
   if (competing.length) await add('competitors', market.length ? 'direct_competitor' : 'adjacent_competitor', competing, `Observed product overlap: ${display(competing)}. ${market.length ? `Shared markets: ${display(market)}.` : 'Shared markets need evidence.'}`, market.length > 0);
