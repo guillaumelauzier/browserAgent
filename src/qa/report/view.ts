@@ -101,8 +101,10 @@ export interface ReportView {
   startedAt: number;
   endedAt?: number;
   coverage: CoverageView[];
-  /** Planned and not tested. */
+  /** Planned, supported and not tested: each one makes the run incomplete. */
   gaps: CoverageItem[];
+  /** What this version cannot test. Never counted as tested, and no sign that the run stopped early. */
+  notSupported: CoverageItem[];
   /** Passing observations in the run, including passes of checks that also failed. */
   passedObservations: number;
   /** Only the parts in use. */
@@ -250,7 +252,6 @@ function incomplete(run: QaRun, untested: number): string[] {
     !coverage.length && 'No plan was recorded, so it is unknown what was left out.',
     n('not-run') > 0 && `${plural(n('not-run'), 'planned item was', 'planned items were')} not run.`,
     n('blocked') > 0 && `${plural(n('blocked'), 'planned item was', 'planned items were')} blocked.`,
-    n('unsupported') > 0 && `${plural(n('unsupported'), 'planned item was', 'planned items were')} unsupported.`,
     untested > 0 && `${plural(untested, 'check')} did not run.`,
     run.leftOut > 0 && `${plural(run.leftOut, 'saved record was', 'saved records were')} left out because ${run.leftOut === 1 ? 'it' : 'they'} did not pass the privacy check.`,
   ].filter((r) => r !== false);
@@ -279,7 +280,8 @@ export function buildReport(run: QaRun, annotations: readonly Annotation[] = [],
       const n = (o: Outcome) => items.filter((c) => c.outcome === o).length;
       return { area, planned: items.length, counts: { tested: n('tested'), 'not-run': n('not-run'), blocked: n('blocked'), unsupported: n('unsupported') } };
     }),
-    gaps: coverage.filter((c) => c.outcome !== 'tested'),
+    gaps: coverage.filter((c) => c.outcome === 'not-run' || c.outcome === 'blocked'),
+    notSupported: coverage.filter((c) => c.outcome === 'unsupported'),
     passedObservations: observations.filter((o) => o.basis === 'observed' && o.attempts > 0 && o.failures === 0).length,
     filter: used,
     totals: count(all),

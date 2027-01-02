@@ -127,6 +127,19 @@ function Report({ runId, version: changes, children }: { runId: string; /** Goes
               </ul>
             </details>
           )}
+          {view.notSupported.length > 0 && (
+            <details className="target-box" data-testid="qa-not-supported">
+              <summary>Not supported ({view.notSupported.length})</summary>
+              <ul className="small">
+                {view.notSupported.map((g, i) => (
+                  <li key={i}>
+                    {AREA_LABELS[g.area]}: {g.name}
+                    {g.reason && `. ${g.reason}`}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
           <table className="audit" aria-label="Counts" data-testid="qa-counts">
             <thead>
               <tr>

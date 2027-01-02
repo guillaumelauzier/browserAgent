@@ -6,7 +6,7 @@ A report is made from one finished test run. The run holds the [findings snapsho
 
 The evidence preview shows one recent failure for each available build, viewport, locale and user condition before showing repeated failures. Exported JSON keeps the full run snapshot for a developer who needs every occurrence.
 
-Filtering by audience, route or device selects reproduction steps, evidence and frequency from occurrences matching all three selected conditions. The finding keeps its run-wide priority and state. A passing observation counts even when it belongs to a check that also failed. Planned coverage marked unsupported makes the run incomplete and is shown alongside blocked and skipped coverage.
+Filtering by audience, route or device selects reproduction steps, evidence and frequency from occurrences matching all three selected conditions. The finding keeps its run-wide priority and state. A passing observation counts even when it belongs to a check that also failed.
 
 ```text
 FindingSnapshot + RawRunFacts ──createRun──▶ QaRun ──buildReport──▶ ReportView ──▶ Markdown, HTML, CSV, side panel
@@ -41,7 +41,7 @@ Open the **QA** tab in the side panel. Import a report, filter it, add notes to 
 
 A run is incomplete when it stopped early, when a planned item was not run or was blocked, when a check did not run, when no plan was recorded, or when saved records failed the privacy check. Every format says so at the top with the reasons. In CSV it is a column on every row; in JSON a field.
 
-Items this version cannot test (`unsupported`) do not make a run incomplete. They are listed with the reason, and they count as planned, so the overview shows for example 1 of 2 devices tested.
+Items this version cannot test (`unsupported`) do not make a run incomplete. They have their own list, "Not supported", with the reason (in the CSV, the column `not_supported`). They never count as tested, and they count as planned, so the overview shows for example 1 of 2 devices tested.
 
 ## Filters
 

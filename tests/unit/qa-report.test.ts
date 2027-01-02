@@ -79,14 +79,14 @@ describe('a mixed run in every format', () => {
     const md = renderMarkdown(v);
     expect(md).toContain('| Journeys | 3 | 1 of 3 | 1 | 1 | 0 |');
     expect(md).toContain('| Journeys | Return an item | Blocked | The sign-in page asked for a code |');
-    expect(md).toContain('| Devices | Watch | Not supported | This size cannot be emulated |');
+    expect(md).toContain('### Not supported\n\n| Area | Item | Reason |\n| --- | --- | --- |\n| Devices | Watch | This size cannot be emulated |');
     expect(md).toContain('- **Duration:** 12 min 34 s');
   });
 
   it('says Incomplete before anything else', async () => {
     const run = await makeRun();
     const v = buildReport(run);
-    expect(renderMarkdown(v).split('\n').slice(0, 3).join('\n')).toMatch(/^# QA report\n\n> \*\*Incomplete\.\*\* The run stopped before its end\. 1 planned item was not run\. 1 planned item was blocked\. 1 planned item was unsupported\. 1 check did not run\.$/);
+    expect(renderMarkdown(v).split('\n').slice(0, 3).join('\n')).toMatch(/^# QA report\n\n> \*\*Incomplete\.\*\* The run stopped before its end\. 1 planned item was not run\. 1 planned item was blocked\. 1 check did not run\.$/);
     expect(htmlOf(renderHtml(v)).querySelector('h1 + p.notice.warning')?.textContent).toMatch(/^Incomplete\./);
     expect(JSON.parse(renderJson(run))).toMatchObject({ runState: 'Incomplete', incompleteBecause: v.incompleteBecause });
     const [head, ...rows] = parseCsv(renderCsv(v));
@@ -100,7 +100,21 @@ describe('a mixed run in every format', () => {
     expect(buildReport(await makeRun({ status: 'completed', coverage: [] }, observations)).incompleteBecause).toEqual(['No plan was recorded, so it is unknown what was left out.']);
     expect(buildReport(await makeRun({ status: 'completed', coverage: tested })).incompleteBecause).toEqual(['1 check did not run.']);
     const coverage = facts().coverage.filter((c) => c.outcome === 'tested' || c.outcome === 'unsupported');
-    expect(buildReport(await makeRun({ status: 'completed', coverage }, observations)).incompleteBecause).toEqual(['1 planned item was unsupported.']);
+    // All supported work is done: complete. What is not supported stays visible everywhere and is never tested.
+    const finished = await makeRun({ status: 'completed', coverage }, observations);
+    const view = buildReport(finished);
+    expect(view).toMatchObject({ complete: true, incompleteBecause: [], gaps: [], notSupported: [{ name: 'Watch' }] });
+    expect(view.coverage.find((c) => c.area === 'device')!.counts).toMatchObject({ tested: coverage.filter((c) => c.area === 'device' && c.outcome === 'tested').length, unsupported: 1 });
+    for (const text of [renderMarkdown(view), htmlOf(renderHtml(view)).body.textContent!]) {
+      expect(text).toContain('Not supported');
+      expect(text).toContain('This size cannot be emulated');
+      expect(text).not.toContain('Incomplete');
+    }
+    const [head, first] = parseCsv(renderCsv(view));
+    expect([first![head!.indexOf('run_state')], first![head!.indexOf('not_supported')]]).toEqual(['Complete', 'Devices: Watch']);
+    expect(JSON.parse(renderJson(finished))).toMatchObject({ runState: 'Complete', run: { facts: { coverage: expect.arrayContaining([expect.objectContaining({ name: 'Watch', outcome: 'unsupported' })]) } } });
+    // The same work, stopped early.
+    expect(buildReport(await makeRun({ status: 'partial', coverage }, observations))).toMatchObject({ complete: false, incompleteBecause: ['The run stopped before its end.'], notSupported: [{ name: 'Watch' }] });
   });
 
   it('keeps observed and suggested apart, and resolves every link inside the page', async () => {
@@ -149,6 +163,8 @@ describe('a mixed run in every format', () => {
     ]);
     const view = buildReport(run, [], { device: '1280x800' });
     expect(view.passedObservations).toBe(1);
+    // The check of that pass failed elsewhere, so the sentence is about the observation and not about the check.
+    expect(renderMarkdown(view)).toContain('1 observation that found no problem.');
     expect(view.findings[0]).toMatchObject({ actual: 'Desktop receipt missing', steps: ['Open the desktop form'], devices: ['1280x800'] });
     expect(view.findings[0]!.occurrences.map((o) => o.device)).toEqual(['1280x800', '1280x800']);
     expect(renderMarkdown(view)).not.toContain('Mobile receipt missing');
