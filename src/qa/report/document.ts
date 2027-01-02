@@ -126,6 +126,12 @@ function overview(v: ReportView): Block[] {
     v.gaps.length
       ? { kind: 'table', head: ['Area', 'Item', 'Result', 'Reason'], rows: v.gaps.map((g) => [AREA_LABELS[g.area], g.name, OUTCOME_LABELS[g.outcome], g.reason ?? 'Not recorded']) }
       : { kind: 'text', text: v.coverage.some((c) => c.planned) ? NONE : 'Not known: no plan was recorded.' },
+    ...(v.notSupported.length
+      ? ([
+          { kind: 'heading', level: 3, text: 'Not supported' },
+          { kind: 'table', head: ['Area', 'Item', 'Reason'], rows: v.notSupported.map((g) => [AREA_LABELS[g.area], g.name, g.reason ?? 'Not recorded']) },
+        ] satisfies Block[])
+      : []),
     { kind: 'heading', level: 3, text: 'Counts' },
     { kind: 'table', head: ['Count', 'In this report', 'In the whole run'], rows: (Object.keys(COUNT_LABELS) as CountKey[]).map((k) => [COUNT_LABELS[k], `${v.shown[k]}`, `${v.totals[k]}`]) },
     { kind: 'text', text: `${plural(v.passedObservations, 'observation')} that found no problem.` },

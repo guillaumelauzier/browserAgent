@@ -1,6 +1,6 @@
 /** The retest queue as CSV (#355), one row per finding. */
 import { toCsv } from '../../integrations/table/csv';
-import { filterText, runState, type FindingView, type ReportView } from './view';
+import { AREA_LABELS, filterText, runState, type FindingView, type ReportView } from './view';
 
 const COLUMNS: readonly (readonly [string, (f: FindingView) => string])[] = [
   ['finding', (f) => f.fingerprint],
@@ -26,7 +26,7 @@ export const guardCell = (v: string): string => (/^\s+[=+\-@]/.test(v) ? `'${v}`
 
 export function renderCsv(v: ReportView): string {
   // The run's own fields are on every row, so sorting or filtering the sheet cannot lose them.
-  const run = [v.runId, runState(v), v.incompleteBecause.join(' '), filterText(v), `${v.shown.findings}`, `${v.totals.findings}`];
+  const run = [v.runId, runState(v), v.incompleteBecause.join(' '), filterText(v), `${v.shown.findings}`, `${v.totals.findings}`, v.notSupported.map((g) => `${AREA_LABELS[g.area]}: ${g.name}`).join('; ')];
   const rows = v.findings.length ? v.findings.map((f) => COLUMNS.map(([, value]) => value(f))) : [COLUMNS.map(() => '')];
-  return `${toCsv([['run', 'run_state', 'incomplete_because', 'filter', 'findings_in_file', 'findings_in_run', ...COLUMNS.map(([name]) => name)], ...rows.map((r) => [...run, ...r].map(guardCell))], { guardFormulas: true })}\r\n`;
+  return `${toCsv([['run', 'run_state', 'incomplete_because', 'filter', 'findings_in_file', 'findings_in_run', 'not_supported', ...COLUMNS.map(([name]) => name)], ...rows.map((r) => [...run, ...r].map(guardCell))], { guardFormulas: true })}\r\n`;
 }
