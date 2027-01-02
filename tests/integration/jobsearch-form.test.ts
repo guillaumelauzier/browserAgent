@@ -17,6 +17,30 @@ const plan = async (port: FormPort, t = target(), f = facts()) => planStep(await
 const fill = (port: FormPort, p: StepPlan, allow: TransmissionKind[] = [], t = target()) => fillStep(port, t, facts(), documents(), p, { planId: p.id, allow });
 
 describe('a 20-field application', () => {
+  it('leaves invalid native answers and revoked facts untouched', async () => {
+    const { port, performed } = makePort();
+    const approved = facts();
+    const invalid = approved.map((fact) => fact.key === 'email' ? { ...fact, value: 'invalid address' } : fact);
+    const check = await plan(port, target(), invalid);
+    expect(check.entries.find((entry) => entry.sourceId === 'f-email')).toMatchObject({ action: 'owner', reason: expect.stringContaining('email format') });
+    const reviewed = await plan(port);
+    const now = approved.map((fact) => fact.key === 'first_name' ? { ...fact, approved: false } : fact);
+    const result = await fillStep(port, target(), now, documents(), reviewed, { planId: reviewed.id, allow: [] });
+    expect(result.stopped?.reason).toBe('field_changed');
+    expect(performed).toEqual([]);
+    expect(sends()).toEqual([]);
+  });
+
+  it('stops at a new duplicate field after approving an otherwise unambiguous draft', async () => {
+    el('first').addEventListener('input', () => el('last').closest('label')!.insertAdjacentHTML('afterend', '<label>Last name <input id="extra-last"></label>'));
+    const { port } = makePort();
+    const result = await fill(port, await plan(port));
+    expect(result.stopped?.reason).toBe('field_changed');
+    expect(el('first').value).toBe('Ada');
+    expect(el('last').value).toBe('');
+    expect(el('extra-last').value).toBe('');
+    expect(sends()).toEqual([]);
+  });
   it('fills every known field, leaves the rest to the owner and sends nothing', async () => {
     const { port, performed, asked } = makePort();
     const p = await plan(port);
@@ -102,6 +126,11 @@ describe('a 20-field application', () => {
 });
 
 describe('page and applicant checks', () => {
+  it('requires all explicit requisitions to agree with the selected job', async () => {
+    el('notice').textContent += '\nRequisition ID: REQ-12\nJob reference: REQ-99';
+    const { port } = makePort();
+    await expect(plan(port)).rejects.toMatchObject({ details: { reason: 'wrong_job' } });
+  });
   it.each([
     ['unapproved_origin', () => target({ origins: ['https://jobs.example.test'] })],
     ['wrong_employer', () => target({ employer: 'Sample Logistics AG' })],

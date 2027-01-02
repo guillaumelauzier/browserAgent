@@ -1,5 +1,6 @@
 import type { ApplicationFormGuard, NativeApplicationForm, PageSnapshot } from '../../shared/types/results';
 import { sensitiveFieldKind } from './DOMInspector';
+import { inspectDocument } from './pageInspection';
 
 type Submitter = HTMLButtonElement | HTMLInputElement;
 type Control = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement;
@@ -35,8 +36,14 @@ function capture(element: Element) {
     return Array.from((control as HTMLInputElement).files ?? [], (file) => ({ control, file }));
   });
   if (uploads.reduce((sum, { file }) => sum + file.size, 0) > MAX_ATTACHMENT_BYTES) return undefined;
+  // The approval must survive the same rendered employer, role and account
+  // evidence that the Applications page checked. Keep it in the digest only.
+  const { title, headings, text } = inspectDocument(element.ownerDocument, {
+    include: ['headings', 'text'], maxLinks: 0, maxTextLength: 20_000,
+  });
   const payload = JSON.stringify([
     pageUrl, destination, method, target, encoding, form.noValidate, submitter.formNoValidate, controls.indexOf(submitter),
+    title, headings, text,
     controls.map((control) => [
       control.tagName, control.type, control.name, control.value, control.matches(':disabled'), 'required' in control && control.required,
       control.tagName === 'INPUT' ? (control as HTMLInputElement).checked : undefined,
