@@ -263,3 +263,12 @@ machine without increasing Chrome permissions or exposing a control endpoint.
 - **Decision** Save the existing full-message comparison fingerprint as optional `TurnBaseline.adoptedUserFingerprint` in the local turn record. Compare it and the saved user count when accepting the reply. A visible streaming assistant bubble can finish in place. A matching fingerprint alone does not establish that a reply is complete. For writes, pass the already authorized conversation or plain new-chat address to the tab and content checks. Send requires the draft evidence from that same loaded page.
 - **Consequences** Existing turn records without the field still compare their saved user count. The fingerprint stays local and is excluded from read diagnostics. The provider interface, wire schemas and storage version stay the same.
 - **Evidence** Base `7d8cf28c`. The implementation and restart regressions are in the #31/#32 completion PR. See `tests/integration/research-loop-exact.test.ts` and `tests/integration/research-loop-exact-modes.test.ts` for the acceptance cases.
+
+
+### ADR-019 — Make Structured coordinator checkpoints atomic
+
+- **Status** Proposed for #42.
+- **Context** A worker could stop after persisting a coordinator receipt intent or next-wave record but before attaching it to the saved project. A restart could create another intent or add a wave that had never been requested to the progress history.
+- **Decision** Persist each new request or receipt intent in one IndexedDB transaction with its wave and project. A next-wave checkpoint also records the consumed automatic wave budget. A restart sees the preceding phase or the complete checkpoint.
+- **Consequences** Browser writes still use the existing write-ahead record and page reconciliation. This uses the existing local stores and schema. Older projects can still read their saved waves and turns.
+- **Evidence** The worker termination tests in `tests/integration/research-loop-mv3-durability.test.ts` exercise both sides of each checkpoint. The three-project acceptance test closes and reopens the IndexedDB connection during reconciliation.

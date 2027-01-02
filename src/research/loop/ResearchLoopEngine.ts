@@ -1674,12 +1674,9 @@ export class ResearchLoopEngine {
     const detail = (await this.d.repo.detail(p.id))!;
     const round: LoopRound = { id: this.newId(), projectId: p.id, seq: detail.rounds.length + 1, state: 'requesting', turnIds: [], warnings: [], startedAt: this.now() };
     const text = p.orchestration ? await this.prepareWave(p, round) : await this.prepareLegacyNext(p, round);
-    const turn = await this.newTurn(p, 'coordinator', 'next', text, { roundId: round.id, noMarker: true });
+    const turn = await this.buildTurn(p, 'coordinator', 'next', text, { roundId: round.id, noMarker: true });
     round.turnIds.push(turn.id);
-    await this.d.repo.putRound(round);
-    p.currentRoundId = round.id;
-    p.phase = 'requesting_next';
-    p.corrections = 0;
+    await this.saveCoordinatorCheckpoint(p, { currentRoundId: round.id, phase: 'requesting_next', corrections: 0 }, round, turn);
     await this.event(p, 'info', `Requesting the next assignments from ChatGPT ("${NEXT_MESSAGE}").`, { session: 'coordinator', roundId: round.id });
   }
 
@@ -1715,6 +1712,7 @@ export class ResearchLoopEngine {
         : localRolloverHolds(p)
           ? `"${NEXT_MESSAGE}" was not sent: a coordinator rollover is in progress. It is sent once the new coordinator is active or the rollover is cancelled.`
           : await this.deliveryGate(p, round.id);
+      if (p.orchestration && gate === 'busy') return;
       if (gate) return this.block(p, gate);
     }
     await this.stepTurn(p, turn);
@@ -1930,8 +1928,16 @@ export class ResearchLoopEngine {
         p.phase = 'ready';
         return this.block(p, gate);
       }
-      await this.newRound(p);
-      p.autoRoundsStarted = (p.autoRoundsStarted ?? 0) + 1;
+      const started = p.autoRoundsStarted;
+      p.autoRoundsStarted = (started ?? 0) + 1;
+      try {
+        await this.newRound(p);
+      } catch (e) {
+        // Nothing was asked: the failed attempt does not use up an automatic round.
+        if (started === undefined) delete p.autoRoundsStarted;
+        else p.autoRoundsStarted = started;
+        throw e;
+      }
       await this.save(p);
       return;
     }
@@ -2965,6 +2971,12 @@ export class ResearchLoopEngine {
    * anything is stored, so the stored intent is exactly what may be typed.
    */
   private async newTurn(p: LoopProject, session: LoopSessionKey, kind: TurnKind, text: string | ((marker: string) => string), o: { roundId?: string; assignmentId?: string; key?: string; noMarker?: boolean; researcherId?: string }): Promise<ChatTurn> {
+    const turn = await this.buildTurn(p, session, kind, text, o);
+    await this.d.repo.putTurn(turn);
+    return turn;
+  }
+
+  private async buildTurn(p: LoopProject, session: LoopSessionKey, kind: TurnKind, text: string | ((marker: string) => string), o: Parameters<ResearchLoopEngine['newTurn']>[4]): Promise<ChatTurn> {
     const url = o.researcherId ? await this.researcherUrl(p, o.researcherId) : urlOf(p.config, session);
     if (!url) throw new AgentError('INVALID_STATE', o.researcherId ? `Researcher ${o.researcherId} has no enabled conversation in the pool.` : `No ${SESSION_LABEL[session]} conversation is configured.`);
     const id = this.newId();
@@ -2976,7 +2988,6 @@ export class ResearchLoopEngine {
     if (o.assignmentId) turn.assignmentId = o.assignmentId;
     if (o.researcherId) turn.researcherId = o.researcherId;
     sealIntent(turn);
-    await this.d.repo.putTurn(turn);
     return turn;
   }
 
@@ -3495,10 +3506,26 @@ export class ResearchLoopEngine {
   private async waveHold(p: LoopProject, round: LoopRound): Promise<string | undefined> {
     const rp = await this.pool(p);
     if (await this.d.orchestration?.rollover?.isFrozen(rp.id)) return `"${NEXT_MESSAGE}" was not sent: a coordinator rollover is in progress. It is sent once the new coordinator is activated or the rollover is rolled back.`;
-    const detail = (await this.d.repo.detail(p.id))!;
+    const detail = (await this.d.repo.detail(p.id, 0))!;
     const open = detail.rounds.find((r) => r.id !== round.id && r.state === 'reconciling');
     if (open) return `"${NEXT_MESSAGE}" was not sent: the master register does not yet record wave ${open.researchId ?? ''}.`;
-    return undefined;
+    const previous = detail.rounds.find((r) => r.seq === round.seq - 1 && r.state === 'completed');
+    const wave = previous?.wave;
+    if (!previous || !wave?.waveId) return undefined;
+    const held = await this.accountHold(p, rp.id);
+    if (held) return held;
+    // The verified wave may have changed while Next was pending or while the browser was closed.
+    const pass = this.d.verification?.beginPass?.(rp.id);
+    try {
+      const mine = detail.assignments.filter((a) => a.roundId === previous.id && a.v2);
+      const gate = await this.readPoolRegister(p, rp, wave.waveId, mine);
+      wave.gate = { open: gate.open, at: this.now(), problems: gate.problems.map((problem) => problem.message) };
+      await this.d.repo.putRound(previous);
+      if (!gate.open) return `"${NEXT_MESSAGE}" was not sent: wave ${wave.waveId} could not be reconciled in Drive and the register. ${wave.gate.problems.slice(0, 3).join(' ')} Restore the verified delivery or correct the register, then select Resume.`;
+      return undefined;
+    } finally {
+      pass?.end();
+    }
   }
 
   /** Validates the coordinator's v2 reply and records the wave (idempotent: safe to repeat after a crash). */
@@ -3862,19 +3889,22 @@ export class ResearchLoopEngine {
   /** Every document of the wave is verified: the receipts go to the coordinator, then the register gate decides. */
   private async beginReconcile(p: LoopProject, round: LoopRound, after: LoopAssignment[]): Promise<void> {
     const wave = round.wave!;
-    if (!wave.receiptsTurnId) {
+    if (wave.receiptsTurnId) {
+      // Recover rounds saved before the project, including records from older builds.
+      p.phase = 'reconciling';
+      round.state = 'reconciling';
+      await this.save(p);
+    } else {
       const rp = await this.pool(p);
       const receipts = after.filter((a) => a.v2?.receipt).map((a) => a.v2!.receipt!);
       const missing = after.filter((a) => a.v2 && !a.v2.receipt).map((a) => a.v2!.assignmentId);
       const body = receiptsMessage(rp.id, wave.waveId!, receipts, { requireAcknowledgement: true }) + (missing.length ? `\nNot delivered (optional researchers, do not record): ${missing.join(', ')}.` : '');
-      const turn = await this.newTurn(p, 'coordinator', 'receipts', (m) => `[Browser Agent · ref ${m}]\n${body}`, { roundId: round.id, key: `${round.id}:receipts` });
+      const turn = await this.buildTurn(p, 'coordinator', 'receipts', (m) => `[Browser Agent · ref ${m}]\n${body}`, { roundId: round.id, key: `${round.id}:receipts` });
       wave.receiptsTurnId = turn.id;
       round.turnIds.push(turn.id);
+      round.state = 'reconciling';
+      await this.saveCoordinatorCheckpoint(p, { phase: 'reconciling' }, round, turn);
     }
-    round.state = 'reconciling';
-    await this.d.repo.putRound(round);
-    p.phase = 'reconciling';
-    await this.save(p);
     await this.event(p, 'success', `Wave ${wave.waveId}: every required document is verified in Google Drive. Sending the verified receipts to the coordinator.`, { roundId: round.id });
     await this.stepReconcile(p);
   }
@@ -3930,7 +3960,6 @@ export class ResearchLoopEngine {
   }
 
   private async runGateIn(p: LoopProject, round: LoopRound, rp: Awaited<ReturnType<ResearchLoopEngine['pool']>>): Promise<void> {
-    const o = this.orch();
     const wave = round.wave!;
     const detail = (await this.d.repo.detail(p.id))!;
     const mine = detail.assignments.filter((a) => a.roundId === round.id && a.v2);
@@ -3950,20 +3979,8 @@ export class ResearchLoopEngine {
       otherClaimedFiles: claimedFiles(others.filter((x): x is LoopProjectDetail => !!x)),
       policy: { requireIndependent: true, requireContent: true, requireMarker: true },
     });
-    const register = await runRegisterGate({
-      projectId: rp.id,
-      waveId: wave.waveId!,
-      receipts: mine.filter((a) => a.v2!.receipt).map((a) => a.v2!.receipt!),
-      requiredAssignmentIds: mine.filter((a) => a.v2!.required).map((a) => a.v2!.assignmentId),
-      ...(p.orchestration!.registerSnapshot && { previousSnapshot: p.orchestration!.registerSnapshot }),
-      requireContentVerification: true,
-      drive: rp.drive,
-      sheets: o.sheets,
-      drivePort: o.drive,
-    });
-    const hook = this.d.verification;
-    const scoped = hook ? await hubRegisterProblems(hook, rp.id, { waveId: wave.waveId!, receipts: mine.filter((a) => a.v2!.receipt).map((a) => a.v2!.receipt!), requiredAssignmentIds: mine.filter((a) => a.v2!.required).map((a) => a.v2!.assignmentId), ...(p.orchestration!.registerSnapshot && { previousSnapshot: p.orchestration!.registerSnapshot }), requireContentVerification: true }) : [];
-    const g: GateResult = withScopeHolds(waveCheck.ok ? register : { open: false, problems: [...waveCheck.gaps.map((x) => ({ kind: 'unverified_receipt' as const, message: x.message, ...(x.assignmentId && { assignmentId: x.assignmentId }) })), ...register.problems], snapshot: register.snapshot }, scoped);
+    const register = await this.readPoolRegister(p, rp, wave.waveId!, mine);
+    const g: GateResult = waveCheck.ok ? register : { ...register, open: false, problems: [...waveCheck.gaps.map((x) => ({ kind: 'unverified_receipt' as const, message: x.message, ...(x.assignmentId && { assignmentId: x.assignmentId }) })), ...register.problems] };
     wave.gate = { open: g.open, at: this.now(), problems: g.problems.map((x) => x.message) };
     if (!g.open) {
       await this.d.repo.putRound(round);
@@ -3976,6 +3993,20 @@ export class ResearchLoopEngine {
     await this.d.repo.putRound(round);
     await this.event(p, 'success', `Wave ${wave.waveId} complete: the master register records every verified document.`, { roundId: round.id });
     await this.afterRound(p);
+  }
+
+  private async readPoolRegister(p: LoopProject, rp: RegistryProject, waveId: string, mine: LoopAssignment[]): Promise<GateResult> {
+    const { sheets, drive: drivePort } = this.orch();
+    const input = {
+      waveId,
+      receipts: mine.flatMap((a) => a.v2?.receipt ? [a.v2.receipt] : []),
+      requiredAssignmentIds: mine.flatMap((a) => a.v2?.required ? [a.v2.assignmentId] : []),
+      ...(p.orchestration?.registerSnapshot && { previousSnapshot: p.orchestration.registerSnapshot }),
+      requireContentVerification: true,
+    };
+    const register = await runRegisterGate({ ...input, projectId: rp.id, drive: rp.drive, sheets, drivePort });
+    const scoped = this.d.verification ? await hubRegisterProblems(this.d.verification, rp.id, input) : [];
+    return withScopeHolds(register, scoped);
   }
 
   /** Compare-and-set update of the shared scheduler state (#174 D3): serialised here, jittered retries across workers, transient on exhaustion. */
@@ -4145,12 +4176,28 @@ export class ResearchLoopEngine {
     return p;
   }
 
+  /**
+   * Stores the loop's next step together with its round and message. `next` reaches the in-memory loop only once
+   * all three are stored: a failed save is followed by `block()`, which stores the loop, and it must never point
+   * at a round or message that does not exist.
+   */
+  private async saveCoordinatorCheckpoint(p: LoopProject, next: Partial<Pick<LoopProject, 'currentRoundId' | 'phase' | 'corrections'>>, round: LoopRound, turn: ChatTurn): Promise<void> {
+    this.stampProject(p);
+    await this.d.repo.putCoordinatorCheckpoint({ ...p, ...next }, round, turn);
+    Object.assign(p, next);
+    this.d.emit?.(p);
+  }
+
   private async save(p: LoopProject): Promise<void> {
+    this.stampProject(p);
+    await this.d.repo.putProject(p);
+    this.d.emit?.(p);
+  }
+
+  private stampProject(p: LoopProject): void {
     // A step that was running when the stop was requested keeps the stored intent (#265).
     if (this.stops.requested(p.id)) p.stopRequestedAt ??= this.now();
     p.updatedAt = this.now();
-    await this.d.repo.putProject(p);
-    this.d.emit?.(p);
   }
 
   /**

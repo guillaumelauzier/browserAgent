@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
 import { freeStaleBinding } from '../../src/research/loop/durability';
+import type { RegistryStore } from '../../src/research/orchestration/RegistryStore';
 import { MemoryLeaseStore } from '../../src/research/orchestration/leases';
 import { conversationKeyOf, createProject, type RegistryProject } from '../../src/research/orchestration/registry';
 import { DEFAULT_SCHEDULER_CONFIG } from '../../src/research/orchestration/scheduler';
@@ -21,7 +22,7 @@ const finished = async (h: Fixture, id: string) => {
   return d.assignments.length === 8 && d.assignments.every((a) => a.status === 'completed') && d.turns.some((t) => t.kind === 'next' && t.state !== 'pending');
 };
 /** An archived project that leased `url` before, and released it. */
-async function leasedBefore(h: Pick<Fixture, 'clock' | 'registry' | 'deps'>, url: string) {
+async function leasedBefore(h: Pick<Fixture, 'clock' | 'deps'> & { registry: RegistryStore }, url: string) {
   const key = conversationKeyOf(url)!;
   const now = h.clock.now();
   const old = createProject({ id: 'prj-old', name: 'Project Z', coordinatorUrl: chatgptUrl('old-coord-1'), researchers: roster(1, 1, 'old'), drive: {} }, T0, seqRandom('oldx'));

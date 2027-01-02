@@ -140,7 +140,7 @@ Until every project on the worksheet has the setting, all of them are held befor
 
 ### 8. Link the pool to a loop, then start
 
-1. Loop page → **New loop**. Enter a **Project name** and the pool's coordinator link as **Coordinator URL**, then **Create**. Untick **Continue automatically** for the pilot (one wave per click).
+1. Loop page → **New loop**. Choose **Structured (extension protocol)** for the coordinator receipt workflow. Enter a **Project name** and the pool's coordinator link as **Coordinator URL**, then **Create**. Untick **Continue automatically** for the pilot (one wave per click).
 2. **Initialize project** sends the coordinator one setup message. Review what it proposes and accept it with **Use this configuration**.
 3. On the dashboard's **Researcher pool** card, choose the pool and **Link to researcher pool**. Linking works only between waves, and only to a pool whose active coordinator is this loop's coordinator and which has a Drive folder, a register and at least one enabled researcher.
 4. The session tabs open (preference on), or press **Open sessions**. The card shows each session's state: **Tab open**, **No tab** or **Needs attention**.
@@ -166,7 +166,7 @@ One wave:
 3. **Dispatch**: the loop takes a Drive baseline, then sends each assignment to its researcher's own conversation, one message at a time per conversation, under a lease. Two projects never share a conversation.
 4. **Monitoring**: the loop waits for each reply to finish, reads the delivery receipt, then checks the document in Drive (section 7). For a linked pool, the Drive changes feed only chooses which deliveries to read now: the pool card's **Drive check** line shows `full` (every due delivery read, with the reason, e.g. "every 5th check") or `hint` (only the deliveries whose folder changed; the others are read again at the latest on the 5th check and are never timed out by a hint). **Verify Drive** always reads every open delivery. Fixture-tested only; not live-certified.
 5. **Receipts**: when every required document is verified, the loop sends the IDs-only receipts to the coordinator.
-6. **Register gate**: the loop reads the register. When the gate opens, the round is complete. The next "Next" is sent only when you ask (**Request Next manually** or **Start**), or automatically in continuous mode within its limit.
+6. **Register gate**: the loop reads the register. When the gate opens, the round is complete. The next "Next" is sent only when you ask (**Request Next manually** or **Start**), or automatically in continuous mode within its limit. Before typing it, the loop rechecks the previous wave’s verified files and register. If either has changed, repair the existing evidence and select **Resume**.
 
 The loop **holds** and waits for you, with the reason on the dashboard and a "!" on the toolbar icon, when:
 
