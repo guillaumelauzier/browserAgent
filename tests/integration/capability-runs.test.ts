@@ -1,6 +1,6 @@
 /** Capability runs (#370): plan, start, progress, pause, restart, refusals and comparison. Synthetic projects and pages. */
 import { readFileSync } from 'node:fs';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { areaOf } from '../../src/capabilities/quickSmoke';
 import { CapabilityStore, KEEP_RUNS } from '../../src/capabilities/store';
 import { AgentError } from '../../src/shared/types/results';
@@ -81,9 +81,10 @@ describe('running', () => {
     expect(stored).not.toMatch(/person@|example\.test|Synthetic alpha/);
     const plan = (await w.service.plans(w.ids.alpha)).find((p) => p.id === ref.planId)!;
     expect(plan).toMatchObject({ status: 'finished', tabIds: [], used: { pages: 2, actions: 2, modelCalls: 0 } });
-    await new Promise((r) => setTimeout(r, 80));
-    expect(w.views.at(-1)).toMatchObject({ planId: ref.planId, status: 'finished' });
-    expect(w.alarms.at(-1)).toBeUndefined();
+    await vi.waitFor(() => {
+      expect(w.views.at(-1)).toMatchObject({ planId: ref.planId, status: 'finished' });
+      expect(w.alarms.at(-1)).toBeUndefined();
+    });
   });
 
   it('stops when the site shows another account in the middle, and findings name the role, not the account', async () => {
@@ -279,17 +280,28 @@ describe('worker restart', () => {
 
   it('closes a run whose last page was done when the worker stopped, and shows its working time', async () => {
     const end = w.service.end.bind(w.service);
+    const finalization = gate();
     // The first worker stops here: the end is never noted.
-    w.service.end = () => new Promise(() => undefined);
+    w.service.end = () => {
+      finalization.open();
+      return new Promise(() => undefined);
+    };
     const { ref } = await w.review();
-    await w.runs.start(ref, 1);
-    expect(await w.until(ref.planId, over)).toMatchObject({ status: 'finished', activeMs: 4_000 });
-    w.service.end = end;
-    // As stored in the worst case: before the end was written at all.
-    await new CapabilityStore(w.area).patch(ref.planId, (m) => void delete m.endedAt);
+    try {
+      await w.runs.start(ref, 1);
+      await finalization.promise;
+      const finalizing = await w.until(ref.planId, (v) => v.finalizing === true && v.report?.saved === true);
+      expect(finalizing).toMatchObject({ status: 'running', activeMs: 4_000, items: [{ state: 'completed' }] });
+      expect(finalizing.endedAt).toBeUndefined();
+      expect(await codeOf(w.service.remove(w.ids.alpha))).toBe('INVALID_STATE');
+    } finally {
+      w.service.end = end;
+    }
     const next = w.create();
     await next.wake();
-    expect(await w.get(ref.planId, next)).toMatchObject({ status: 'finished', activeMs: 4_000, endedAt: expect.any(Number) });
+    const finished = await w.get(ref.planId, next);
+    expect(finished).toMatchObject({ status: 'finished', activeMs: 4_000, endedAt: expect.any(Number) });
+    expect(finished.finalizing).toBeUndefined();
     expect((await w.service.plans(w.ids.alpha)).find((p) => p.id === ref.planId)).toMatchObject({ status: 'finished', tabIds: [] });
     expect(w.visits).toHaveLength(1);
   });

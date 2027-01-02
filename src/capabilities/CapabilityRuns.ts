@@ -94,6 +94,7 @@ export class CapabilityRuns {
   private queue: Promise<unknown> = Promise.resolve();
   private restored: Promise<void> | undefined;
   private readonly pendingViews = new Set<string>();
+  private readonly changedViews = new Set<string>();
   /** When each run needs the worker again. */
   private readonly wakes = new Map<string, number>();
   /** Runs that would go on by themselves, and the other work they wait for. */
@@ -525,13 +526,19 @@ export class CapabilityRuns {
     };
   }
 
-  /** Several steps close together are shown once. */
+  /** Coalesce nearby steps and publish each run's views in order. */
   private show(planId: string): void {
-    if (this.pendingViews.has(planId)) return;
+    if (this.pendingViews.has(planId)) {
+      this.changedViews.add(planId);
+      return;
+    }
     this.pendingViews.add(planId);
     setTimeout(() => {
-      this.pendingViews.delete(planId);
-      void this.latest(planId).then(this.d.emit).catch(() => undefined);
+      this.changedViews.delete(planId);
+      void this.latest(planId).then(this.d.emit).catch(() => undefined).finally(() => {
+        this.pendingViews.delete(planId);
+        if (this.changedViews.delete(planId)) this.show(planId);
+      });
     }, 50);
   }
 
