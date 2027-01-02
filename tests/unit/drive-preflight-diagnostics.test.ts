@@ -42,6 +42,7 @@ describe('Drive destination authorization', () => {
     ['AUTH_REQUIRED', { kind: 'disconnected' }, 'auth', 'explicitly disconnected'],
     ['AUTH_REQUIRED', { kind: 'not_signed_in' }, 'auth', 'silent sign-in'],
     ['AUTH_REQUIRED', { kind: 'session_expired' }, 'auth', 'silent sign-in'],
+    ['AUTH_REQUIRED', { status: 401, kind: 'auth_revoked' }, 'auth', 'DRIVE_AUTH_REVOKED'],
     ['NOT_FOUND', { status: 404 }, 'missing', 'was not found'],
   ] as const)('classifies %s %j safely', (code, details, reason, message) => {
     expect(driveAccessDiagnostic(code, details, 'The folder')).toMatchObject({ reason, message: expect.stringContaining(message) });
@@ -51,6 +52,24 @@ describe('Drive destination authorization', () => {
     const meta = { fileMeta: vi.fn(async () => { throw new AgentError('DATA_SOURCE_ERROR', 'PRIVATE_TEST_VALUE', false, { status: 403, reason: 'PRIVATE_TEST_REASON' }); }), listFolder: vi.fn(async () => []) };
     const result = await new DrivePublicationVerifier(meta).checkFolder(folder.id);
     expect(result).toMatchObject({ ok: false, reason: 'denied' });
+    expect(JSON.stringify(result)).not.toContain('PRIVATE_TEST');
+  });
+
+  it('does not substitute a similarly named file after permission to the reported document was denied', async () => {
+    const meta = {
+      fileMeta: vi.fn(async () => { throw new AgentError('DATA_SOURCE_ERROR', 'PRIVATE_TEST_VALUE', false, { status: 403 }); }),
+      listFolder: vi.fn(async () => [{ id: 'OtherSyntheticDoc', name: 'Research report' }]),
+    };
+    const v = new DrivePublicationVerifier(meta);
+    const result = await v.verify({
+      assignment: { agent: 'perplexity', researchId: 'SYN-W1', expectedFile: 'Research report', driveFolderId: folder.id },
+      report: { status: 'published', fileId: 'PrivateSyntheticDoc', agent: 'perplexity', researchId: 'SYN-W1' },
+      notBefore: 1,
+      settings: { mode: 'metadata', minChars: 0, publicationTimeoutMs: 60_000 },
+      claimed: [],
+    });
+    expect(result).toMatchObject({ status: 'error', auth: false, message: expect.stringContaining('permission denied') });
+    expect(meta.listFolder).not.toHaveBeenCalled();
     expect(JSON.stringify(result)).not.toContain('PRIVATE_TEST');
   });
 });

@@ -71,6 +71,22 @@ const run = (port: PlaywrightPort, req: Partial<VisualRunRequest>, extra: Partia
 const problems = (r: VisualReport) => r.results.filter((x) => x.outcome === 'fail' || x.outcome === 'uncertain');
 const short = (r: VisualReport) => problems(r).map((x) => `${x.configId} ${x.outcome} ${x.checkId} ${x.elements?.[0]?.selector ?? ''}`).sort();
 
+test('a visible description list cannot hide a whole row in non-scrollable overflow', async ({ context }) => {
+  const html = (overflow: string) => `<!doctype html><meta charset="utf-8"><style>
+    body { font: 16px/24px sans-serif } dl, dd { margin: 0 }
+    .summary { height: 48px; overflow-y: ${overflow} }
+    .parked { height: 24px; overflow: hidden }
+  </style>
+  <div class="summary"><dl><dt>Class</dt><dd>Ceramics</dd><dt id="address-label">Address</dt><dd id="address">Ash Lane</dd></dl></div>
+  <div class="parked">Coming soon<dl><dt>Class</dt><dd>Printmaking</dd></dl></div>`;
+  for (const [overflow, expected] of [['hidden', ['#address', '#address-label']], ['auto', []]] as const) {
+    const { page, port } = await show(context, 'description-list', html(overflow));
+    const report = await run(port, {});
+    expect(problems(report).filter((r) => r.checkId === 'visual.clipped' && r.outcome === 'fail').map((r) => r.elements?.[0]?.selector).sort()).toEqual(expected);
+    await page.close();
+  }
+});
+
 for (const set of [{ name: 'seeded', pairs: PAIRS, plain: LOOKALIKES }, { name: 'held-out', pairs: HELD_OUT, plain: HELD_OUT_LOOKALIKES }]) test(`${set.name} set: every defect is found, no look-alike is reported, and five runs agree`, async ({ context }) => {
   test.setTimeout(240_000);
   let [tp, fp, fn, unstable] = [0, 0, 0, 0];

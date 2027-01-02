@@ -166,7 +166,11 @@ describe('coordinator import feedback', () => {
     el.dispatchEvent(new Event('input', { bubbles: true }));
   });
 
-  it.each([false, true])('offers Drive recovery without starting or importing again (adopted=%s)', async adopted => {
+  it.each([
+    [false, 'oauth_window', 'Google sign-in page failed to load'],
+    [true, 'oauth_window', 'Google sign-in page failed to load'],
+    [true, 'oauth_window_create', 'Chrome could not open sign-in'],
+  ] as const)('offers Drive recovery without starting or importing again (adopted=%s, cause=%s)', async (adopted, kind, message) => {
     const h = await showHeldImport();
     const v = await h.engine.view(h.id);
     await h.engine.importReply(h.id, { expectedUpdatedAt: v.project.updatedAt, registryRevision: v.importPoolRevision!, reply: waveReply(1) });
@@ -178,7 +182,7 @@ describe('coordinator import feedback', () => {
       if (req.type === 'loopGet') return h.engine.view(h.id);
       if (req.type === 'loopDriveStatus') return status;
       if (req.type === 'loopDriveConnect') {
-        if (!req.freshConsent) throw new AgentError('AUTH_REQUIRED', 'Private fixture error', true, { kind: 'oauth_window' });
+        if (!req.freshConsent) throw new AgentError('AUTH_REQUIRED', 'Private fixture error', true, { kind });
         h.drive.failures.clear();
         return { ...status, metadata: true, content: true };
       }
@@ -190,7 +194,8 @@ describe('coordinator import feedback', () => {
     expect(host.textContent).toContain('Eight approved prompts are saved');
     expect(host.textContent).not.toContain('Import unavailable');
     await click('Reconnect Google Drive');
-    expect(host.textContent).toContain('Google window failed to load');
+    expect(host.textContent).toContain(message);
+    expect(host.textContent).toContain(`(${kind})`);
     expect(host.textContent).not.toContain('Private fixture error');
     expect(host.textContent).toContain(status.redirectUrl);
     await click('Choose account and review Drive consent');

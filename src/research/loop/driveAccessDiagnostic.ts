@@ -5,6 +5,15 @@ export function driveAccessDiagnostic(code: string, details: Record<string, unkn
   const kind = details?.kind;
   const reason = details?.reason;
   const status = details?.status ?? details?.httpStatus;
+  if (kind === 'drive_file_identity') {
+    return { reason: 'error', message: '[DRIVE_FILE_IDENTITY] Google returned metadata for a different or unidentified file. Check the original document link before retrying.' };
+  }
+  if (kind === 'drive_export_html') {
+    return { reason: 'denied', message: '[DRIVE_EXPORT_UNVERIFIED] Google returned a page instead of document text. Check that the bound account can open and export the original document.' };
+  }
+  if (kind === 'auth_revoked' || status === 401) {
+    return { reason: 'auth', message: '[DRIVE_AUTH_REVOKED] Google rejected the current authorization. Use Resolve Google Drive access to reconnect the bound account, then verify the destination again.' };
+  }
   if (kind === 'not_configured') {
     return { reason: 'auth', message: 'Google sign-in is not configured in this build. Check Settings → Google account and the OAuth client configuration.' };
   }
@@ -35,7 +44,7 @@ export function driveAccessDiagnostic(code: string, details: Record<string, unkn
   if (kind === 'rate_limit' || status === 429) {
     return { reason: 'error', message: 'Google Drive is limiting requests. Wait a minute, then try again.' };
   }
-  if (code === 'AUTH_REQUIRED' || status === 401) {
+  if (code === 'AUTH_REQUIRED') {
     return { reason: 'auth', message: 'Connect Google Drive (Research loop → Google Drive) so documents can be checked.' };
   }
   if (code === 'NOT_FOUND' || status === 404) {

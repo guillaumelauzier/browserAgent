@@ -1,0 +1,2160 @@
+[
+  {
+    "schemaVersion": 1,
+    "id": "cedar-library-browse-rooms-en",
+    "name": "Browse study rooms and check for an existing reservation",
+    "version": 1,
+    "start": "{{baseUrl}}/app/en/rooms",
+    "steps": [
+      {
+        "id": "switch-room-guide-language",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "Français" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Les salles sont disponibles pour des séances d’étude d’une heure aujourd’hui."
+          },
+          {
+            "kind": "element",
+            "target": { "role": "combobox", "name": "Heure de début" }
+          }
+        ]
+      },
+      {
+        "id": "go-back",
+        "action": {
+          "type": "back"
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Rooms are available for one-hour study sessions today."
+          },
+          {
+            "kind": "element",
+            "target": { "role": "combobox", "name": "Start time" }
+          },
+          {
+            "kind": "element",
+            "target": { "role": "radio", "name": "Maple Room Four seats · group study" }
+          }
+        ],
+        "covers": [
+          "back_forward"
+        ]
+      },
+      {
+        "id": "open-reservation",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "View your reservation" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "There is no room reservation yet."
+          },
+          {
+            "kind": "text",
+            "contains": "CDR-206",
+            "absent": true
+          }
+        ],
+        "covers": [
+          "empty"
+        ]
+      }
+    ],
+    "goal": {
+      "description": "The room choices have localized labels and the reservation page shows its empty state.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "There is no room reservation yet."
+        },
+        {
+          "kind": "text",
+          "contains": "CDR-206",
+          "absent": true
+        }
+      ]
+    },
+    "budgetMs": 45000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "cedar-library-browse-rooms-fr",
+    "name": "Consulter les salles d’étude et vérifier si une réservation existe",
+    "version": 1,
+    "start": "{{baseUrl}}/app/fr/rooms",
+    "steps": [
+      {
+        "id": "switch-room-guide-language",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "English" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Rooms are available for one-hour study sessions today."
+          },
+          {
+            "kind": "element",
+            "target": { "role": "combobox", "name": "Start time" }
+          }
+        ]
+      },
+      {
+        "id": "go-back",
+        "action": {
+          "type": "back"
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Les salles sont disponibles pour des séances d’étude d’une heure aujourd’hui."
+          },
+          {
+            "kind": "element",
+            "target": { "role": "combobox", "name": "Heure de début" }
+          },
+          {
+            "kind": "element",
+            "target": { "role": "radio", "name": "Salle Érable Quatre places · étude en groupe" }
+          }
+        ],
+        "covers": [
+          "back_forward"
+        ]
+      },
+      {
+        "id": "open-reservation",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "Voir votre réservation" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Vous n’avez pas encore de réservation de salle."
+          },
+          {
+            "kind": "text",
+            "contains": "CDR-206",
+            "absent": true
+          }
+        ],
+        "covers": [
+          "empty"
+        ]
+      }
+    ],
+    "goal": {
+      "description": "Les choix de salle sont traduits et la page de réservation affiche son état vide.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Vous n’avez pas encore de réservation de salle."
+        },
+        {
+          "kind": "text",
+          "contains": "CDR-206",
+          "absent": true
+        }
+      ]
+    },
+    "budgetMs": 45000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "cedar-library-reserve-room-en",
+    "name": "Reserve a group study room and retrieve the booking",
+    "version": 1,
+    "start": "{{baseUrl}}/app/en/rooms",
+    "steps": [
+      {
+        "id": "check-current-reservation",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "View your reservation" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "There is no room reservation yet."
+          },
+          {
+            "kind": "text",
+            "contains": "CDR-206",
+            "absent": true
+          }
+        ],
+        "covers": [
+          "empty"
+        ]
+      },
+      {
+        "id": "go-back",
+        "action": {
+          "type": "back"
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": { "role": "combobox", "name": "Start time" }
+          },
+          {
+            "kind": "element",
+            "target": { "role": "radio", "name": "Maple Room Four seats · group study" }
+          }
+        ],
+        "covers": [
+          "back_forward"
+        ]
+      },
+      {
+        "id": "choose-group-room",
+        "action": {
+          "type": "check",
+          "target": { "role": "radio", "name": "Maple Room Four seats · group study" },
+          "checked": true
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": { "role": "radio", "name": "Maple Room Four seats · group study" },
+            "checked": true
+          }
+        ]
+      },
+      {
+        "id": "choose-start-time",
+        "action": {
+          "type": "select",
+          "target": { "label": "Start time" },
+          "value": "11:30"
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": { "role": "combobox", "name": "Start time" },
+            "value": "11:30"
+          }
+        ]
+      },
+      {
+        "id": "reserve-room",
+        "action": {
+          "type": "click",
+          "target": { "role": "button", "name": "Reserve room" }
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Room reserved. Confirmation CDR-206."
+          }
+        ]
+      }
+    ],
+    "goal": {
+      "description": "The confirmation identifies the reserved room and selected start time.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Room reserved. Confirmation CDR-206."
+        }
+      ],
+      "readBack": {
+        "via": {
+          "url": "{{baseUrl}}/app/en/reservation"
+        },
+        "checks": [
+          {
+            "kind": "text",
+            "contains": "CDR-206",
+            "count": 1
+          },
+          {
+            "kind": "text",
+            "contains": "Maple Room"
+          },
+          {
+            "kind": "text",
+            "contains": "11:30"
+          },
+          {
+            "kind": "text",
+            "contains": "There is no room reservation yet.",
+            "absent": true
+          }
+        ]
+      }
+    },
+    "budgetMs": 45000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "cedar-library-reserve-room-fr",
+    "name": "Réserver une salle d’étude en groupe et consulter la réservation",
+    "version": 1,
+    "start": "{{baseUrl}}/app/fr/rooms",
+    "steps": [
+      {
+        "id": "check-current-reservation",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "Voir votre réservation" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Vous n’avez pas encore de réservation de salle."
+          },
+          {
+            "kind": "text",
+            "contains": "CDR-206",
+            "absent": true
+          }
+        ],
+        "covers": [
+          "empty"
+        ]
+      },
+      {
+        "id": "go-back",
+        "action": {
+          "type": "back"
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": { "role": "combobox", "name": "Heure de début" }
+          },
+          {
+            "kind": "element",
+            "target": { "role": "radio", "name": "Salle Érable Quatre places · étude en groupe" }
+          }
+        ],
+        "covers": [
+          "back_forward"
+        ]
+      },
+      {
+        "id": "choose-group-room",
+        "action": {
+          "type": "check",
+          "target": { "role": "radio", "name": "Salle Érable Quatre places · étude en groupe" },
+          "checked": true
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": { "role": "radio", "name": "Salle Érable Quatre places · étude en groupe" },
+            "checked": true
+          }
+        ]
+      },
+      {
+        "id": "choose-start-time",
+        "action": {
+          "type": "select",
+          "target": { "label": "Heure de début" },
+          "value": "14:00"
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": { "role": "combobox", "name": "Heure de début" },
+            "value": "14:00"
+          }
+        ]
+      },
+      {
+        "id": "reserve-room",
+        "action": {
+          "type": "click",
+          "target": { "role": "button", "name": "Réserver la salle" }
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Salle réservée. Confirmation CDR-206."
+          }
+        ]
+      }
+    ],
+    "goal": {
+      "description": "La confirmation indique la salle réservée et l’heure de début choisie.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Salle réservée. Confirmation CDR-206."
+        }
+      ],
+      "readBack": {
+        "via": {
+          "url": "{{baseUrl}}/app/fr/reservation"
+        },
+        "checks": [
+          {
+            "kind": "text",
+            "contains": "CDR-206",
+            "count": 1
+          },
+          {
+            "kind": "text",
+            "contains": "Salle Érable"
+          },
+          {
+            "kind": "text",
+            "contains": "14 h 00"
+          },
+          {
+            "kind": "text",
+            "contains": "Vous n’avez pas encore de réservation de salle.",
+            "absent": true
+          }
+        ]
+      }
+    },
+    "budgetMs": 45000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "harbor-transit-activate-day-pass-en",
+    "name": "Activate a local day pass and read it in the wallet",
+    "version": 1,
+    "start": "{{baseUrl}}/app/en/passes",
+    "steps": [
+      {
+        "id": "check-wallet-before-activation",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "Open the pass wallet" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "No active day pass."
+          }
+        ],
+        "covers": [
+          "empty"
+        ]
+      },
+      {
+        "id": "go-back",
+        "action": {
+          "type": "back"
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": { "role": "button", "name": "Activate day pass" }
+          }
+        ],
+        "covers": [
+          "back_forward"
+        ]
+      },
+      {
+        "id": "activate-local-pass",
+        "action": {
+          "type": "click",
+          "target": { "role": "button", "name": "Activate day pass" }
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Day pass activated."
+          }
+        ]
+      }
+    ],
+    "goal": {
+      "description": "The wallet stores one active local pass with its pass code.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Day pass activated."
+        }
+      ],
+      "readBack": {
+        "via": {
+          "url": "{{baseUrl}}/app/en/wallet"
+        },
+        "checks": [
+          {
+            "kind": "text",
+            "contains": "Pass code"
+          },
+          {
+            "kind": "text",
+            "contains": "HT-482",
+            "count": 1
+          },
+          {
+            "kind": "text",
+            "contains": "Active"
+          },
+          {
+            "kind": "text",
+            "contains": "No active day pass.",
+            "absent": true
+          }
+        ]
+      }
+    },
+    "budgetMs": 45000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "harbor-transit-activate-day-pass-fr",
+    "name": "Activer un titre journalier local et le vérifier dans le portefeuille",
+    "version": 1,
+    "start": "{{baseUrl}}/app/fr/passes",
+    "steps": [
+      {
+        "id": "check-wallet-before-activation",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "Ouvrir le portefeuille" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Aucun titre journalier actif."
+          }
+        ],
+        "covers": [
+          "empty"
+        ]
+      },
+      {
+        "id": "go-back",
+        "action": {
+          "type": "back"
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": { "role": "button", "name": "Activer le titre journalier" }
+          }
+        ],
+        "covers": [
+          "back_forward"
+        ]
+      },
+      {
+        "id": "activate-local-pass",
+        "action": {
+          "type": "click",
+          "target": { "role": "button", "name": "Activer le titre journalier" }
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Titre journalier activé."
+          }
+        ]
+      }
+    ],
+    "goal": {
+      "description": "Le portefeuille contient un seul titre local actif avec son code.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Titre journalier activé."
+        }
+      ],
+      "readBack": {
+        "via": {
+          "url": "{{baseUrl}}/app/fr/wallet"
+        },
+        "checks": [
+          {
+            "kind": "text",
+            "contains": "Code du titre"
+          },
+          {
+            "kind": "text",
+            "contains": "HT-482",
+            "count": 1
+          },
+          {
+            "kind": "text",
+            "contains": "Actif"
+          },
+          {
+            "kind": "text",
+            "contains": "Aucun titre journalier actif.",
+            "absent": true
+          }
+        ]
+      }
+    },
+    "budgetMs": 45000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "harbor-transit-read-shuttle-schedule-en",
+    "name": "Check the weekday shuttle schedule in the pass wallet",
+    "version": 1,
+    "start": "{{baseUrl}}/app/en/passes",
+    "steps": [
+      {
+        "id": "open-pass-wallet",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "Open the pass wallet" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Shuttle route S2"
+          },
+          {
+            "kind": "text",
+            "contains": "Monday through Friday"
+          }
+        ]
+      },
+      {
+        "id": "switch-wallet-language",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "Français" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Ligne de navette S2"
+          },
+          {
+            "kind": "text",
+            "contains": "Du lundi au vendredi"
+          }
+        ]
+      },
+      {
+        "id": "go-back",
+        "action": {
+          "type": "back"
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Shuttle route S2"
+          },
+          {
+            "kind": "text",
+            "contains": "Monday through Friday"
+          }
+        ],
+        "covers": [
+          "back_forward"
+        ]
+      }
+    ],
+    "goal": {
+      "description": "The wallet shows the S2 weekday schedule after changing language and returning.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Shuttle route S2"
+        },
+        {
+          "kind": "text",
+          "contains": "Monday through Friday"
+        }
+      ]
+    },
+    "budgetMs": 45000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "harbor-transit-read-shuttle-schedule-fr",
+    "name": "Consulter les horaires de semaine de la navette dans le portefeuille",
+    "version": 1,
+    "start": "{{baseUrl}}/app/fr/passes",
+    "steps": [
+      {
+        "id": "open-pass-wallet",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "Ouvrir le portefeuille" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Ligne de navette S2"
+          },
+          {
+            "kind": "text",
+            "contains": "Du lundi au vendredi"
+          }
+        ]
+      },
+      {
+        "id": "switch-wallet-language",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "English" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Shuttle route S2"
+          },
+          {
+            "kind": "text",
+            "contains": "Monday through Friday"
+          }
+        ]
+      },
+      {
+        "id": "go-back",
+        "action": {
+          "type": "back"
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Ligne de navette S2"
+          },
+          {
+            "kind": "text",
+            "contains": "Du lundi au vendredi"
+          }
+        ],
+        "covers": [
+          "back_forward"
+        ]
+      }
+    ],
+    "goal": {
+      "description": "Les horaires de semaine de la ligne S2 restent accessibles après un aller-retour entre les langues.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Ligne de navette S2"
+        },
+        {
+          "kind": "text",
+          "contains": "Du lundi au vendredi"
+        }
+      ]
+    },
+    "budgetMs": 45000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "kiln-workshop-browse-as-guest-en",
+    "name": "Browse workshop times and check guest access to enrollment details",
+    "version": 1,
+    "start": "{{baseUrl}}/app/en/enrollment",
+    "steps": [
+      {
+        "id": "open-workshop-list",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "Workshops" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Wheel Throwing · Saturday at 10:00 · beginner"
+          },
+          {
+            "kind": "text",
+            "contains": "Glaze Lab · Sunday at 13:30 · beginner"
+          },
+          {
+            "kind": "element",
+            "target": { "role": "button", "name": "Enroll in class" },
+            "absent": true
+          }
+        ]
+      },
+      {
+        "id": "check-enrollment-access",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "Your enrollment" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Sign in as a member using the button in the header."
+          },
+          {
+            "kind": "element",
+            "target": { "role": "button", "name": "Sign in as member" }
+          },
+          {
+            "kind": "text",
+            "contains": "Studio entrance on Ash Lane",
+            "absent": true
+          }
+        ],
+        "covers": [
+          "denied"
+        ]
+      }
+    ],
+    "goal": {
+      "description": "A guest can read the class times and sees the sign-in prompt on the enrollment page.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Sign in as a member using the button in the header."
+        },
+        {
+          "kind": "element",
+          "target": { "role": "button", "name": "Sign in as member" }
+        },
+        {
+          "kind": "text",
+          "contains": "Studio entrance on Ash Lane",
+          "absent": true
+        }
+      ]
+    },
+    "budgetMs": 45000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "kiln-workshop-browse-as-guest-fr",
+    "name": "Consulter les horaires des cours et vérifier l’accès à l’inscription sans compte",
+    "version": 1,
+    "start": "{{baseUrl}}/app/fr/enrollment",
+    "steps": [
+      {
+        "id": "open-workshop-list",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "Ateliers" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Tournage · Samedi à 10 h · initiation"
+          },
+          {
+            "kind": "text",
+            "contains": "Atelier d’émaux · Dimanche à 13 h 30 · initiation"
+          },
+          {
+            "kind": "element",
+            "target": { "role": "button", "name": "S’inscrire au cours" },
+            "absent": true
+          }
+        ]
+      },
+      {
+        "id": "check-enrollment-access",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "Votre inscription" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Connectez-vous comme membre avec le bouton dans l’en-tête."
+          },
+          {
+            "kind": "element",
+            "target": { "role": "button", "name": "Se connecter comme membre" }
+          },
+          {
+            "kind": "text",
+            "contains": "Entrée de l’atelier, allée Ash",
+            "absent": true
+          }
+        ],
+        "covers": [
+          "denied"
+        ]
+      }
+    ],
+    "goal": {
+      "description": "Un visiteur peut consulter les horaires et voit l’invitation à se connecter sur la page d’inscription.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Connectez-vous comme membre avec le bouton dans l’en-tête."
+        },
+        {
+          "kind": "element",
+          "target": { "role": "button", "name": "Se connecter comme membre" }
+        },
+        {
+          "kind": "text",
+          "contains": "Entrée de l’atelier, allée Ash",
+          "absent": true
+        }
+      ]
+    },
+    "budgetMs": 45000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "kiln-workshop-enroll-glaze-lab-en",
+    "name": "Enroll in Glaze Lab and retrieve the class details",
+    "version": 1,
+    "role": "Demo Member",
+    "start": "{{baseUrl}}/app/en/workshops",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Member session"
+      }
+    ],
+    "steps": [
+      {
+        "id": "check-current-enrollment",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "See your enrollment" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "You do not have an enrollment yet."
+          }
+        ],
+        "covers": [
+          "empty"
+        ]
+      },
+      {
+        "id": "go-back",
+        "action": {
+          "type": "back"
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": { "role": "radio", "name": "Glaze Lab Sunday at 13:30 · beginner" }
+          },
+          {
+            "kind": "element",
+            "target": { "role": "button", "name": "Enroll in class" }
+          }
+        ],
+        "covers": [
+          "back_forward"
+        ]
+      },
+      {
+        "id": "choose-glaze-class",
+        "action": {
+          "type": "check",
+          "target": { "role": "radio", "name": "Glaze Lab Sunday at 13:30 · beginner" },
+          "checked": true
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": { "role": "radio", "name": "Glaze Lab Sunday at 13:30 · beginner" },
+            "checked": true
+          }
+        ]
+      },
+      {
+        "id": "enroll-in-class",
+        "action": {
+          "type": "click",
+          "target": { "role": "button", "name": "Enroll in class" }
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Enrollment saved."
+          }
+        ]
+      }
+    ],
+    "goal": {
+      "description": "The member’s enrollment shows the chosen class, schedule and studio address.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Enrollment saved."
+        }
+      ],
+      "readBack": {
+        "via": {
+          "url": "{{baseUrl}}/app/en/enrollment"
+        },
+        "checks": [
+          {
+            "kind": "text",
+            "contains": "Glaze Lab",
+            "count": 1
+          },
+          {
+            "kind": "text",
+            "contains": "Sunday at 13:30 · beginner"
+          },
+          {
+            "kind": "text",
+            "contains": "Studio entrance on Ash Lane"
+          },
+          {
+            "kind": "text",
+            "contains": "You do not have an enrollment yet.",
+            "absent": true
+          }
+        ]
+      }
+    },
+    "budgetMs": 45000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "kiln-workshop-enroll-glaze-lab-fr",
+    "name": "S’inscrire à l’atelier d’émaux et consulter les détails du cours",
+    "version": 1,
+    "role": "Demo Member",
+    "start": "{{baseUrl}}/app/fr/workshops",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Session membre"
+      }
+    ],
+    "steps": [
+      {
+        "id": "check-current-enrollment",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "Voir votre inscription" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Vous n’avez pas encore d’inscription."
+          }
+        ],
+        "covers": [
+          "empty"
+        ]
+      },
+      {
+        "id": "go-back",
+        "action": {
+          "type": "back"
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": { "role": "radio", "name": "Atelier d’émaux Dimanche à 13 h 30 · initiation" }
+          },
+          {
+            "kind": "element",
+            "target": { "role": "button", "name": "S’inscrire au cours" }
+          }
+        ],
+        "covers": [
+          "back_forward"
+        ]
+      },
+      {
+        "id": "choose-glaze-class",
+        "action": {
+          "type": "check",
+          "target": { "role": "radio", "name": "Atelier d’émaux Dimanche à 13 h 30 · initiation" },
+          "checked": true
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": { "role": "radio", "name": "Atelier d’émaux Dimanche à 13 h 30 · initiation" },
+            "checked": true
+          }
+        ]
+      },
+      {
+        "id": "enroll-in-class",
+        "action": {
+          "type": "click",
+          "target": { "role": "button", "name": "S’inscrire au cours" }
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Inscription enregistrée."
+          }
+        ]
+      }
+    ],
+    "goal": {
+      "description": "L’inscription du membre indique le cours choisi, son horaire et l’adresse de l’atelier.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Inscription enregistrée."
+        }
+      ],
+      "readBack": {
+        "via": {
+          "url": "{{baseUrl}}/app/fr/enrollment"
+        },
+        "checks": [
+          {
+            "kind": "text",
+            "contains": "Atelier d’émaux",
+            "count": 1
+          },
+          {
+            "kind": "text",
+            "contains": "Dimanche à 13 h 30 · initiation"
+          },
+          {
+            "kind": "text",
+            "contains": "Entrée de l’atelier, allée Ash"
+          },
+          {
+            "kind": "text",
+            "contains": "Vous n’avez pas encore d’inscription.",
+            "absent": true
+          }
+        ]
+      }
+    },
+    "budgetMs": 45000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "lumen-repairs-read-existing-ticket-en",
+    "name": "Look up the status of an existing desk lamp repair",
+    "version": 1,
+    "start": "{{baseUrl}}/app/en/estimate",
+    "steps": [
+      {
+        "id": "open-ticket-list",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "View repair tickets" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Ticket LR-104",
+            "count": 1
+          },
+          {
+            "kind": "text",
+            "contains": "Desk lamp"
+          },
+          {
+            "kind": "text",
+            "contains": "The intake team has received this request."
+          }
+        ]
+      },
+      {
+        "id": "go-back",
+        "action": {
+          "type": "back"
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": { "role": "combobox", "name": "Appliance" }
+          },
+          {
+            "kind": "element",
+            "target": { "role": "button", "name": "Send request" }
+          }
+        ],
+        "covers": [
+          "back_forward"
+        ]
+      },
+      {
+        "id": "go-forward",
+        "action": {
+          "type": "forward"
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Ticket LR-104",
+            "count": 1
+          },
+          {
+            "kind": "text",
+            "contains": "Desk lamp"
+          },
+          {
+            "kind": "text",
+            "contains": "The intake team has received this request."
+          }
+        ],
+        "covers": [
+          "back_forward"
+        ]
+      }
+    ],
+    "goal": {
+      "description": "The existing desk lamp ticket can be found again using browser history.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Ticket LR-104",
+          "count": 1
+        },
+        {
+          "kind": "text",
+          "contains": "Desk lamp"
+        },
+        {
+          "kind": "text",
+          "contains": "The intake team has received this request."
+        }
+      ]
+    },
+    "budgetMs": 45000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "lumen-repairs-read-existing-ticket-fr",
+    "name": "Consulter l’état du dossier de réparation d’une lampe de bureau",
+    "version": 1,
+    "start": "{{baseUrl}}/app/fr/estimate",
+    "steps": [
+      {
+        "id": "open-ticket-list",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "Voir les dossiers de réparation" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Dossier LR-104",
+            "count": 1
+          },
+          {
+            "kind": "text",
+            "contains": "Lampe de bureau"
+          },
+          {
+            "kind": "text",
+            "contains": "L’équipe a reçu cette demande."
+          }
+        ]
+      },
+      {
+        "id": "go-back",
+        "action": {
+          "type": "back"
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": { "role": "combobox", "name": "Appareil" }
+          },
+          {
+            "kind": "element",
+            "target": { "role": "button", "name": "Envoyer la demande" }
+          }
+        ],
+        "covers": [
+          "back_forward"
+        ]
+      },
+      {
+        "id": "go-forward",
+        "action": {
+          "type": "forward"
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Dossier LR-104",
+            "count": 1
+          },
+          {
+            "kind": "text",
+            "contains": "Lampe de bureau"
+          },
+          {
+            "kind": "text",
+            "contains": "L’équipe a reçu cette demande."
+          }
+        ],
+        "covers": [
+          "back_forward"
+        ]
+      }
+    ],
+    "goal": {
+      "description": "Le dossier de réparation de la lampe de bureau reste accessible depuis l’historique du navigateur.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Dossier LR-104",
+          "count": 1
+        },
+        {
+          "kind": "text",
+          "contains": "Lampe de bureau"
+        },
+        {
+          "kind": "text",
+          "contains": "L’équipe a reçu cette demande."
+        }
+      ]
+    },
+    "budgetMs": 45000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "lumen-repairs-request-assessment-en",
+    "name": "Send a repair assessment request for a portable radio",
+    "version": 1,
+    "start": "{{baseUrl}}/app/en/estimate",
+    "steps": [
+      {
+        "id": "check-existing-tickets",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "View repair tickets" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Ticket LR-104",
+            "count": 1
+          },
+          {
+            "kind": "text",
+            "contains": "Desk lamp"
+          },
+          {
+            "kind": "text",
+            "contains": "The intake team has received this request."
+          },
+          {
+            "kind": "text",
+            "contains": "Ticket LR-207",
+            "absent": true
+          }
+        ]
+      },
+      {
+        "id": "go-back",
+        "action": {
+          "type": "back"
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": { "role": "combobox", "name": "Appliance" }
+          },
+          {
+            "kind": "element",
+            "target": { "role": "button", "name": "Send request" }
+          }
+        ],
+        "covers": [
+          "back_forward"
+        ]
+      },
+      {
+        "id": "choose-appliance",
+        "action": {
+          "type": "select",
+          "target": { "label": "Appliance" },
+          "value": "radio"
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": { "role": "combobox", "name": "Appliance" },
+            "value": "radio"
+          }
+        ]
+      },
+      {
+        "id": "send-assessment-request",
+        "action": {
+          "type": "click",
+          "target": { "role": "button", "name": "Send request" }
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Request received. Your ticket is LR-207."
+          }
+        ]
+      }
+    ],
+    "goal": {
+      "description": "The repair ticket list has a new ticket for the selected appliance and still shows the earlier ticket.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Request received. Your ticket is LR-207."
+        }
+      ],
+      "readBack": {
+        "via": {
+          "url": "{{baseUrl}}/app/en/tickets"
+        },
+        "checks": [
+          {
+            "kind": "text",
+            "contains": "Ticket LR-207",
+            "count": 1
+          },
+          {
+            "kind": "text",
+            "contains": "Portable radio",
+            "count": 1
+          },
+          {
+            "kind": "text",
+            "contains": "Ticket LR-104",
+            "count": 1
+          }
+        ]
+      }
+    },
+    "budgetMs": 45000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "lumen-repairs-request-assessment-fr",
+    "name": "Envoyer une demande d’évaluation pour un ventilateur de table",
+    "version": 1,
+    "start": "{{baseUrl}}/app/fr/estimate",
+    "steps": [
+      {
+        "id": "check-existing-tickets",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "Voir les dossiers de réparation" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Dossier LR-104",
+            "count": 1
+          },
+          {
+            "kind": "text",
+            "contains": "Lampe de bureau"
+          },
+          {
+            "kind": "text",
+            "contains": "L’équipe a reçu cette demande."
+          },
+          {
+            "kind": "text",
+            "contains": "Dossier LR-207",
+            "absent": true
+          }
+        ]
+      },
+      {
+        "id": "go-back",
+        "action": {
+          "type": "back"
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": { "role": "combobox", "name": "Appareil" }
+          },
+          {
+            "kind": "element",
+            "target": { "role": "button", "name": "Envoyer la demande" }
+          }
+        ],
+        "covers": [
+          "back_forward"
+        ]
+      },
+      {
+        "id": "choose-appliance",
+        "action": {
+          "type": "select",
+          "target": { "label": "Appareil" },
+          "value": "fan"
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": { "role": "combobox", "name": "Appareil" },
+            "value": "fan"
+          }
+        ]
+      },
+      {
+        "id": "send-assessment-request",
+        "action": {
+          "type": "click",
+          "target": { "role": "button", "name": "Envoyer la demande" }
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Demande reçue. Votre dossier est le LR-207."
+          }
+        ]
+      }
+    ],
+    "goal": {
+      "description": "La liste affiche un nouveau dossier pour l’appareil choisi ainsi que le dossier précédent.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Demande reçue. Votre dossier est le LR-207."
+        }
+      ],
+      "readBack": {
+        "via": {
+          "url": "{{baseUrl}}/app/fr/tickets"
+        },
+        "checks": [
+          {
+            "kind": "text",
+            "contains": "Dossier LR-207",
+            "count": 1
+          },
+          {
+            "kind": "text",
+            "contains": "Ventilateur de table",
+            "count": 1
+          },
+          {
+            "kind": "text",
+            "contains": "Dossier LR-104",
+            "count": 1
+          }
+        ]
+      }
+    },
+    "budgetMs": 45000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "meadow-market-compare-boxes-as-guest-en",
+    "name": "Compare box sizes and check guest access to pickup",
+    "version": 1,
+    "start": "{{baseUrl}}/app/en/pickup",
+    "steps": [
+      {
+        "id": "compare-box-sizes",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "Produce boxes" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Small Harvest Box · For 1–2 people"
+          },
+          {
+            "kind": "text",
+            "contains": "Family Harvest Box · For 3–4 people"
+          },
+          {
+            "kind": "element",
+            "target": { "role": "button", "name": "Reserve box" },
+            "absent": true
+          }
+        ]
+      },
+      {
+        "id": "check-pickup-access",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "Pickup" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Sign in as a member using the button in the header."
+          },
+          {
+            "kind": "element",
+            "target": { "role": "button", "name": "Sign in as member" }
+          },
+          {
+            "kind": "element",
+            "target": { "role": "combobox", "name": "Collection point" },
+            "absent": true
+          }
+        ],
+        "covers": [
+          "denied"
+        ]
+      }
+    ],
+    "goal": {
+      "description": "A guest can compare box sizes and must sign in to see pickup details.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Sign in as a member using the button in the header."
+        },
+        {
+          "kind": "element",
+          "target": { "role": "button", "name": "Sign in as member" }
+        },
+        {
+          "kind": "element",
+          "target": { "role": "combobox", "name": "Collection point" },
+          "absent": true
+        }
+      ]
+    },
+    "budgetMs": 45000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "meadow-market-compare-boxes-as-guest-fr",
+    "name": "Comparer les tailles de panier et vérifier l’accès à la collecte sans compte",
+    "version": 1,
+    "start": "{{baseUrl}}/app/fr/pickup",
+    "steps": [
+      {
+        "id": "compare-box-sizes",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "Paniers de légumes" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Petit panier de saison · Pour 1 à 2 personnes"
+          },
+          {
+            "kind": "text",
+            "contains": "Panier familial · Pour 3 à 4 personnes"
+          },
+          {
+            "kind": "element",
+            "target": { "role": "button", "name": "Réserver le panier" },
+            "absent": true
+          }
+        ]
+      },
+      {
+        "id": "check-pickup-access",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "Collecte" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Connectez-vous comme membre avec le bouton dans l’en-tête."
+          },
+          {
+            "kind": "element",
+            "target": { "role": "button", "name": "Se connecter comme membre" }
+          },
+          {
+            "kind": "element",
+            "target": { "role": "combobox", "name": "Lieu de collecte" },
+            "absent": true
+          }
+        ],
+        "covers": [
+          "denied"
+        ]
+      }
+    ],
+    "goal": {
+      "description": "Un visiteur peut comparer les tailles et doit se connecter pour voir les détails de collecte.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Connectez-vous comme membre avec le bouton dans l’en-tête."
+        },
+        {
+          "kind": "element",
+          "target": { "role": "button", "name": "Se connecter comme membre" }
+        },
+        {
+          "kind": "element",
+          "target": { "role": "combobox", "name": "Lieu de collecte" },
+          "absent": true
+        }
+      ]
+    },
+    "budgetMs": 45000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "meadow-market-reserve-box-and-update-pickup-en",
+    "name": "Reserve a family produce box and change the collection point",
+    "version": 1,
+    "role": "Demo Member",
+    "start": "{{baseUrl}}/app/en/box",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Member session"
+      }
+    ],
+    "steps": [
+      {
+        "id": "check-current-pickup",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "See pickup details" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Reserve a produce box to choose a pickup point."
+          }
+        ],
+        "covers": [
+          "empty"
+        ]
+      },
+      {
+        "id": "go-back",
+        "action": {
+          "type": "back"
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": { "role": "radio", "name": "Family Harvest Box For 3–4 people" }
+          },
+          {
+            "kind": "element",
+            "target": { "role": "button", "name": "Reserve box" }
+          }
+        ],
+        "covers": [
+          "back_forward"
+        ]
+      },
+      {
+        "id": "choose-family-box",
+        "action": {
+          "type": "check",
+          "target": { "role": "radio", "name": "Family Harvest Box For 3–4 people" },
+          "checked": true
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": { "role": "radio", "name": "Family Harvest Box For 3–4 people" },
+            "checked": true
+          }
+        ]
+      },
+      {
+        "id": "reserve-family-box",
+        "action": {
+          "type": "click",
+          "target": { "role": "button", "name": "Reserve box" }
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Your box is reserved."
+          }
+        ]
+      },
+      {
+        "id": "open-reserved-box-pickup",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "See pickup details" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Family Harvest Box"
+          },
+          {
+            "kind": "text",
+            "contains": "Courtyard table"
+          },
+          {
+            "kind": "element",
+            "target": { "role": "combobox", "name": "Collection point" },
+            "value": "courtyard"
+          }
+        ]
+      },
+      {
+        "id": "choose-greenhouse-counter",
+        "action": {
+          "type": "select",
+          "target": { "label": "Collection point" },
+          "value": "greenhouse"
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": { "role": "combobox", "name": "Collection point" },
+            "value": "greenhouse"
+          }
+        ]
+      },
+      {
+        "id": "save-pickup-point",
+        "action": {
+          "type": "click",
+          "target": { "role": "button", "name": "Save collection point" }
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Collection point saved."
+          },
+          {
+            "kind": "text",
+            "contains": "Family Harvest Box"
+          },
+          {
+            "kind": "text",
+            "contains": "Current collection point"
+          },
+          {
+            "kind": "text",
+            "contains": "Greenhouse counter"
+          },
+          {
+            "kind": "element",
+            "target": { "role": "combobox", "name": "Collection point" },
+            "value": "greenhouse"
+          }
+        ]
+      }
+    ],
+    "goal": {
+      "description": "The pickup page retains the family box and the greenhouse collection point after reload.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Collection point saved."
+        },
+        {
+          "kind": "text",
+          "contains": "Family Harvest Box"
+        },
+        {
+          "kind": "text",
+          "contains": "Current collection point"
+        },
+        {
+          "kind": "text",
+          "contains": "Greenhouse counter"
+        },
+        {
+          "kind": "element",
+          "target": { "role": "combobox", "name": "Collection point" },
+          "value": "greenhouse"
+        }
+      ],
+      "readBack": {
+        "via": "reload",
+        "checks": [
+          {
+            "kind": "text",
+            "contains": "Family Harvest Box"
+          },
+          {
+            "kind": "text",
+            "contains": "Current collection point"
+          },
+          {
+            "kind": "text",
+            "contains": "Greenhouse counter"
+          },
+          {
+            "kind": "element",
+            "target": { "role": "combobox", "name": "Collection point" },
+            "value": "greenhouse"
+          }
+        ]
+      }
+    },
+    "budgetMs": 45000
+  },
+  {
+    "schemaVersion": 1,
+    "id": "meadow-market-reserve-box-and-update-pickup-fr",
+    "name": "Réserver un panier familial et modifier le lieu de collecte",
+    "version": 1,
+    "role": "Demo Member",
+    "start": "{{baseUrl}}/app/fr/box",
+    "preconditions": [
+      {
+        "kind": "text",
+        "contains": "Session membre"
+      }
+    ],
+    "steps": [
+      {
+        "id": "check-current-pickup",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "Voir les détails de collecte" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Réservez un panier de légumes pour choisir un lieu de collecte."
+          }
+        ],
+        "covers": [
+          "empty"
+        ]
+      },
+      {
+        "id": "go-back",
+        "action": {
+          "type": "back"
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": { "role": "radio", "name": "Panier familial Pour 3 à 4 personnes" }
+          },
+          {
+            "kind": "element",
+            "target": { "role": "button", "name": "Réserver le panier" }
+          }
+        ],
+        "covers": [
+          "back_forward"
+        ]
+      },
+      {
+        "id": "choose-family-box",
+        "action": {
+          "type": "check",
+          "target": { "role": "radio", "name": "Panier familial Pour 3 à 4 personnes" },
+          "checked": true
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": { "role": "radio", "name": "Panier familial Pour 3 à 4 personnes" },
+            "checked": true
+          }
+        ]
+      },
+      {
+        "id": "reserve-family-box",
+        "action": {
+          "type": "click",
+          "target": { "role": "button", "name": "Réserver le panier" }
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Votre panier est réservé."
+          }
+        ]
+      },
+      {
+        "id": "open-reserved-box-pickup",
+        "action": {
+          "type": "click",
+          "target": { "role": "link", "name": "Voir les détails de collecte" }
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Panier familial"
+          },
+          {
+            "kind": "text",
+            "contains": "Table dans la cour"
+          },
+          {
+            "kind": "element",
+            "target": { "role": "combobox", "name": "Lieu de collecte" },
+            "value": "courtyard"
+          }
+        ]
+      },
+      {
+        "id": "choose-greenhouse-counter",
+        "action": {
+          "type": "select",
+          "target": { "label": "Lieu de collecte" },
+          "value": "greenhouse"
+        },
+        "effect": "view",
+        "expect": [
+          {
+            "kind": "element",
+            "target": { "role": "combobox", "name": "Lieu de collecte" },
+            "value": "greenhouse"
+          }
+        ]
+      },
+      {
+        "id": "save-pickup-point",
+        "action": {
+          "type": "click",
+          "target": { "role": "button", "name": "Enregistrer le lieu de collecte" }
+        },
+        "effect": "mutates",
+        "expect": [
+          {
+            "kind": "text",
+            "contains": "Lieu de collecte enregistré."
+          },
+          {
+            "kind": "text",
+            "contains": "Panier familial"
+          },
+          {
+            "kind": "text",
+            "contains": "Lieu de collecte actuel"
+          },
+          {
+            "kind": "text",
+            "contains": "Comptoir de la serre"
+          },
+          {
+            "kind": "element",
+            "target": { "role": "combobox", "name": "Lieu de collecte" },
+            "value": "greenhouse"
+          }
+        ]
+      }
+    ],
+    "goal": {
+      "description": "La page de collecte conserve le panier familial et le comptoir de la serre après rechargement.",
+      "checks": [
+        {
+          "kind": "text",
+          "contains": "Lieu de collecte enregistré."
+        },
+        {
+          "kind": "text",
+          "contains": "Panier familial"
+        },
+        {
+          "kind": "text",
+          "contains": "Lieu de collecte actuel"
+        },
+        {
+          "kind": "text",
+          "contains": "Comptoir de la serre"
+        },
+        {
+          "kind": "element",
+          "target": { "role": "combobox", "name": "Lieu de collecte" },
+          "value": "greenhouse"
+        }
+      ],
+      "readBack": {
+        "via": "reload",
+        "checks": [
+          {
+            "kind": "text",
+            "contains": "Panier familial"
+          },
+          {
+            "kind": "text",
+            "contains": "Lieu de collecte actuel"
+          },
+          {
+            "kind": "text",
+            "contains": "Comptoir de la serre"
+          },
+          {
+            "kind": "element",
+            "target": { "role": "combobox", "name": "Lieu de collecte" },
+            "value": "greenhouse"
+          }
+        ]
+      }
+    },
+    "budgetMs": 45000
+  }
+]

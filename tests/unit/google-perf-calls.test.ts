@@ -293,7 +293,8 @@ describe('in-flight GET deduplication (#174 Google perf PR-1)', () => {
 
   it('concurrent identical folder listings share; nothing is kept after the request settles', async () => {
     const g = new FakeGoogle();
-    g.answer = () => json({ files: [{ id: 'SyntheticDoc0001', name: 'a' }] });
+    const file = { id: 'SyntheticDoc0001', name: 'a' };
+    g.answer = (url) => json(url.pathname.endsWith('/files') ? { files: [file] } : file);
     const drive = new DriveClient(staticToken().source, g.fetch, DRIVE);
     await Promise.all([drive.listFolder('SyntheticFolder0000'), drive.listFolder('SyntheticFolder0000')]);
     expect(g.requests).toHaveLength(1);

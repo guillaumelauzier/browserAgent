@@ -224,6 +224,15 @@ The new panel request binds rows to the imported queue and an opaque worksheet k
 - Consequences: the request fields are additive, and existing coordinator calls keep their existing contract. No stored schema, permission, external transfer or verification authority changes. The worker retains the conversation URL only where it was already authorized for that session.
 - Evidence: the #33 and #34 provider session PR, `tests/unit/research-browser-limits.test.ts`, `tests/unit/research-provider-page.test.ts`, and the two-wave installed-extension fixture in `tests/e2e/research-pool-wave.spec.ts`.
 
+### ADR-018 — Preserve researcher Send evidence across a restart
+
+- **Status** Proposed for #33, #34 and #435.
+- **Context** A provider may post a prompt after a browser bridge timeout. A preceding user turn may also change while the provider rehydrates the transcript. A message count and a matching newest prompt cannot detect that second change.
+- **Alternatives** Comparing only during the click misses restart reconciliation. Persisting the preceding prompt would duplicate private text.
+- **Decision** Save the existing normalized comparison fingerprint of the preceding posted user message in the local turn baseline when that message can be read. The live inspection supplies the second-to-last user's fingerprint. Accept a reconciled send only when the conversation, expected count, newest prompt and available saved preceding evidence agree. After a bridge timeout, perform a read-only check.
+- **Consequences** Existing records without the field still compare the saved count and latest prompt. The schema version, scopes and owner authorization model stay the same. Raw prompts are excluded from these diagnostics. A change to the preceding message can require owner review.
+- **Evidence** Base `7d8cf28c`. See the exact mode timeout cases in `tests/integration/research-loop-exact.test.ts` and the provider DOM suites linked in [Provider compatibility](PROVIDER-COMPATIBILITY.md).
+
 ## Proposed · Owner-mediated task inbox (#321)
 
 The extension accepts a fixed title check from a conversation bound by the
@@ -245,6 +254,24 @@ A native messaging host or private connector transport would reduce copy
 steps. Either needs an independent architecture review, transport identity
 and revocation checks. The local protocol lets reviewers exercise the state
 machine without increasing Chrome permissions or exposing a control endpoint.
+
+### ADR-017 — Keep read-only coordinator adoption bound to the posted prompt
+
+- **Status** Proposed for #32.
+- **Context** Exact mode can start reading while ChatGPT is streaming the first wave. The service worker can restart before that reply finishes. Counts alone miss a user edit in place and can mistake an already rendered streaming bubble for a previous response.
+- **Alternatives** Counting turns alone misses edits. Storing the full owner prompt duplicates private content. An in-memory comparison loses its evidence on restart.
+- **Decision** Save the existing full-message comparison fingerprint as optional `TurnBaseline.adoptedUserFingerprint` in the local turn record. Compare it and the saved user count when accepting the reply. A visible streaming assistant bubble can finish in place. A matching fingerprint alone does not establish that a reply is complete. For writes, pass the already authorized conversation or plain new-chat address to the tab and content checks. Send requires the draft evidence from that same loaded page.
+- **Consequences** Existing turn records without the field still compare their saved user count. The fingerprint stays local and is excluded from read diagnostics. The provider interface, wire schemas and storage version stay the same.
+- **Evidence** Base `7d8cf28c`. The implementation and restart regressions are in the #31/#32 completion PR. See `tests/integration/research-loop-exact.test.ts` and `tests/integration/research-loop-exact-modes.test.ts` for the acceptance cases.
+
+
+### ADR-019 — Make Structured coordinator checkpoints atomic
+
+- **Status** Proposed for #42.
+- **Context** A worker could stop after persisting a coordinator receipt intent or next-wave record but before attaching it to the saved project. A restart could create another intent or add a wave that had never been requested to the progress history.
+- **Decision** Persist each new request or receipt intent in one IndexedDB transaction with its wave and project. A next-wave checkpoint also records the consumed automatic wave budget. A restart sees the preceding phase or the complete checkpoint.
+- **Consequences** Browser writes still use the existing write-ahead record and page reconciliation. This uses the existing local stores and schema. Older projects can still read their saved waves and turns.
+- **Evidence** The worker termination tests in `tests/integration/research-loop-mv3-durability.test.ts` exercise both sides of each checkpoint. The three-project acceptance test closes and reopens the IndexedDB connection during reconciliation.
 
 ## Proposed · Dated business evidence revisions (#367–#369)
 

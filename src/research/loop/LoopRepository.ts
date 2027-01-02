@@ -18,6 +18,8 @@ export interface LoopRepository {
    * revision. Otherwise throws `TurnConflictError` and stores nothing.
    */
   putTurn(t: ChatTurn): Promise<void>;
+  /** Commit a new coordinator intent and both records that make it reachable. */
+  putCoordinatorCheckpoint(p: LoopProject, r: LoopRound, t: ChatTurn): Promise<void>;
   /** Turns in a state, across projects (recovery after a restart). */
   listTurnsByState(state: TurnState): Promise<ChatTurn[]>;
   addEvent(e: LoopEvent): Promise<void>;
@@ -124,6 +126,16 @@ export class IndexedDbLoopRepository implements LoopRepository {
     await transactionDone(tx);
     t.version = version;
   }
+  async putCoordinatorCheckpoint(p: LoopProject, r: LoopRound, t: ChatTurn): Promise<void> {
+    const checkpoint = structuredClone({ project: p, round: r, turn: { ...t, version: 1 } });
+    const db = await this.getDb();
+    const tx = db.transaction([STORES.loopProjects, STORES.loopRounds, STORES.loopTurns], 'readwrite');
+    tx.objectStore(STORES.loopTurns).add(checkpoint.turn);
+    tx.objectStore(STORES.loopRounds).put(checkpoint.round);
+    tx.objectStore(STORES.loopProjects).put(checkpoint.project);
+    await transactionDone(tx);
+    t.version = checkpoint.turn.version;
+  }
   async listTurnsByState(state: TurnState) {
     return (await this.all<ChatTurn>(STORES.loopTurns)).filter((t) => t.state === state);
   }
@@ -208,6 +220,14 @@ export class MemoryLoopRepository implements LoopRepository {
     const version = nextTurnVersion(this.turns.get(t.id), t);
     this.turns.set(t.id, structuredClone({ ...t, version }));
     t.version = version;
+  }
+  async putCoordinatorCheckpoint(p: LoopProject, r: LoopRound, t: ChatTurn): Promise<void> {
+    if (this.turns.has(t.id)) throw new TurnConflictError(t.id);
+    const checkpoint = structuredClone({ project: p, round: r, turn: { ...t, version: 1 } });
+    this.turns.set(t.id, checkpoint.turn);
+    this.rounds.set(r.id, checkpoint.round);
+    this.projects.set(p.id, checkpoint.project);
+    t.version = checkpoint.turn.version;
   }
   async listTurnsByState(state: TurnState) {
     return [...this.turns.values()].filter((t) => t.state === state).map((t) => structuredClone(t));

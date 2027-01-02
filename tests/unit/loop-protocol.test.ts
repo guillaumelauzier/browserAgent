@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkLoopConversationUrl, conversationIdentity, parseDriveFileId, parseDriveFolder, sameConversation } from '../../src/research/loop/identity';
+import { checkLoopConversationUrl, conversationIdentity, matchesChatWritePage, parseDriveFileId, parseDriveFolder, sameConversation } from '../../src/research/loop/identity';
 import { agentPrompt, initPrompt, markerFor, parseCoordinatorReply, parseInitReply, parsePublicationReport, type DelegationContext } from '../../src/research/loop/protocol';
 import { buildConfig } from '../../src/research/loop/ResearchLoopEngine';
 
@@ -38,6 +38,17 @@ describe('conversation identity (7.1)', () => {
     expect(checkLoopConversationUrl('perplexity', `${PPLX}#x`)).toEqual({ url: PPLX });
     expect('error' in checkLoopConversationUrl('perplexity', GEM)).toBe(true);
     expect('error' in checkLoopConversationUrl('chatgpt', 'https://chatgpt.com/')).toBe(true);
+  });
+
+  it('binds coordinator writes to the saved conversation or the approved plain new-chat page', () => {
+    const newChat = 'https://chatgpt.com/';
+    expect(matchesChatWritePage('chatgpt', COORD + '#latest', COORD)).toBe(true);
+    expect(matchesChatWritePage('chatgpt', newChat, newChat)).toBe(true);
+    expect(matchesChatWritePage('chatgpt', COORD, newChat)).toBe(false);
+    expect(matchesChatWritePage('chatgpt', newChat, COORD)).toBe(false);
+    expect(matchesChatWritePage('chatgpt', 'https://chat.openai.com/', newChat)).toBe(false);
+    expect(matchesChatWritePage('chatgpt', 'https://chatgpt.com/auth/login', 'https://chatgpt.com/auth/login')).toBe(false);
+    expect(matchesChatWritePage('gemini', newChat, newChat)).toBe(false);
   });
 
   it('parses Drive folder and file ids without fetching anything', () => {

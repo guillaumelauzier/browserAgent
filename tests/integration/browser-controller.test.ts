@@ -63,6 +63,20 @@ describe('BrowserController pipeline', () => {
     expect(audit.entries[0]!.risk).toBe('sensitive');
   });
 
+  it.each([
+    { name: '', tag: 'input', role: 'checkbox', visible: false },
+    { name: 'Delete account', disabled: true },
+  ])('refuses an unavailable click before asking for approval (%j)', async (unavailable) => {
+    content.handlers.resolve = () => element(unavailable);
+    approvals.onChange((e) => {
+      if (e.type === 'requested') queueMicrotask(() => approvals.resolve(e.approval.id, false));
+    });
+    const r = await controller.executeAction({ type: 'click', target: { selector: '#unavailable' } }, { initiator: 'user' });
+    expect(r).toMatchObject({ success: false, error: { code: 'TARGET_NOT_INTERACTABLE' } });
+    expect(content.calls.map((c) => c.type)).toEqual(['resolve']);
+    expect(timeline.map((t) => t.phase)).toEqual(['started', 'failed']);
+  });
+
   it('rejected approval never performs the action', async () => {
     content.handlers.resolve = () => element({ name: 'Send message' });
     approvals.onChange((e) => {

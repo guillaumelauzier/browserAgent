@@ -14,6 +14,43 @@ import { LABELS, exactLoop, promptOf, waveReply } from './exactHarness';
 const order = (h: Awaited<ReturnType<typeof exactLoop>>) => h.rp.researchers.map((r) => r.conversationUrl!);
 
 describe('exact loop: full wave', () => {
+  it('adopts an initially streaming answer in place after restart and dispatches eight exact prompts once', async () => {
+    const h = await exactLoop({ waves: 1 });
+    const chat = h.world.conv(h.coord);
+    chat.messages[1]!.text = 'Partial answer';
+    const original = h.world.inspect.bind(h.world);
+    let streaming = true;
+    vi.spyOn(h.world, 'inspect').mockImplementation(async (tab) => {
+      const read = await original(tab);
+      return read.url === h.coord ? { ...read, generating: streaming } : read;
+    });
+    await h.engine.start(h.id);
+    await h.until(async () => (await h.repo.detail(h.id))!.turns.some((t) => t.kind === 'adopt' && t.state === 'submitted'));
+    expect(h.typed()).toEqual([]);
+    h.restart();
+    streaming = false;
+    chat.messages[1]!.text = waveReply(1);
+    chat.lastChange = h.clock.now();
+    await h.until(() => h.submitted().length === 8);
+    expect(h.submitted().map(({ text }) => text)).toEqual(LABELS.map((_, i) => promptOf(1, i)));
+    expect(h.world.userTexts(h.coord)).toEqual(['Owner master prompt (synthetic).']);
+  });
+
+  it('holds after restart when the adopted owner prompt was edited beyond its preview', async () => {
+    const h = await exactLoop({ waves: 1 });
+    const chat = h.world.conv(h.coord);
+    const prefix = 'Synthetic owner instructions. '.repeat(30);
+    chat.messages[0]!.text = prefix + 'First request';
+    await h.engine.start(h.id);
+    await h.until(async () => (await h.repo.detail(h.id))!.turns.some((t) => t.kind === 'adopt' && t.state === 'submitted'));
+    h.restart();
+    chat.messages[0]!.text = prefix + 'Different request';
+    chat.lastChange = h.clock.now();
+    await h.until((p) => p.status === 'awaiting_user' && /COORDINATOR_REPLY_UNBOUND/.test(p.blockedReason ?? ''));
+    expect(h.typed()).toEqual([]);
+    expect(h.submitted()).toEqual([]);
+  });
+
   it('reads the latest reply, submits all eight exact prompts once in order, verifies Drive independently, sends exactly "Next", then runs the second wave', async () => {
     const h = await exactLoop({ waves: 2 });
     await h.engine.start(h.id);
@@ -326,6 +363,33 @@ describe('exact loop: full wave', () => {
     await expect(h.engine.requestPublication(a.id)).rejects.toThrow(/Exact mode/);
     await h.engine.pause(h.id);
     await expect(h.engine.rolloverBegin(h.id)).rejects.toThrow(/Exact mode/);
+  });
+});
+
+describe('Researcher Send recovery', () => {
+  it.each([false, true])('reconciles an interrupted researcher Send using exact adjacent messages (previous edited: %s)', async (edited) => {
+    const h = await exactLoop({ waves: 1 });
+    const first = order(h)[0]!;
+    const thread = h.world.conv(first);
+    const original = 'Earlier owner query. '.repeat(30);
+    thread.messages.push({ role: 'user', text: original }, { role: 'assistant', text: 'Earlier answer.' });
+    const submit = h.world.submit.bind(h.world);
+    vi.spyOn(h.world, 'submit').mockImplementation(async (tab, platform, prompt) => {
+      const result = await submit(tab, platform, prompt);
+      if (h.world.tabs.get(tab) !== first) return result;
+      if (edited) thread.messages[0]!.text = original + 'Edited after typing.';
+      throw new AgentError('TIMEOUT', 'Synthetic chatSubmit timeout.');
+    });
+    await h.engine.start(h.id);
+    if (edited) {
+      await h.until((p) => p.status === 'awaiting_user' && /PROVIDER_SEND_TIMEOUT/.test(p.blockedReason ?? ''));
+      h.restart();
+      expect((await h.engine.view(h.id)).turns.find((t) => t.session === 'perplexity')).toMatchObject({ state: 'uncertain' });
+    } else {
+      await h.until(() => h.submitted().length === 8);
+      expect((await h.engine.view(h.id)).turns.find((t) => t.session === 'perplexity')?.ack?.via).toBe('page_confirmed');
+    }
+    expect(h.submitted().filter((s) => s.url === first)).toEqual([{ url: first, text: promptOf(1, 0) }]);
   });
 });
 

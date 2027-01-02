@@ -18,6 +18,7 @@
  * Pure functions: the engine persists the turn after each call.
  */
 import { conversationIdentity } from './identity';
+import type { ChatInspection } from '../../shared/types/messages';
 import type { ChatTurn, DispatchAttempt, DispatchAckVia } from './types';
 
 export const MAX_ATTEMPT_LOG = 30;
@@ -46,6 +47,11 @@ export function normalizePostedText(text: string): string {
 /** Full-message proof for local comparison; never expose the complete message in diagnostics. */
 export function postedFingerprint(text: string): string {
   return promptFingerprint(normalizePostedText(text));
+}
+
+/** Older saved attempts have no independent evidence of the preceding bubble. */
+export function previousUserMatches(baseline: ChatTurn['baseline'], ins: Pick<ChatInspection, 'previousUserFingerprint'>): boolean {
+  return baseline?.lastUserFingerprint === undefined || baseline.lastUserFingerprint === ins.previousUserFingerprint;
 }
 
 /** `platform:key` of the conversation a URL identifies, or undefined. */

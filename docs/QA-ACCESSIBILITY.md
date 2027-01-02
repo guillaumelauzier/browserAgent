@@ -46,6 +46,7 @@ Element names are shortened. A field's value, the query and the fragment of an a
 | `a11y.label.association` | 1.3.1 | A label for a custom widget: doubt |
 | `a11y.label.in-name` | 2.5.3 | Symbols and single letters. Some shared words: doubt |
 | `a11y.error.text` | 3.3.1 | Error text nearby but not linked: doubt |
+| `a11y.status.exposure` | 4.1.3 | A visible status hidden by `aria-hidden` fails when no exposed live region has the same message. Verify announcements with a screen reader. |
 | `a11y.landmark.bypass` | 2.4.1 | A main landmark or a heading is enough. A skip link to nowhere always fails |
 | `a11y.landmark.unique` | 1.3.1 | Advice only |
 | `a11y.heading.text` | 2.4.6 | Empty heading: doubt |
