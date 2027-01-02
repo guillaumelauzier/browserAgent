@@ -4,6 +4,8 @@ import { checkedState } from '../dom/DOMInspector';
 import { assertActionable } from './actionability';
 import type { ClickController } from './ClickController';
 
+const labelOf = (o: HTMLOptionElement) => collapse(o.label || o.text);
+
 /** Native <select> and checkbox/radio/switch handling. */
 export class FormController {
   constructor(private readonly clicker: ClickController) {}
@@ -16,10 +18,10 @@ export class FormController {
       );
     }
     const sel = el as HTMLSelectElement;
-    assertActionable(sel, { checkOcclusion: false });
+    // A styled list often keeps its native one off the page, and it still does the work.
+    assertActionable(sel, { checkOcclusion: false, allowOffPage: true });
     const wanted = collapse(value).toLowerCase();
     const options = Array.from(sel.options);
-    const labelOf = (o: HTMLOptionElement) => collapse(o.label || o.text);
     const exact = options.filter((o) => o.value === value);
     const labels = exact.length ? exact : options.filter((o) => labelOf(o).toLowerCase() === wanted);
     const matches = labels.length ? labels : options.filter((o) => o.value.toLowerCase() === wanted);
@@ -31,12 +33,7 @@ export class FormController {
     if (opt.disabled || opt.closest('optgroup')?.disabled) throw new AgentError('TARGET_NOT_INTERACTABLE', `Option "${labelOf(opt)}" is disabled.`);
     const expectedValue = opt.value;
     const expectedLabel = labelOf(opt);
-    // Compare the actual selected option, including a label attribute that differs from its inner text.
-    const read = (changed: boolean) => {
-      const current = sel.selectedOptions[0];
-      const label = current ? labelOf(current) : '';
-      return { value: sel.value, label, changed, verified: !!current && current.value === expectedValue && label === expectedLabel };
-    };
+    const read = (changed: boolean) => ({ ...this.selected(sel, expectedValue, expectedLabel), changed });
     if (sel.selectedOptions[0] === opt) return read(false);
     sel.focus({ preventScroll: true });
     const proto = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
@@ -46,6 +43,18 @@ export class FormController {
     sel.dispatchEvent(new Event('input', { bubbles: true }));
     sel.dispatchEvent(new Event('change', { bubbles: true }));
     return read(true);
+  }
+
+  /** What a list shows now, compared with the option that was chosen, including a label attribute that differs from its inner text. */
+  selected(sel: HTMLSelectElement, value: string, label: string): { value: string; label: string; verified: boolean } {
+    const current = sel.selectedOptions[0];
+    const now = current ? labelOf(current) : '';
+    return { value: sel.value, label: now, verified: !!current && current.value === value && now === label };
+  }
+
+  /** The state of a checkbox, radio or switch, or of the control a label stands for. */
+  checked(el: Element): boolean | undefined {
+    return checkedState((el as HTMLLabelElement).control ?? el);
   }
 
   /** Sets a checkbox/radio/switch to the desired state by clicking it if needed. */

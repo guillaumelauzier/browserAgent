@@ -44,6 +44,7 @@ Chromium in a cloud container, 2027-01-02. Synthetic pages: this says nothing ab
 | State | Right | False success | Wrong effect | Missed | Bad report |
 |---|---|---|---|---|---|
 | `main` `1d35ba40`, before any fix | 32 of 58 | 8 | 7 | 9 | 2 |
+| Only usable controls, lasting results | 47 of 58 | 3 | 0 | 7 | 1 |
 
 ## Limits
 

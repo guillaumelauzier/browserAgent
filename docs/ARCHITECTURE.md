@@ -235,6 +235,19 @@ interface ActionResult<T = unknown> {
 must treat that as *uncertain* and must **not** blindly retry non-idempotent
 actions.
 
+What counts as proof (#540, measured in [AGENT-BENCHMARK.md](AGENT-BENCHMARK.md)):
+
+* **Only usable controls.** A control that is `inert`, behind an open modal
+  dialog, off the page, or that a click does not reach is refused with
+  `TARGET_NOT_INTERACTABLE` (`dom/reachability.ts`, `interaction/actionability.ts`).
+  One exception: a native `<select>` off the page, which styled lists use.
+* **The page's own activity proves nothing.** After a reading the page is
+  watched for at most 5 s (`observation/ActivityWatch.ts`). Places that change by
+  themselves are counted in `ownChanges`, not as the effect of a click. A page
+  acted on sooner can still pass off one tick of a slow clock as an effect.
+* **Entered values are read again after 150 ms**, so a value the page takes back
+  is `failed`. A later change is not seen.
+
 Error codes: `TARGET_NOT_FOUND`, `AMBIGUOUS_TARGET`, `TARGET_NOT_INTERACTABLE`,
 `TARGET_OCCLUDED`, `TIMEOUT`, `NAVIGATION_FAILED`, `RESTRICTED_PAGE`,
 `PERMISSION_REQUIRED`, `POLICY_BLOCKED`, `APPROVAL_REJECTED`,

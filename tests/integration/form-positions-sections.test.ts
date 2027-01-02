@@ -9,11 +9,17 @@ import { RefRegistry, DOMInspector } from '../../src/browser/dom/DOMInspector';
 import { checkedOf, loadFormPage, makeFormEnv, stateExcept, submits, valueOf } from '../agent/formFixture';
 import { el } from '../agent/helpers';
 
-beforeEach(() => loadFormPage());
+beforeEach(() => {
+  Object.defineProperty(window, 'scrollY', { value: 0, configurable: true });
+  loadFormPage();
+});
 
 const steps = (s: string) => compileInstruction(s)?.steps;
-/** Puts an element above the viewport, as on a scrolled page. */
-const scrollOff = (node: Element) => Object.assign(node, { __rect: { x: 10, y: -500, left: 10, top: -500, width: 100, height: 20, right: 110, bottom: -480 } });
+/** Puts an element above the viewport of a page that is scrolled down. */
+const scrollOff = (node: Element) => {
+  Object.defineProperty(window, 'scrollY', { value: 600, configurable: true });
+  Object.assign(node, { __rect: { x: 10, y: -500, left: 10, top: -500, width: 100, height: 20, right: 110, bottom: -480 } });
+};
 
 async function done(instruction: string, changed: readonly string[]) {
   const untouched = stateExcept(changed);

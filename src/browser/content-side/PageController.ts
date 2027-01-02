@@ -4,7 +4,7 @@ import { measurePage } from '../../qa/visual/measure';
 import type { ContentRequest, ContentResponseMap, Envelope, PageInfo, PerformResult } from '../../shared/types/messages';
 import { LIMITS, TIMEOUTS } from '../../shared/constants';
 import { pollUntil, sleep, withTimeout } from '../../shared/util/timeout';
-import { collapse } from '../dom/accessibility';
+import { accessibleName, collapse } from '../dom/accessibility';
 import { applicationGuardCheck, inspectNativeApplications } from '../dom/nativeApplication';
 import { accountText } from '../dom/accountText';
 import { DOMInspector, FRAME_TOKEN_KEY, RefRegistry, isVisible } from '../dom/DOMInspector';
@@ -13,8 +13,9 @@ import { ClickController } from '../interaction/ClickController';
 import { FormController } from '../interaction/FormController';
 import { keyDown, keyUp } from '../interaction/keyboard';
 import { ScrollController } from '../interaction/ScrollController';
-import { TypingController } from '../interaction/TypingController';
+import { readValue, TypingController } from '../interaction/TypingController';
 import { PageObservations } from '../observation/PageObservations';
+import { ActivityWatch } from '../observation/ActivityWatch';
 import { PageStateObserver } from '../observation/PageStateObserver';
 import { verifyClick, verifyScroll, verifyState, verifyTyping } from '../verification/BrowserActionVerifier';
 import { ChatPage } from './chat/ChatPage';
@@ -25,9 +26,14 @@ import { detectChallenge } from '../dom/challenge';
 export interface PageControllerOptions {
   settleQuietMs?: number;
   settleMaxMs?: number;
+  /** How long after an entry a field is read again. */
+  valueSettleMs?: number;
   /** Research chat pages (#174): called once when an armed reply has settled. */
   onChatSettled?: () => void;
 }
+
+/** A field is read again after this long: some pages put the old value back once they have looked at the new one (#540). */
+const VALUE_SETTLE_MS = 150;
 
 /** The longest one read waits for a change (#346); the caller asks again for more. */
 const MAX_CHANGE_WAIT_MS = 1_000;
@@ -46,10 +52,12 @@ export class PageController {
   private readonly observer: PageStateObserver;
   /** The observation shared by deterministic reads (#346). */
   private readonly observations: PageObservations;
+  private readonly activity: ActivityWatch;
   private unloading = false;
   private readonly unloadWaiters = new Set<() => void>();
   private readonly settleQuietMs: number;
   private readonly settleMaxMs: number;
+  private readonly valueSettleMs: number;
   private readonly onChatSettled: (() => void) | undefined;
   private chatPage: ChatPage | null = null;
 
@@ -63,8 +71,10 @@ export class PageController {
     this.forms = new FormController(this.clicker);
     this.observer = new PageStateObserver(doc);
     this.observations = new PageObservations(this.inspector, doc);
+    this.activity = new ActivityWatch(doc);
     this.settleQuietMs = opts.settleQuietMs ?? TIMEOUTS.settle;
     this.settleMaxMs = opts.settleMaxMs ?? TIMEOUTS.settleMax;
+    this.valueSettleMs = opts.valueSettleMs ?? VALUE_SETTLE_MS;
     this.onChatSettled = opts.onChatSettled;
     const onUnload = () => {
       this.unloading = true;
@@ -110,6 +120,7 @@ export class PageController {
       case 'snapshot': {
         if (req.options.reuse?.waitMs) await this.untilUnload(this.observations.waitForChange(req.options, Math.min(req.options.reuse.waitMs, MAX_CHANGE_WAIT_MS)));
         const snapshot = this.observations.read(req.options);
+        if (!snapshot.reused) this.activity.start();
         if (!req.options.applicationForms || snapshot.truncated || snapshot.challenge) return snapshot;
         const nativeApplications = await inspectNativeApplications(snapshot, (ref) => this.inspector.refs.get(ref));
         return { ...snapshot, nativeApplications };
@@ -167,6 +178,7 @@ export class PageController {
   }
 
   async perform(action: PageAction): Promise<PerformResult> {
+    this.activity.stop();
     switch (action.type) {
       case 'click': {
         const { element, description } = this.locator.locate(action.target);
@@ -180,13 +192,21 @@ export class PageController {
             if (!check()) throw new AgentError('INVALID_STATE', 'The form changed during the click sequence. Check its status before trying again.', false);
           };
         }
-        const clickOptions = beforeActivate ? { beforeActivate } : undefined;
+        const wasNamed = accessibleName(element);
+        let became: string | undefined;
+        const clickOptions = {
+          beforeActivate: () => {
+            beforeActivate?.();
+            const name = accessibleName(element);
+            if (name !== wasNamed) became = name;
+          },
+        };
         if (action.noWait) {
           const at = Date.now();
           this.clicker.click(element, clickOptions);
           return { target: description, result: { at }, verification: { status: 'not_applicable', evidence: ['clicked; its effect was not waited for'] } };
         }
-        const obs = this.observer.start(element);
+        const obs = this.observer.start(element, this.activity.habits());
         try {
           this.clicker.click(element, clickOptions);
         } catch (error) {
@@ -195,17 +215,23 @@ export class PageController {
         }
         await this.settle(obs);
         const changes = obs.stop();
-        return { target: description, verification: verifyClick(changes, { navigating: this.unloading, targetEditable: description.editable }), changes };
+        const verification = verifyClick(changes, { navigating: this.unloading, targetEditable: description.editable });
+        if (became !== undefined) verification.evidence.push(`the control changed to "${became.slice(0, LIMITS.elementTextLength)}" while it was pressed`);
+        return { target: description, verification, changes };
       }
       case 'type': {
         const { element, description } = this.locator.locate(action.target);
         const watch = this.watchSubmits();
         const outcome = this.typer.type(element, action.text, { clear: action.clear !== false });
+        if (!action.pressEnter) {
+          await sleep(this.valueSettleMs);
+          if (outcome.element.isConnected) outcome.value = readValue(outcome.element);
+        }
         const implicit = watch.stop();
         let verification = withImplicitSubmit(verifyTyping(outcome.expected ?? action.text, outcome.value, outcome.mode), implicit, 'typing');
         let changes: PageChangeSummary | undefined;
         if (action.pressEnter) {
-          const obs = this.observer.start(outcome.element);
+          const obs = this.observer.start(outcome.element, this.activity.habits());
           this.pressKey(outcome.element, 'Enter');
           await this.settle(obs);
           changes = obs.stop();
@@ -219,7 +245,7 @@ export class PageController {
       case 'pressKey': {
         const located = action.target ? this.locator.locate(action.target) : undefined;
         const el = located?.element ?? this.doc.activeElement ?? this.doc.body;
-        const obs = this.observer.start(el);
+        const obs = this.observer.start(el, this.activity.habits());
         this.pressKey(el, action.key);
         await this.settle(obs);
         const changes = obs.stop();
@@ -249,6 +275,10 @@ export class PageController {
         let implicit: boolean;
         try {
           selection = this.forms.select(element, action.value);
+          if (selection.changed && selection.verified) {
+            await sleep(this.valueSettleMs);
+            selection = { ...selection, ...this.forms.selected(element as HTMLSelectElement, selection.value, selection.label) };
+          }
         } finally {
           implicit = watch.stop();
         }
@@ -258,7 +288,7 @@ export class PageController {
       }
       case 'clickAt': {
         const hit = this.hitAt(action.x, action.y, action.expect);
-        const obs = this.observer.start(hit);
+        const obs = this.observer.start(hit, this.activity.habits());
         this.clicker.clickAt(hit, { x: action.x, y: action.y });
         await this.settle(obs);
         const changes = obs.stop();
@@ -268,7 +298,10 @@ export class PageController {
         const { element, description } = this.locator.locate(action.target);
         const watch = this.watchSubmits();
         const out = this.forms.setChecked(element, action.checked);
-        if (out.clicked) await sleep(50);
+        if (out.clicked) {
+          await sleep(this.valueSettleMs);
+          out.checked = this.forms.checked(element);
+        }
         const implicit = watch.stop();
         return { target: description, result: implicit ? { ...out, formSubmitted: true } : out, verification: withImplicitSubmit(verifyState('checked', action.checked, out.checked), implicit, 'the change') };
       }

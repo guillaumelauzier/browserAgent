@@ -1,6 +1,7 @@
 import { AgentError } from '../../shared/types/results';
 import { accessibleName, getRole } from '../dom/accessibility';
 import { isDisabled, isVisible, standInLabel } from '../dom/DOMInspector';
+import { composedContains, unusableReason } from '../dom/reachability';
 
 export interface Point { x: number; y: number }
 
@@ -21,20 +22,38 @@ function describeShort(el: Element): string {
  * Throws a structured error unless the element can receive user input right now.
  * Returns the point a pointer would hit.
  */
-export function assertActionable(el: Element, opts: { checkOcclusion?: boolean } = {}): Point {
+export function assertActionable(el: Element, opts: { checkOcclusion?: boolean; allowOffPage?: boolean } = {}): Point {
   if (!el.isConnected) throw new AgentError('STALE_REF', 'The element was removed from the page.', false, { reason: 'detached' });
   if (isDisabled(el)) throw new AgentError('TARGET_NOT_INTERACTABLE', `${describeShort(el)} is disabled.`, true);
   const label = standInLabel(el);
+  const unusable = unusableReason(label ?? el, { offPage: !opts.allowOffPage });
+  if (unusable) throw new AgentError('TARGET_NOT_INTERACTABLE', `${describeShort(el)} ${unusable}.`, true);
   const point = scrollIntoViewAndGetPoint(label ?? el);
   if (!label && !isVisible(el)) throw new AgentError('TARGET_NOT_INTERACTABLE', `${describeShort(el)} is not visible.`, true);
   if (opts.checkOcclusion !== false) {
     const doc = el.ownerDocument;
     const hit = typeof doc.elementFromPoint === 'function' ? deepElementFromPoint(doc, point) : null;
     if (hit && !isSameTarget(el, hit)) {
-      throw new AgentError('TARGET_OCCLUDED', `${describeShort(el)} is covered by ${describeShort(hit)}.`, true, { occluder: describeShort(hit) });
+      if (!composedContains(hit, el)) throw new AgentError('TARGET_OCCLUDED', `${describeShort(el)} is covered by ${describeShort(hit)}.`, true, { occluder: describeShort(hit) });
+      // The page answers with what is around the control: clipped away, closed to the pointer, or only not drawn at this point.
+      const other = pointWithin(el, doc);
+      if (!other) throw new AgentError('TARGET_NOT_INTERACTABLE', `${describeShort(el)} does not take clicks: a click there lands on ${describeShort(hit)}.`, true);
+      return other;
     }
   }
   return point;
+}
+
+/** A point of the control where a click reaches it: the middle of each of its boxes, and of what it contains. */
+function pointWithin(el: Element, doc: Document): Point | undefined {
+  const boxes = [...el.getClientRects(), ...[...el.querySelectorAll('*')].slice(0, 20).map((c) => c.getBoundingClientRect())];
+  for (const r of boxes.slice(0, 40)) {
+    if (!(r.width > 0 && r.height > 0)) continue;
+    const p = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    const hit = deepElementFromPoint(doc, p);
+    if (hit && isSameTarget(el, hit)) return p;
+  }
+  return undefined;
 }
 
 function deepElementFromPoint(doc: Document, p: Point): Element | null {
@@ -49,14 +68,7 @@ function deepElementFromPoint(doc: Document, p: Point): Element | null {
 }
 
 function isSameTarget(el: Element, hit: Element): boolean {
-  if (el === hit || el.contains(hit) || hit.contains(el)) return true;
-  // Composed-tree containment for shadow DOM hosts.
-  let n: Node | null = hit;
-  while (n) {
-    if (n === el) return true;
-    const root = n.getRootNode();
-    n = n.parentNode ?? (root instanceof ShadowRoot ? root.host : null);
-  }
+  if (composedContains(el, hit)) return true;
   // A <label> for the element forwards clicks to it.
   const label = hit.closest('label');
   if (label && ((label as HTMLLabelElement).control === el || label.contains(el))) return true;
