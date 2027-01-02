@@ -6,7 +6,7 @@ A retest checks on a new build whether a [finding](QA-FINDINGS.md) of a saved [r
 
 A saved-run comparison counts observations carrying the selected run ID and a timestamp inside that run. Reopening an already saved comparison does not count its earlier passes again. A retest keeps separate conditions for the viewport, locale, user state, audience and saved journey. The shortest reproduction comes from the newest recorded failing build for that condition.
 
-A misdated failure for the same condition can make a result unverified. Only the exact saved journey step with the same version and definition can supply comparison evidence. Later retests cannot change what was known at the time of an earlier comparison.
+A misdated failure for the same condition can make a result unverified. It does not hide a failure seen in the run itself. A finding whose failures do not fit the earlier run stays in the comparison as not verified, and is not listed as new. Only the exact saved journey step with the same version and definition can supply comparison evidence. Later retests cannot change what was known at the time of an earlier comparison.
 
 ```text
 owner starts a plan ──────┐

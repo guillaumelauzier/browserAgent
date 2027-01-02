@@ -149,6 +149,8 @@ describe('a mixed run in every format', () => {
     ]);
     const view = buildReport(run, [], { device: '1280x800' });
     expect(view.passedObservations).toBe(1);
+    // The check of that pass failed elsewhere, so the sentence is about the observation and not about the check.
+    expect(renderMarkdown(view)).toContain('1 observation that found no problem.');
     expect(view.findings[0]).toMatchObject({ actual: 'Desktop receipt missing', steps: ['Open the desktop form'], devices: ['1280x800'] });
     expect(view.findings[0]!.occurrences.map((o) => o.device)).toEqual(['1280x800', '1280x800']);
     expect(renderMarkdown(view)).not.toContain('Mobile receipt missing');

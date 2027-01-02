@@ -5,7 +5,7 @@ import { RETEST_LABELS } from '../../src/qa/report/view';
 import { compareRuns } from '../../src/qa/retest/compare';
 import type { PinName } from '../../src/qa/retest/pins';
 import type { OwnerResult } from '../../src/qa/retest/RetestService';
-import type { ReplayResult } from '../../src/qa/retest/runner';
+import { PROBLEMS, type ReplayResult } from '../../src/qa/retest/runner';
 import { PROJECT } from '../fixtures/qa/observations';
 import { CONDITIONS, FOUND, ORIGIN, SETUP, START, retestHarness, savedRun, type RetestHarness } from '../fixtures/qa/retestHarness';
 
@@ -459,6 +459,27 @@ describe('two saved runs', () => {
     const result = compareRuns({ run: before, conditions: CONDITIONS }, { run: after, conditions: CONDITIONS }, []);
     expect(result.rows).toMatchObject([{ outcome: 'not-verified', conditions: [{ passes: 0, failures: 0, evidence: [] }] }]);
     expect(result.added).toEqual([]);
+  });
+
+  it.each<[string, Partial<RawObservation>]>([
+    ['before the run', { observedAt: FOUND - 5000 }],
+    ['after the end of the run', { observedAt: FOUND + 70_000 }],
+    ['in another run', { runId: 'run-0' }],
+  ])('keeps a finding that failed %s, undecided, and does not list it as new', async (_name, over) => {
+    const before = await savedRun('run-1', FOUND, [over]);
+    for (const failures of [0, 3]) {
+      const after = await savedRun('run-2', FOUND + HOUR, [{ build: 'build-42', failures }]);
+      const result = compareRuns({ run: before, conditions: CONDITIONS }, { run: after, conditions: CONDITIONS }, []);
+      expect(result.rows).toMatchObject([{ outcome: 'not-verified', reason: PROBLEMS.misattributed }]);
+      expect(result.added).toEqual([]);
+    }
+  });
+
+  it('a misdated failure does not hide one seen in the run', async () => {
+    const before = await savedRun('run-1', FOUND, [{}]);
+    const after = await savedRun('run-2', FOUND + HOUR, [{ build: 'build-42' }, { build: 'build-42', observedAt: FOUND + 5000 }]);
+    const result = compareRuns({ run: before, conditions: CONDITIONS }, { run: after, conditions: CONDITIONS }, []);
+    expect(result.rows[0]).toMatchObject({ outcome: 'still-failing', conditions: [{ failures: 3 }] });
   });
 
   it('does not use a newer same-build failure to classify an older saved comparison', async () => {

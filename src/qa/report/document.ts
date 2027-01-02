@@ -128,7 +128,7 @@ function overview(v: ReportView): Block[] {
       : { kind: 'text', text: v.coverage.some((c) => c.planned) ? NONE : 'Not known: no plan was recorded.' },
     { kind: 'heading', level: 3, text: 'Counts' },
     { kind: 'table', head: ['Count', 'In this report', 'In the whole run'], rows: (Object.keys(COUNT_LABELS) as CountKey[]).map((k) => [COUNT_LABELS[k], `${v.shown[k]}`, `${v.totals[k]}`]) },
-    { kind: 'text', text: `${plural(v.passedObservations, 'observation')} of checks that ran and found no problem.` },
+    { kind: 'text', text: `${plural(v.passedObservations, 'observation')} that found no problem.` },
     { kind: 'heading', level: 3, text: 'Blockers' },
     v.blockers.length ? { kind: 'list', items: v.blockers.map(line) } : { kind: 'text', text: NONE },
     { kind: 'heading', level: 3, text: 'Fix first' },

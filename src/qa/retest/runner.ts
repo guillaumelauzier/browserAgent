@@ -30,6 +30,7 @@ export const PROBLEMS = {
   'not-run': 'The check did not run.',
   'path-blocked': 'The plan of the run lists this page as not tested.',
   'records-missing': 'Some records of the run did not pass the privacy check, so a failure could be missing.',
+  misattributed: 'A recorded failure does not fit the run it is saved in, by its time or its run ID, so the result is not certain.',
   'left-out': 'Not every condition in which it failed was replayed.',
   precondition: 'The page did not show what the journey needs to begin.',
   'other-step': 'The journey ended at another step than the one it failed at before.',
