@@ -1,5 +1,7 @@
 import type { ModelProviderConfig } from '../types';
 import { nativeFallbackFor } from './nativeFallbacks';
+import { AgentError } from '../../shared/types/results';
+import { withTimeout } from '../../shared/util/timeout';
 
 /**
  * Local model servers (Milestone 8). Ollama and the llama.cpp server both expose
@@ -125,20 +127,21 @@ const failed = (r: JsonReply): r is { failure: 'timeout' | 'network' } => 'failu
 
 async function getJson(fetchFn: ProbeFetch, url: string, timeoutMs: number, init: RequestInit = {}): Promise<JsonReply> {
   const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
+  const exchange = async () => {
     const res = await fetchFn(url, { ...init, signal: ctrl.signal, redirect: 'manual' });
-    let body: unknown;
-    try {
-      body = await res.json();
-    } catch {
-      body = undefined;
+    if (!res.ok) {
+      // Health and capability checks need only the status on failure.
+      void res.body?.cancel().catch(() => undefined);
+      return { status: res.status, body: undefined };
     }
+    const body: unknown = await res.json().catch(() => undefined);
     return { status: res.status, body };
-  } catch {
-    return { failure: ctrl.signal.aborted ? 'timeout' : 'network' };
-  } finally {
-    clearTimeout(t);
+  };
+  try {
+    return await withTimeout(exchange(), timeoutMs, 'Local provider metadata');
+  } catch (e) {
+    ctrl.abort();
+    return { failure: e instanceof AgentError && e.code === 'TIMEOUT' ? 'timeout' : 'network' };
   }
 }
 
@@ -232,11 +235,11 @@ export async function probeProvider(config: Pick<ModelProviderConfig, 'baseUrl' 
     const tags = await getJson(fetchFn, `${local.origin}/api/tags`, timeoutMs);
     if (failed(tags)) return unreachable('ollama', local.origin, tags, o);
     if (tags.status === 403) return { kind: 'ollama', reachable: true, status: 'origin_blocked', problems: [ollamaOriginAdvice(o.extensionOrigin)] };
-    if (tags.status >= 400) return { kind: 'ollama', reachable: true, status: 'error', problems: [`Ollama answered HTTP ${tags.status} at ${local.origin}/api/tags. Check that this address is Ollama.`] };
-    const models = isObj(tags.body) && Array.isArray(tags.body.models) ? tags.body.models.flatMap((m) => (isObj(m) && typeof m.name === 'string' ? [m.name] : [])) : [];
+    if (tags.status < 200 || tags.status >= 300 || !isObj(tags.body) || !Array.isArray(tags.body.models)) {
+      return { kind: 'ollama', reachable: true, status: 'error', problems: [`Ollama's model catalogue at ${local.origin}/api/tags did not return a valid model list (HTTP ${tags.status}). Check the server address.`] };
+    }
+    const models = tags.body.models.flatMap((m) => (isObj(m) && typeof m.name === 'string' ? [m.name] : []));
     const probe: ProviderProbe = { kind: 'ollama', reachable: true, availableModels: models, problems };
-    const version = await getJson(fetchFn, `${local.origin}/api/version`, timeoutMs);
-    if (!failed(version) && version.status < 400 && isObj(version.body) && typeof version.body.version === 'string') probe.serverVersion = version.body.version;
     if (!config.model.trim()) {
       probe.status = 'model_missing';
       problems.push(models.length ? 'Choose one of the installed models.' : `No model is installed. ${info.pullHint('qwen3:8b')}`);
@@ -248,10 +251,19 @@ export async function probeProvider(config: Pick<ModelProviderConfig, 'baseUrl' 
       problems.push(`Model "${config.model}" is not installed. ${info.pullHint(config.model)}${models.length ? ` Installed: ${models.slice(0, 8).join(', ')}.` : ''}`);
       return probe;
     }
-    const show = await showModel(fetchFn, local.origin, config.model, timeoutMs);
+    // The catalogue is the preflight. The remaining reads are independent metadata for this installed model.
+    const [version, show, ps] = await Promise.all([
+      getJson(fetchFn, `${local.origin}/api/version`, timeoutMs),
+      showModel(fetchFn, local.origin, config.model, timeoutMs),
+      getJson(fetchFn, `${local.origin}/api/ps`, timeoutMs),
+    ]);
+    if (!failed(version) && isObj(version.body) && typeof version.body.version === 'string') probe.serverVersion = version.body.version;
+    if (failed(show)) {
+      return { ...probe, status: 'not_running', failure: show.failure, problems: ['Ollama listed the model, but its capability check did not finish. Check that the local server is responding, then retry.'] };
+    }
     // Chrome sends an Origin header with POST but not with the extension's GET: Ollama's origin check shows here first.
-    if (!failed(show) && show.status === 403) return { ...probe, status: 'origin_blocked', problems: [ollamaOriginAdvice(o.extensionOrigin)] };
-    if (!failed(show) && show.status < 400) {
+    if (show.status === 403) return { ...probe, status: 'origin_blocked', problems: [ollamaOriginAdvice(o.extensionOrigin)] };
+    if (isObj(show.body)) {
       const f = ollamaShowFacts(show.body);
       if (f.supportsTools !== undefined) probe.supportsTools = f.supportsTools;
       if (f.supportsThinking !== undefined) probe.supportsThinking = f.supportsThinking;
@@ -259,8 +271,7 @@ export async function probeProvider(config: Pick<ModelProviderConfig, 'baseUrl' 
       if (f.runtimeContext !== undefined) probe.runtimeContext = f.runtimeContext;
     }
     // What the server allocated for the loaded model wins over the model's parameters (#144: 4096 loaded, 40960 maximum).
-    const ps = await getJson(fetchFn, `${local.origin}/api/ps`, timeoutMs);
-    if (!failed(ps) && ps.status < 400 && isObj(ps.body) && Array.isArray(ps.body.models)) {
+    if (!failed(ps) && isObj(ps.body) && Array.isArray(ps.body.models)) {
       const running = (ps.body.models as unknown[]).find((m) => isObj(m) && (sameOllamaModel(String(m.name ?? ''), config.model) || sameOllamaModel(String(m.model ?? ''), config.model)));
       probe.loaded = !!running;
       if (isObj(running) && typeof running.context_length === 'number' && running.context_length > 0) probe.runtimeContext = running.context_length;
@@ -285,13 +296,15 @@ export async function probeProvider(config: Pick<ModelProviderConfig, 'baseUrl' 
     if (failed(health)) return unreachable('llamacpp', local.origin, health, o);
     const probe: ProviderProbe = { kind: 'llamacpp', reachable: true, status: 'ready', problems };
     if (health.status === 503) {
-      probe.status = 'loading';
-      problems.push('The llama.cpp server is still loading its model; try again in a moment.');
-    } else if (health.status >= 400) {
-      probe.status = 'error';
-      problems.push(`The llama.cpp server reported HTTP ${health.status} on /health.`);
+      return { ...probe, status: 'loading', problems: ['The llama.cpp server is still loading its model; try again in a moment.'] };
     }
-    const props = await getJson(fetchFn, `${local.origin}/props`, timeoutMs);
+    if (health.status < 200 || health.status >= 300) {
+      return { ...probe, status: 'error', problems: [`The llama.cpp server reported HTTP ${health.status} on /health.`] };
+    }
+    const [props, models] = await Promise.all([
+      getJson(fetchFn, `${local.origin}/props`, timeoutMs),
+      getJson(fetchFn, `${local.origin}/v1/models`, timeoutMs),
+    ]);
     if (!failed(props) && props.status < 400 && isObj(props.body)) {
       const gen = props.body.default_generation_settings;
       const nCtx = isObj(gen) ? gen.n_ctx : undefined;
@@ -302,13 +315,12 @@ export async function probeProvider(config: Pick<ModelProviderConfig, 'baseUrl' 
       const caps = props.body.chat_template_caps;
       if (isObj(caps) && typeof caps.supports_tools === 'boolean') probe.supportsTools = caps.supports_tools;
     }
-    const models = await getJson(fetchFn, `${local.origin}/v1/models`, timeoutMs);
     if (!failed(models) && models.status < 400 && isObj(models.body) && Array.isArray(models.body.data)) {
       probe.availableModels = models.body.data.flatMap((m) => (isObj(m) && typeof m.id === 'string' ? [m.id] : []));
     }
     if (probe.supportsTools === false) {
       problems.push('The loaded chat template does not support tool calling. Start llama-server with --jinja and a model whose template supports tools.');
-      if (probe.status === 'ready') probe.status = 'no_tools';
+      probe.status = 'no_tools';
     }
     return probe;
   }

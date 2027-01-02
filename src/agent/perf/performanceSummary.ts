@@ -53,7 +53,9 @@ export interface PerfTiming {
   planningMs: number;
   inferenceMs: number;
   answerMs: number;
-  /** Recorded action handling. Current controllers exclude approval waits. Background observations are separate. */
+  /** Time in retry requests, included in modelCumulativeMs. Internal resend time is part of the original request. */
+  retryRequestMs?: number;
+  /** Browser handling and background observations. Current controllers exclude approval waits. */
   browserMs: number;
   /** Time within active runs spent waiting for recorded action approvals. */
   actionApprovalMs?: number;
@@ -61,7 +63,7 @@ export interface PerfTiming {
   planApprovalMs?: number;
   /** Wall-clock time outside runs and plan approval: paused, waiting for a reply, queued. Undefined on records without running time. */
   otherWaitMs?: number;
-  /** Active time outside requests, recorded browser handling and action approvals (observations, saves, agent work). */
+  /** Active time outside requests, recorded browser handling and action approvals (saves and other agent work). */
   unattributedMs: number;
 }
 
@@ -219,6 +221,7 @@ export function summarizePerformance(task: SummaryInput, now: number = Date.now(
     planningMs: calls.planningMs,
     inferenceMs: calls.inferenceMs,
     answerMs: calls.answerMs,
+    ...(calls.retryRequestMs !== undefined && { retryRequestMs: calls.retryRequestMs }),
     browserMs,
     ...(m?.actionApprovalMs !== undefined && { actionApprovalMs: m.actionApprovalMs }),
     ...(planApprovalMs !== undefined && { planApprovalMs }),

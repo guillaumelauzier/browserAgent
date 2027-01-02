@@ -217,8 +217,8 @@ export class ElementLocator {
     let found: Element | undefined;
     for (const el of this.inspector.interactiveElements()) {
       if (el === exclude || !isPresented(el) || !sameControl(fingerprintOf(el), fp)) continue;
-      // Matches with their own ref count as candidates (so there is no guessing), but are never chosen.
-      if (this.inspector.refs.peek(el) !== undefined) return undefined;
+      // Previously scanned matches, including omitted controls, are never chosen as replacements.
+      if (this.inspector.refs.wasObserved(el)) return undefined;
       if (found) return undefined;
       found = el;
     }

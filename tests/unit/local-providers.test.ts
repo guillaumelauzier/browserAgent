@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { clearInstalledModelsCache, detectLocalProvider, installedOllamaModels, probeProvider } from '../../src/agent/providers/localProviders';
 import { testProvider } from '../../src/agent/providers/providerFactory';
 
@@ -89,7 +89,34 @@ describe('local provider probe (M8)', () => {
 
     const loading = server({ 'GET /health': { status: 503, body: { error: { message: 'Loading model' } } }, 'GET /props': { body: { chat_template_caps: { supports_tools: false } } } });
     const p = await probeProvider({ baseUrl: 'http://localhost:8080/v1', model: 'm' }, loading.fetchFn);
-    expect(p.problems.join(' ')).toMatch(/still loading.*--jinja/);
+    expect(p).toMatchObject({ status: 'loading', problems: [expect.stringContaining('still loading')] });
+    expect(loading.calls).toEqual(['GET /health']);
+  });
+
+  it('bounds a stalled catalogue body and classifies it as a timeout instead of a missing model', async () => {
+    vi.useFakeTimers();
+    try {
+      let signal: AbortSignal | null | undefined;
+      const response = new Response(new ReadableStream({ start() {} }));
+      const stalls = probeProvider({ baseUrl: ollamaUrl, model: 'x' }, async (_url, init) => {
+        signal = init.signal;
+        return response;
+      }, { timeoutMs: 200 });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(await stalls).toMatchObject({ status: 'not_running', failure: 'timeout' });
+      expect(signal?.aborted).toBe(true);
+      const ready = server({ 'GET /api/tags': { body: { models: [{ name: 'x' }] } }, 'POST /api/show': { body: { capabilities: ['tools'] } } });
+      expect(await probeProvider({ baseUrl: ollamaUrl, model: 'x' }, ready.fetchFn)).toMatchObject({ status: 'ready' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not report ready from an unavailable capability read after the catalogue succeeds', async () => {
+    const s = server({ 'GET /api/tags': { body: { models: [{ name: 'x' }] } }, 'POST /api/show': 'down' });
+    const status = await probeProvider({ baseUrl: ollamaUrl, model: 'x' }, s.fetchFn);
+    expect(status).toMatchObject({ status: 'not_running', modelAvailable: true, failure: 'network' });
+    expect(status.problems[0]).toContain('capability check did not finish');
   });
 
   it('remote providers are not probed at all', async () => {
@@ -105,6 +132,10 @@ describe('local provider probe (M8)', () => {
     expect(down.probe?.reachable).toBe(false);
     const missing = await testProvider(provider, { baseUrl: ollamaUrl, model: 'x' }, server({ 'GET /api/tags': { body: { models: [] } } }).fetchFn);
     expect(missing.probe?.modelAvailable).toBe(false);
+    const blocked = await testProvider(provider, { baseUrl: ollamaUrl, model: 'x' }, server({
+      'GET /api/tags': { body: { models: [{ name: 'x' }] } }, 'POST /api/show': { status: 403 },
+    }).fetchFn);
+    expect(blocked.probe?.status).toBe('origin_blocked');
     expect(prompts).toBe(0);
     const okRun = await testProvider(provider, { baseUrl: ollamaUrl, model: 'x' }, server({ 'GET /api/tags': { body: { models: [{ name: 'x:latest' }] } }, 'POST /api/show': { body: { capabilities: ['tools'] } } }).fetchFn);
     expect(okRun).toMatchObject({ reply: 'OK', probe: { supportsTools: true } });

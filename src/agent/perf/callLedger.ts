@@ -26,6 +26,7 @@ export const emptyFold = (): CallFold => ({
   aborted: 0,
   inFlight: 0,
   retried: 0,
+  retryRequestMs: 0,
   resends: 0,
   cumulativeMs: 0,
   settledMs: 0,
@@ -63,6 +64,7 @@ export const durationOf = (r: ModelCallRecord, now: number): number => (r.outcom
  */
 export function foldCalls(records: readonly ModelCallRecord[], now: number, base?: CallFold): CallFold {
   const f: CallFold = { ...(base ?? emptyFold()) };
+  if (f.retried === 0) f.retryRequestMs = 0;
   const intervals: [number, number][] = [];
   for (const r of records) {
     const ms = durationOf(r, now);
@@ -72,7 +74,10 @@ export function foldCalls(records: readonly ModelCallRecord[], now: number, base
     else if (c === 'failed') f.failed++;
     else if (c === 'aborted') f.aborted++;
     else f.inFlight++;
-    if (isRetry(r)) f.retried++;
+    if (isRetry(r)) {
+      f.retried++;
+      if (f.retryRequestMs !== undefined) f.retryRequestMs += ms;
+    }
     f.resends += Math.max(0, r.resends ?? 0);
     f.cumulativeMs += ms;
     if (c !== 'in_flight') f.settledMs += ms;
