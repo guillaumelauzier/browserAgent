@@ -1,6 +1,6 @@
 /** Capability runs (#370): plan, start, progress, pause, restart, refusals and comparison. Synthetic projects and pages. */
 import { readFileSync } from 'node:fs';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { areaOf } from '../../src/capabilities/quickSmoke';
 import { CapabilityStore, KEEP_RUNS } from '../../src/capabilities/store';
 import { AgentError } from '../../src/shared/types/results';
@@ -81,9 +81,10 @@ describe('running', () => {
     expect(stored).not.toMatch(/person@|example\.test|Synthetic alpha/);
     const plan = (await w.service.plans(w.ids.alpha)).find((p) => p.id === ref.planId)!;
     expect(plan).toMatchObject({ status: 'finished', tabIds: [], used: { pages: 2, actions: 2, modelCalls: 0 } });
-    await new Promise((r) => setTimeout(r, 80));
-    expect(w.views.at(-1)).toMatchObject({ planId: ref.planId, status: 'finished' });
-    expect(w.alarms.at(-1)).toBeUndefined();
+    await vi.waitFor(() => {
+      expect(w.views.at(-1)).toMatchObject({ planId: ref.planId, status: 'finished' });
+      expect(w.alarms.at(-1)).toBeUndefined();
+    });
   });
 
   it('stops when the site shows another account in the middle, and findings name the role, not the account', async () => {
@@ -279,11 +280,16 @@ describe('worker restart', () => {
 
   it('closes a run whose last page was done when the worker stopped, and shows its working time', async () => {
     const end = w.service.end.bind(w.service);
+    const finalization = gate();
     // The first worker stops here: the end is never noted.
-    w.service.end = () => new Promise(() => undefined);
+    w.service.end = () => {
+      finalization.open();
+      return new Promise(() => undefined);
+    };
     const { ref } = await w.review();
     try {
       await w.runs.start(ref, 1);
+      await finalization.promise;
       const finalizing = await w.until(ref.planId, (v) => v.status === 'finalizing' && v.report?.saved === true);
       expect(finalizing).toMatchObject({ activeMs: 4_000, items: [{ state: 'completed' }] });
       expect(finalizing.endedAt).toBeUndefined();
