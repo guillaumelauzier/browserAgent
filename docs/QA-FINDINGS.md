@@ -1,5 +1,7 @@
 # QA findings
 
+Findings keep one fingerprint across devices and builds. A pass in a different audience, locale, viewport or saved journey step cannot make a failure intermittent. The frequency and the occurrence list still show the evidence recorded for the finding.
+
 Status: implemented as pure modules in `src/qa/findings/` (#354). Tested on synthetic observations only; not live-certified. The QA reports ([#355](QA-REPORTS.md)) store and show its snapshots; the [run panel](RUN-PANEL.md) feeds it.
 
 A checker reports what it saw. The model removes private data, groups repeats into findings, and gives each finding a state and a priority with the reason in words.
