@@ -131,6 +131,34 @@ test('RPC initializes, discovers only fixed tools, refuses unauthorized actions 
   assert.equal(msg('resources/read').error.code, -32601);
   assert.equal(rpc({ jsonrpc: '2.0', method: 'tools/call', params: { name: startName } }), undefined);
 });
+test('MCP returns only aggregate progress and results, including on terminal request replay', async () => {
+  let finish;
+  const tools = createQaTools({ enabled: true, run: (progress) => new Promise((resolve) => {
+    progress({ phase: 'testing', total: 3, testsFinished: 1, attemptsFinished: 1, current: { file: 'tests/e2e/example.spec.ts', line: 12 } });
+    finish = resolve;
+  }) });
+  const rpc = createRpc(tools);
+  const args = { requestId: firstId };
+  rpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } });
+  const call = (name) => rpc({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: args } }).result;
+  assert.equal(call(startName).structuredContent.state, 'running');
+  await tick();
+  assert.deepEqual(call(statusName).structuredContent.progress, { phase: 'testing', total: 3, testsFinished: 1, attemptsFinished: 1 });
+  const details = [{ file: 'tests/e2e/example.spec.ts', line: 12, title: 'Synthetic detail' }];
+  const aggregate = summarizeReport(report(), 0);
+  finish({ ...aggregate, tests: details, diagnosticsComplete: true, revision: 'local-revision' });
+  await tick();
+  assert.deepEqual(tools.call(statusName, args).structuredContent.tests, details);
+  for (const name of [statusName, startName, cancelName]) {
+    const result = call(name);
+    assert.deepEqual(result.structuredContent.counts, aggregate.counts);
+    assert.equal(result.structuredContent.state, 'passed');
+    assert.equal(result.structuredContent.requestId, firstId);
+    assert.equal(result.structuredContent.diagnosticsComplete, true);
+    assert.equal(result.isError, false);
+    assert.doesNotMatch(JSON.stringify(result), /spec\.ts|Synthetic detail|local-revision/);
+  }
+});
 test('bounded child returns timeout and a clean exit without forwarding output', { skip: process.platform === 'win32' }, async () => {
   assert.deepEqual(await runBounded(process.execPath, ['-e', 'console.log("SYNTHETIC_PRIVATE_CANARY")'], {}, 5000), { kind: 'exit', code: 0 });
   assert.deepEqual(await runBounded(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {}, 100), { kind: 'timeout' });
