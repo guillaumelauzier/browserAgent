@@ -77,6 +77,24 @@ describe('private data', () => {
 });
 
 describe('failed files', () => {
+  it('keeps bounded, sanitized HTTP failures as request review evidence, separate from broken assets', async () => {
+    const url = 'https://shop.example.test/api/availability?secret=fixture-private-value';
+    const missing = 'https://shop.example.test/api/optional';
+    const resources = [resource(url, { initiator: 'fetch', status: 503 }), resource(url, { initiator: 'fetch', status: 503 }),
+      resource(missing, { initiator: 'xmlhttprequest', status: 404 }), resource(url, { initiator: 'fetch', status: 0 }),
+      resource(url, { initiator: 'fetch', status: 200 })];
+    const sample = sampleOf({ resources });
+    expect(sample.assets.failed).toEqual([]);
+    expect(sample.assets.seen).toBe(0);
+    expect(sample.requestErrors?.map(({ asset, status }) => [asset.path, status])).toEqual([['/api/availability', 503], ['/api/optional', 404]]);
+    const result = sampleObservations(sample, [], RUN).find(({ rule }) => rule === 'review-request-error')!;
+    expect(result).toMatchObject({ basis: 'heuristic', confidence: 'low', failures: 1, impact: { blocksCriticalPath: false } });
+    expect(JSON.stringify(await redactObservation(result))).not.toMatch(/fixture-private-value|shop\.example\.test/);
+    const clean = sampleOf({ resources: resources.slice(-2) });
+    expect(sampleObservations(clean, [], RUN).find(({ rule }) => rule === 'files-load')?.attempts).toBe(0);
+    expect(sampleObservations(clean, [], RUN).some(({ rule }) => rule === 'review-request-error')).toBe(false);
+  });
+
   it('reports each once and leaves requests, fonts and shown images to others', () => {
     const at = 'https://shop.example.test/';
     const s = sampleOf({

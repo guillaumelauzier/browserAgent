@@ -1,5 +1,7 @@
 # QA runtime checks
 
+When Resource Timing exposes a fetch or XHR HTTP error, the audit records a redacted route and status for review. Several requests with the same retained route and status share one evidence entry. An optional lookup can return an HTTP error during a working journey, so this is a hypothesis about impact. Unavailable status and a successful response do not prove that the intended task completed. The check reads existing timing entries and captures no payload or headers.
+
 The quick smoke check and Full UX audit use the runtime modules in `src/qa/runtime/` (#352). Browser evidence comes from synthetic local pages. A runtime sample is attributed to the exact address, including URL parameters and fragment, during its observation window.
 
 A runtime check watches one open page for a short time and reports what plain page assertions miss: slow loading, layout shift, blocked main thread, failed files, blank or lost canvases, broken images, stalled video, missing captions, and movement that ignores reduced motion.
@@ -99,6 +101,8 @@ Rule `image-in-time`, one result per page. Used by [Run a check](RUN-PANEL.md) w
 It is a measurement on one computer and one network, not what visitors experience.
 
 ## Tests
+
+`tests/e2e/qa-fieldwork-evidence.spec.ts` uses a local workshop site with seeded and working builds at desktop, tablet and phone widths. It checks the layout, native link destination, request status and uncaught script error using the production checkers. It also checks that an expected optional HTTP error stays out of confirmed asset failures. The labeled cells cover only those observations. A separate trusted-key check verifies that the fallback opens the intended menu without activating another control, and that a disappearing dialog does not earn a focus-containment pass.
 
 - `tests/e2e/qa-runtime.spec.ts`: one synthetic page (`tests/fixtures/qa-runtime/gallery.html`) in real Chromium. Without a fault it must give no finding of any kind; each fault changes one thing and must give exactly the expected finding. The spec bundles the modules like the extension and runs them in its page.
 - `tests/unit/qa-runtime-*.test.ts`: limits, disconnecting, refusals, redaction, aggregation, budgets.
