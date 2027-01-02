@@ -22,6 +22,7 @@ import { claimedFiles, conversationConflict, redactConversationUrls, redactedCon
 import { deriveOps } from './opsView';
 import { DEFAULT_QUOTA_COOLDOWN_MS, MAX_PUBLICATION_FOLLOWUPS, dispatchHold, observeInspection, observePublication, resetBlocked } from './capabilities';
 import { detectQuota, MAX_NOTICE_REPLY_CHARS, quietSince } from '../orchestration/adapters/common';
+import { watchReply } from './stall';
 import { findErrorNotice } from '../orchestration/adapters/notices';
 import { detectPerplexityQuota } from '../orchestration/adapters/perplexity';
 import { acknowledge, intentProblem, mayTypeWithoutConfirmation, previousUserMatches, recordAttempt, sealIntent } from './dispatch';
@@ -2564,6 +2565,7 @@ export class ResearchLoopEngine {
         if (links.length) turn.replyLinks = links;
         turn.repliedAt = this.now();
         delete turn.poll;
+        delete turn.watch;
         await save();
         if (labels.changed) await this.save(p);
         await this.event(p, 'info', `${SESSION_LABEL[turn.session]} finished its reply (${text.length} characters).`, { session: turn.session, ...(turn.roundId && { roundId: turn.roundId }) });
@@ -2576,6 +2578,13 @@ export class ResearchLoopEngine {
       if (turn.poll?.hash !== hash) {
         turn.poll = { hash, since: this.now(), length: 0 };
         await save();
+      }
+      if (researcher && !(turn.deadline && this.now() > turn.deadline)) {
+        const change = watchReply(turn, ins, fnv(text), this.now());
+        if (change) await save();
+        const about = { session: turn.session, ...(turn.assignmentId && { assignmentId: turn.assignmentId }) };
+        if (change === 'stalled') await this.event(p, 'warning', `${turn.researcherId ?? SESSION_LABEL[turn.session]} has shown no new text for ${Math.round((this.now() - turn.watch!.at) / 60_000)} min. It may be stuck or on a long step: check its conversation. The loop keeps waiting and sends nothing.`, about);
+        if (change === 'resumed') await this.event(p, 'info', `${turn.researcherId ?? SESSION_LABEL[turn.session]} is showing new text again.`, about);
       }
     }
     if (turn.deadline && this.now() > turn.deadline) {

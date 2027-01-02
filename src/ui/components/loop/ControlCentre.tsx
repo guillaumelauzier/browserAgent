@@ -22,6 +22,7 @@ export function ResearcherChip({ r }: { r: ResearcherOverview }) {
     <span className="row" data-testid={`researcher-${r.id}`} title={extra || undefined} style={{ gap: 4 }}>
       <span>{r.label}</span>
       <Badge tone={r.cooldownUntil && r.status !== 'blocked' ? 'warning' : RESEARCHER_TONE[r.status]}>{r.cooldownUntil && r.status !== 'blocked' ? 'cooldown' : RESEARCHER_TEXT[r.status]}</Badge>
+      {r.quietSince ? <Badge tone="warning">{`no new text since ${time(r.quietSince)}`}</Badge> : null}
       {r.leaseExpiresAt ? <span className="muted small">leased</span> : null}
     </span>
   );
