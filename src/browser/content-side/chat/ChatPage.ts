@@ -9,7 +9,7 @@ import { isDisabled, isEditable, isVisible, sensitiveFieldKind } from '../../dom
 import { detectChallenge, inChallengeWidget } from '../../dom/challenge';
 import { ClickController } from '../../interaction/ClickController';
 import { TypingController } from '../../interaction/TypingController';
-import { composerText, isProseMirrorComposer, matchesComposerText } from './composerText';
+import { composerText, geminiPostedText, isProseMirrorComposer, matchesComposerText } from './composerText';
 import {
   ALERT_HINT_RE,
   CHALLENGE_TEXT_RE,
@@ -527,7 +527,10 @@ export class ChatPage {
       // Generic inputs only qualify inside a composer carrier with its own Send.
       // Body-wide textboxes can be search, inline editors, or account forms.
       const scoped = Array.from(this.doc.querySelectorAll('textarea,[role="textbox"][contenteditable="true"]'))
-        .filter((el) => eligible(el) && !!el.closest(p.researcher!.composerScope) &&
+        .filter((el) => eligible(el) &&
+          (!!el.closest(p.researcher!.composerScope) ||
+            (p === CHAT_PROFILES.perplexity && !!el.closest('form') &&
+              /^(?:ask (?:a follow-up|anything|perplexity)|follow-up question)\b/i.test(accessibleName(el)))) &&
           !!this.researcherSend(p, el));
       return scoped.length === 1 ? scoped[0] : undefined;
     }
@@ -536,7 +539,9 @@ export class ChatPage {
   }
 
   private researcherSend(p: ChatProfile, composer: Element): HTMLElement | undefined {
-    const scope = composer.closest(`${p.researcher!.composerScope}, form`) ?? this.doc;
+    // Providers can put the editor in a nested form and its Send in the
+    // surrounding input area. Keep both within the same identified carrier.
+    const scope = composer.closest(p.researcher!.composerScope) ?? composer.closest('form') ?? this.doc;
     const candidates = Array.from(scope.querySelectorAll<HTMLElement>(`${p.send.join(',')},button,[role="button"]`))
       .filter((el) => providerVisible(el) && !el.closest(PROVIDER_CONTROL_EXCLUDED) &&
         !this.inMessage(el, p) && !inChallengeWidget(el) &&
@@ -569,6 +574,11 @@ export class ChatPage {
     const captcha = { kind: 'captcha' as const, message: 'Human verification required: the site is showing a verification check (CAPTCHA). Complete it yourself; BrowserAgent never interacts with it.' };
     // The shared detector (#157) adds Turnstile, reCAPTCHA and hCaptcha widgets and interstitial pages; invisible markers never count.
     if (detectChallenge(this.doc)?.blocking) return captcha;
+    if (p.researcher && this.first(['dialog[open]', '[role="dialog"]', '[role="alertdialog"]'], (el) =>
+      providerVisible(el) && !this.inMessage(el, p) &&
+      [accessibleName(el), ...Array.from(el.querySelectorAll('h1,h2,h3,[role="heading"]'))
+        .filter(providerVisible).map((heading) => collapse(heading.textContent))]
+        .some((label) => label.length <= 180 && CHALLENGE_TEXT_RE.test(label)))) return captcha;
     if (!composerFound && !p.researcher) {
       const text = collapse(this.doc.body?.textContent);
       // Some short interstitials expose only the response field or a localized notice.
@@ -663,7 +673,7 @@ export class ChatPage {
     if (p === CHAT_PROFILES.gemini) {
       const body = el.querySelector('.query-text, [data-test-id="query-text"]') ?? el;
       return providerVisible(body) && !body.querySelector('textarea,input,[contenteditable="true"]') &&
-        (body !== el || !el.querySelector('button,[role="button"]')) ? textOf(body) : '';
+        (body !== el || !el.querySelector('button,[role="button"]')) ? geminiPostedText(body) : '';
     }
     if (p !== CHAT_PROFILES.perplexity) return textOf(el);
     const bubble = el.closest('[class~="group/user-bubble"]');
@@ -699,6 +709,7 @@ export class ChatPage {
     const send = this.sendButton(p, composer);
     const userTexts = users.map((u) => this.userText(p, u));
     const lastAssistant = assistants.at(-1);
+    const previousUser = p.researcher ? userTexts.at(-2) : undefined;
     // Reply counts can change as older history loads while the latest question still waits.
     const latest = lastAssistant && !users.some((u) => lastAssistant.compareDocumentPosition(u) & Node.DOCUMENT_POSITION_FOLLOWING) ? lastAssistant : undefined;
     const root = latest ? this.replyRoot(p, latest) : undefined;
@@ -712,11 +723,12 @@ export class ChatPage {
       title: this.doc.title,
       composer: { found: !!composer, length: composer ? composerText(composer).length : 0 },
       canSend: !!send && !isDisabled(send),
-      generating: busy || !!this.stopButton(p) || this.providerStreaming(p, latest),
+      generating: busy || !!this.stopButton(p) || this.providerStreaming(p, latest ?? users.at(-1)),
       userCount: users.length,
       assistantCount: assistants.length,
       lastUserText: norm(userTexts.at(-1) ?? '').slice(0, 500),
       ...(users.length && { lastUserFingerprint: postedFingerprint(userTexts.at(-1) ?? '') }),
+      ...(previousUser?.trim() && { previousUserFingerprint: postedFingerprint(previousUser) }),
       markers,
       lastAssistantText: lastText.slice(0, MAX_REPLY_CHARS),
       quietMs: Date.now() - this.lastMutation,
@@ -795,6 +807,11 @@ export class ChatPage {
       for (const i of omitted) if (i >= 0) clones[i]?.remove();
       return composerText(copy).trim();
     };
+    const parts = this.replyBodies(p, el);
+    return parts.length ? parts.map(textOf).filter(Boolean).join('\n\n') : textOf(el);
+  }
+
+  private replyBodies(p: ChatProfile, el: Element): Element[] {
     for (const s of p.responseBody ?? []) {
       let parts: Element[];
       try {
@@ -805,9 +822,9 @@ export class ChatPage {
       parts = parts.filter((e) => (p !== CHAT_PROFILES.chatgpt || readable(e)) &&
         (!p.researcher || (providerVisible(e) && !e.closest(p.researcher.replyExtras ?? HIDDEN_PROVIDER_UI))) &&
         !parts.some((o) => o !== e && o.contains(e)));
-      if (parts.length) return parts.map(textOf).filter(Boolean).join('\n\n');
+      if (parts.length) return parts;
     }
-    return textOf(el);
+    return [];
   }
 
   /** Conversation title, model and mode labels, as shown (bounded). */
@@ -866,7 +883,8 @@ export class ChatPage {
     const suggestions = [...new Set(found(p.suggestions, attached).map((e) => (collapse(e.textContent) || accessibleName(e)).slice(0, BOUNDS.suggestionChars)).filter(Boolean))].slice(0, BOUNDS.suggestions);
     if (suggestions.length) out.suggestions = suggestions;
 
-    const links = httpsLinks(Array.from(root.querySelectorAll('a[href]')).filter((a) =>
+    const bodies = p.researcher ? this.replyBodies(p, root) : [];
+    const links = httpsLinks((bodies.length ? bodies : [root]).flatMap((body) => Array.from(body.querySelectorAll('a[href]'))).filter((a) =>
       !p.researcher || (providerVisible(a) && !a.closest(p.researcher.replyExtras ?? HIDDEN_PROVIDER_UI))), (a) => collapse(a.textContent) || accessibleName(a), BOUNDS.linkTextChars).map(({ href, label }) => ({ href, text: label }));
     if (links.length) out.links = links;
     const sourceEls = found(p.sources, attached).map((e) => (e.matches('a[href]') ? e : e.querySelector('a[href]'))).filter((e): e is Element => !!e);
@@ -950,6 +968,9 @@ export class ChatPage {
     const composer = this.composer(p);
     const blocker = this.blocker(p, !!composer, lastUser);
     if (blocker) throw new AgentError('INVALID_STATE', blocker.message);
+    if (lastUser && (!lastAssistant || precedes(lastAssistant, lastUser)) && this.providerStreaming(p, lastUser)) {
+      throw new AgentError('INVALID_STATE', '[PROVIDER_REPLY_STREAMING] This conversation is still generating a response. Wait for it to finish.');
+    }
     const research = this.research(p, lastUser);
     if (research?.state === 'plan') {
       throw new AgentError('INVALID_STATE', 'A research plan needs your approval in this conversation.');
@@ -1173,8 +1194,12 @@ export class ChatPage {
       throw new AgentError('INVALID_STATE', `The message box does not hold the exact prompt (read ${composerText(composer).length}, expected ${expected.replace(/\r\n?/g, '\n').length} characters). Nothing was sent.`);
     }
     const send = this.sendButton(p, composer);
-    if (!send) throw new AgentError('TARGET_NOT_FOUND', 'The Send button was not found.');
-    if (isDisabled(send)) throw new AgentError('TARGET_NOT_INTERACTABLE', 'The Send button is disabled.');
+    if (!send) throw new AgentError('TARGET_NOT_FOUND', p.researcher
+      ? '[PROVIDER_SEND_UNVERIFIED] A unique Send button could not be verified in the message box. Check the conversation and draft.'
+      : 'The Send button was not found.');
+    if (isDisabled(send)) throw new AgentError('TARGET_NOT_INTERACTABLE', p.researcher
+      ? '[PROVIDER_SEND_DISABLED] The Send button is disabled. Check for an active response or a warning beside the draft.'
+      : 'The Send button is disabled.');
     const old = history.users;
     const before = old.length;
     const beforeText = old.at(-1) ? normalizePostedText(this.userText(p, old.at(-1)!)) : undefined;
@@ -1191,7 +1216,7 @@ export class ChatPage {
     for (;;) {
       const { users } = this.conversationMessages(p);
       const latest = users.at(-1);
-      if (p.researcher && this.doc.location.href !== url) {
+      if (p.researcher && this.doc.location.href !== url && !sameConversation(url, this.doc.location.href)) {
         return { sent: 'unclear', evidence: ['[PROVIDER_THREAD_CHANGED] The tab changed after Send. Check the original conversation before retrying.'], userCount: before };
       }
       const blocker = this.blocker(p, !!this.composer(p), latest);
@@ -1211,15 +1236,17 @@ export class ChatPage {
       if (matches) {
         return { sent: 'verified', evidence: ['the prompt appeared as a new user message'], userCount: users.length };
       }
-      if (Date.now() >= until) return { sent: 'unclear', evidence: ['Send was clicked but the prompt was not found in the conversation'], userCount: users.length };
+      if (Date.now() >= until) return { sent: 'unclear', evidence: [p.researcher
+        ? '[PROVIDER_SEND_UNCONFIRMED] The newest posted message and its preceding turn could not confirm Send. Check the conversation before retrying.'
+        : 'Send was clicked but the prompt was not found in the conversation'], userCount: users.length };
       // The background tab's timers can be throttled. A rendered query should
       // wake the confirmation on DOM evidence, rather than waiting on polls.
-      if (p.researcher || platform === 'chatgpt') await this.waitForSubmitMutation(until);
+      if (p.researcher || platform === 'chatgpt') await this.waitForSubmitMutation(until, !!p.researcher);
       else await sleep(100);
     }
   }
 
-  private waitForSubmitMutation(until: number): Promise<void> {
+  private waitForSubmitMutation(until: number, researcher: boolean): Promise<void> {
     if (!this.doc.body || typeof MutationObserver !== 'function') return sleep(100);
     return new Promise<void>((resolve) => {
       const finish = () => {
@@ -1229,7 +1256,8 @@ export class ChatPage {
       };
       const observer = new MutationObserver(finish);
       const timer = setTimeout(finish, Math.max(0, until - Date.now()));
-      observer.observe(this.doc.body, { childList: true, subtree: true, characterData: true, attributes: true });
+      observer.observe(this.doc.body, { childList: true, subtree: true, characterData: true, attributes: true,
+        ...(researcher && { attributeFilter: ['class', 'data-testid', 'data-test-id', 'aria-hidden', 'aria-label', 'hidden', 'inert', 'style'] }) });
     });
   }
 }

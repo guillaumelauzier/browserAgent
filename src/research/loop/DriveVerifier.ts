@@ -111,6 +111,7 @@ export class DrivePublicationVerifier implements PublicationVerifier {
         } catch (e) {
           const c = classify(e, 'The reported document');
           if (c.reason === 'auth') return { status: 'error', message: c.message, auth: true };
+          if (c.reason !== 'missing') return { status: 'error', message: c.message, auth: false };
           notes.push(`${c.message} Searching the folder instead.`);
         }
       }

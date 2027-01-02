@@ -330,7 +330,11 @@ export class DriveClient {
 
   /** Full metadata of any file the granted scope can see (research loop verification). */
   async fileMeta(id: string): Promise<DriveFileMeta> {
-    return this.read<DriveFileMeta>(`${this.endpoints.drive}/files/${encodeURIComponent(id)}?fields=${encodeURIComponent(META_FIELDS)}&supportsAllDrives=true`, 'meta', true, id);
+    const file = await this.read<DriveFileMeta>(`${this.endpoints.drive}/files/${encodeURIComponent(id)}?fields=${encodeURIComponent(META_FIELDS)}&supportsAllDrives=true`, 'meta', true, id);
+    if (file?.id !== id) {
+      throw new AgentError('DATA_SOURCE_ERROR', 'Google Drive returned inconsistent document metadata.', false, { kind: 'drive_file_identity' });
+    }
+    return file;
   }
 
   /**
@@ -390,6 +394,9 @@ export class DriveClient {
       const { res, error, timedOut, redirected } = await this.send(url, {}, true, 'export');
       if (!res) throw new AgentError(timedOut ? 'TIMEOUT' : 'DATA_SOURCE_ERROR', error ?? 'Google Drive failed.', !redirected);
       if (!res.ok) throw await apiError(res);
+      if (google && /^(?:text\/html|application\/xhtml\+xml)\b/i.test(res.headers.get('content-type') ?? '')) {
+        throw new AgentError('DATA_SOURCE_ERROR', 'Google Drive returned a page instead of the requested document export.', false, { kind: 'drive_export_html' });
+      }
       return (await res.text()).slice(0, maxChars);
     } finally {
       // Integrity: a read of this file issued from now on never joins one begun before or during this content read
@@ -465,7 +472,7 @@ async function apiError(res: Response): Promise<AgentError> {
   // Google's machine reason only (validated by classifyGoogleError), never its free text.
   const cls = classifyGoogleError(res.status, body);
   const reason = cls.reason ? { reason: cls.reason } : {};
-  if (res.status === 401) return new AgentError('AUTH_REQUIRED', 'Google rejected the sign-in. Try publishing again to sign in.', true, { status: 401, kind: 'auth_revoked', ...reason });
+  if (res.status === 401) return new AgentError('AUTH_REQUIRED', 'Google Drive rejected the current authorization. Reconnect the authorized Google account.', true, { status: 401, kind: 'auth_revoked', ...reason });
   if (res.status === 403 && driveErrorReasons(body).some((r) => DRIVE_RATE_LIMIT_REASONS.has(r))) {
     // Not a refusal: `status` is left out so readers that treat `details.status === 403` as "no access"
     // (deliveryReceipt, DriveVerifier) do not report a rate limit as denied. `httpStatus` keeps the code.

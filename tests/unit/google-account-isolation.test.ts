@@ -520,6 +520,41 @@ describe('7. after Disconnect nothing signs in again until Connect (owner decisi
     await expect(restarted.getToken([SCOPES.driveReadonly])).rejects.toMatchObject({ code: 'AUTH_REQUIRED', details: { kind: 'disconnected' } });
   });
 
+  it('holds a saved grant after a restart when the explicit Connect flag was never committed', async () => {
+    const w = world();
+    await w.auth.connect([SCOPES.driveReadonly]);
+    await w.local.set({ [DISCONNECTED_KEY]: true });
+    const restarted = new GoogleAuth({ identity: identityApi(), session: w.session, local: w.local, strategy: w.strategy });
+    expect((await restarted.status()).connected).toBe(false);
+    await expect(restarted.getToken([SCOPES.driveReadonly])).rejects.toMatchObject({ details: { kind: 'disconnected' } });
+    expect(w.strategy.calls).toHaveLength(1);
+    await restarted.connect([SCOPES.driveReadonly]);
+    expect((await restarted.status()).connected).toBe(true);
+    expect(w.strategy.calls).toHaveLength(2);
+  });
+
+  it('a delayed removal after 401 cannot erase the grant from an explicit reconnect', async () => {
+    const w = world();
+    const old = await w.auth.connect([SCOPES.driveReadonly]);
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const remove = w.session.remove.bind(w.session);
+    w.session.remove = async (key) => {
+      entered.resolve();
+      await release.promise;
+      await remove(key);
+    };
+    const clearing = w.auth.invalidate(old);
+    await entered.promise;
+    const replacing = w.auth.connect([SCOPES.driveReadonly], true);
+    release.resolve();
+    await clearing;
+    const fresh = await replacing;
+    expect(fresh).not.toBe(old);
+    const restarted = new GoogleAuth({ identity: identityApi(), session: w.session, local: w.local, strategy: w.strategy });
+    expect(await restarted.getToken([SCOPES.driveReadonly])).toBe(fresh);
+  });
+
   it('the web flow is never launched (not even prompt=none) while disconnected', async () => {
     let launched = 0;
     const identity = identityApi({ launchWebAuthFlow: async () => (launched++, undefined) });
