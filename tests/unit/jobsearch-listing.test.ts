@@ -182,6 +182,38 @@ describe('shortlist evidence filters', () => {
     expect(out.suppressed.map(({ group, detail }) => [group.id, detail])).toEqual([[rejected.id, 'Does not match the visa sponsorship filter.']]);
   });
 
+  it.each([
+    ['Switzerland', 'switzerland', { location: 'Zürich' }, 'jobs'],
+    ['Schweiz', 'switzerland', { location: 'Genève' }, 'jobs'],
+    ['Germany', 'switzerland', { location: 'Zürich' }, 'suppressed'],
+    ['Germany', 'europe', { location: 'Berlin', country: 'DE' }, 'jobs'],
+    ['Allemagne', 'europe', { location: 'Berlin, Deutschland' }, 'jobs'],
+    ['Germany', 'europe', { location: 'Wien', country: 'Austria' }, 'suppressed'],
+    ['Germany', 'europe', { location: 'Berlin' }, 'review'],
+    ['United Arab Emirates', 'uae', { location: 'Dubai', country: 'AE' }, 'jobs'],
+    ['UAE', 'uae', { location: 'Dubai' }, 'review'],
+    ['Hamburg', 'europe', { location: 'Berlin' }, 'suppressed'],
+  ] as const)('a job is left out of %s only when it names another place (%s, %j)', (location, market, fields, expected) => {
+    const job = listing(fields, { market, description: 'Requirements:\n- Python' });
+    const out = shortlist([job], {}, { filters: { location } });
+    expect({ jobs: out.jobs.length, review: out.review.length, suppressed: out.suppressed.length }).toEqual({ jobs: 0, review: 0, suppressed: 0, [expected]: 1 });
+  });
+
+  it('reads a refused sponsorship beside a required permit', () => {
+    const read = (description: string, field?: string) => listing(field ? { sponsorship: field } : {}, { description }).sponsorship;
+    expect(read('Valid work permit required, no visa sponsorship.')).toBe('not_offered');
+    expect(read('Visa sponsorship is not available; a Swiss work permit is required.')).toBe('not_offered');
+    expect(read('', 'No, work permit required')).toBe('not_offered');
+    expect(read('No work visa required.')).toBe('unknown');
+  });
+
+  it('a duration is met when every skill it could mean reaches it', () => {
+    const own: MatchFact[] = [{ id: 'a', kind: 'skill', value: 'Python', verified: true, years: 6 }, { id: 'b', kind: 'experience', value: 'data engineer', verified: true, years: 7 }];
+    const status = (years: number) => shortlist([listing({}, { description: `Requirements:\n- ${years} years as a data engineer with Python` })], {}, { facts: own });
+    const of = (years: number) => [...status(years).jobs, ...status(years).review][0]!.match.requirements[0]!.status;
+    expect([of(5), of(7)]).toEqual(['met', 'uncertain']);
+  });
+
   it('keeps contradictory reposts and ambiguous durations visible without claiming a match', () => {
     const a = listing({ requisitionId: 'E-42', remote: 'Remote', sponsorship: 'Yes' }, { description: 'Required: 5 years of Python and SQL' });
     const b = listing({ requisitionId: 'E-42', remote: 'On site', sponsorship: 'No' }, { sourceId: 'another-board' });

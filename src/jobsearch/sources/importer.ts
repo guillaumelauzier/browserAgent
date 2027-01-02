@@ -172,7 +172,8 @@ export function importListings(input: ImportInput): ImportResult {
     }
     // A listing's own address counts only when it is on the source; elsewhere it is where to apply.
     const reported = sourceOf(f.url, JOB_SOURCES);
-    if (reported && reported.id !== source.id) {
+    // A former name's address belongs to its successor; nothing can be imported under the former name.
+    if (reported && (reported.aliasOf ?? reported.id) !== source.id) {
       result.rejected.push({ at: i + 1, reason: `This entry reports ${reported.name} as its source. Import it under that source.` });
       return;
     }

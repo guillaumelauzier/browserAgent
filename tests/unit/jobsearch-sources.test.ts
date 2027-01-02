@@ -80,6 +80,12 @@ describe('priority sources', () => {
     expect(result.rejected[0]?.reason).toMatch(/another market/);
   });
 
+  it.each([['foundit-gulf', 'uae', 'https://www.monstergulf.com/job/1'], ['indeed', 'canada', 'https://www.workopolis.com/job/1']] as const)('imports a listing with the former address of %s', (id, market, url) => {
+    const out = importListings({ source: source(id), market, retrievedAt: at, content: `Title: Engineer\nEmployer: Example Robotics\nSource URL: ${url}` });
+    expect(out.rejected).toEqual([]);
+    expect(out.listings[0]).toMatchObject({ applyUrl: url, provenance: { sourceId: id } });
+  });
+
   it('preserves the original application link separately from the posting address', () => {
     const board = 'https://www.jobs.ch/en/vacancies/synthetic-1?trk=board';
     const original = 'https://careers.example.test/apply/12?utm_source=board&role=12';

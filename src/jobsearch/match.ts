@@ -108,7 +108,8 @@ function checkRequirement(text: string, kind: RequirementResult['kind'], all: re
   const years = durations[0];
   if (years) {
     const experience = verified.filter((f) => f.kind === 'skill' || f.kind === 'experience');
-    if (experience.length > 1) return result('uncertain', 'Check which skill or experience the duration applies to.');
+    // Which one the duration is about matters only when they do not all reach it.
+    if (experience.length > 1 && !experience.every((f) => (f.years ?? 0) >= years)) return result('uncertain', 'Check which skill or experience the duration applies to.');
     const own = experience[0]?.years ?? 0;
     if (!own) return result('uncertain', `Asks for ${years} years; your profile states no duration.`);
     if (own < years) return result('no_evidence', `Asks for ${years} years; your profile shows ${own}.`);

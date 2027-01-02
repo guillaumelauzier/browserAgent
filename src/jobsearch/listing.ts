@@ -200,10 +200,13 @@ function remoteOf(text: string): JobListing['remote'] {
 }
 
 function offerOf(field: string | undefined, description: string, words: RegExp): { value: Offer } {
-  const statements = fold(description).split(/\n|(?<=[.!?])\s/).filter((line) => words.test(line));
-  if (field) statements.unshift(fold(field));
+  const condition = /\b(?:required|must already|optional|erforderlich|obligatoire|requis|richiest[oa])\b|يشترط|مطلوب/;
+  // "Work permit required, no visa sponsorship": what is asked for and what is offered are read apart.
+  const clauses = (text: string) => (condition.test(text) ? text.split(/[,;،؛]/) : [text]);
+  const statements = fold(description).split(/\n|(?<=[.!?])\s/).flatMap(clauses).filter((line) => words.test(line));
+  if (field) statements.unshift(...clauses(fold(field)));
   const observed = new Set(statements.flatMap((text): Offer[] => {
-    if (/\b(?:required|must already|optional|erforderlich|obligatoire|requis|richiest[oa])\b|يشترط|مطلوب/.test(text)) return [];
+    if (condition.test(text)) return [];
     if (/\b(?:no|not|cannot|unable|without|kein\w*|nicht|pas|aucune?|non|nessun\w*|sans)\b|(?:^|\s)لا(?:\s|$)|بدون/.test(text)) return ['not_offered'];
     if (/\b(?:may|might|subject to|may be|eventuell|gegebenenfalls|pourrait|sous reserve|potrebbe)\b/.test(text)) return [];
     if (/\b(?:yes|offered|available|provided?|ja|geboten|oui|offerte?|si|offert[oa]|fornit[oa])\b|متوفر|نعم|توفر/.test(text)) return ['offered'];

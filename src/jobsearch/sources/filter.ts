@@ -38,6 +38,33 @@ export interface ListingFilter extends LocationFilter {
   requireSponsorship?: boolean;
 }
 
+/** Countries of the four markets, by their names in the supported listing languages. */
+const COUNTRIES = 'AT BE BG CH CY CZ DE DK EE ES FI FR GB GR HR HU IE IS IT LI LT LU LV MT NL NO PL PT RO SE SI SK CA AE US'.split(' ');
+let countryNames: Map<string, string> | undefined;
+function countryOf(text: string | undefined): string | undefined {
+  if (!text) return undefined;
+  const plain = (value: string) => fold(value).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  countryNames ??= new Map([
+    ...COUNTRIES.map((code) => [code.toLowerCase(), code] as const),
+    ...['en', 'de', 'fr', 'it', 'es', 'ar'].flatMap((language) => {
+      const names = new Intl.DisplayNames([language], { type: 'region' });
+      return COUNTRIES.map((code) => [plain(names.of(code) ?? code), code] as const);
+    }),
+    ['uae', 'AE'], ['emirates', 'AE'], ['uk', 'GB'], ['great britain', 'GB'], ['usa', 'US'],
+  ]);
+  return countryNames.get(plain(text));
+}
+
+/** The listing text does not contain the wanted place. A wanted country is refused only when another one is published. */
+function inCountry(l: JobListing, wanted: string): boolean | null {
+  const country = countryOf(wanted);
+  if (!country) return false;
+  const last = l.location.raw?.split(/[,(/]/).slice(1).pop()?.replace(/\)\s*$/, '');
+  const named = last && last.trim().length > 2 ? countryOf(last) : undefined;
+  const published = countryOf(l.location.country) ?? named ?? (l.provenance.market === 'switzerland' && cantonsOf(l.location.raw).length ? 'CH' : undefined);
+  return published ? published === country : null;
+}
+
 type Criterion = 'published location' | 'canton' | 'work arrangement' | 'published language' | 'visa sponsorship';
 
 /** Returns each selected criterion and what this listing actually states. */
@@ -49,7 +76,7 @@ export function filterEvidence(l: JobListing, f: ListingFilter): Partial<Record<
     const published = words([l.location.raw, l.location.country].filter(Boolean).join(' '));
     const wantedCantons = l.provenance.market === 'switzerland' ? cantonsOf(f.location) : [];
     const matches = ` ${published} `.includes(` ${wantedLocation} `) || cantonsOf(l.location.raw).some((canton) => wantedCantons.includes(canton));
-    checks['published location'] = matches ? true : !published || l.remote === 'remote' ? null : false;
+    checks['published location'] = matches ? true : !published || l.remote === 'remote' ? null : inCountry(l, f.location!);
   }
   if (f.cantons?.length) {
     const cantons = cantonsOf(l.location.raw);
