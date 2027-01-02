@@ -17,7 +17,7 @@ import { pathToFileURL } from 'node:url';
 const SECONDS = {
   'qa-visual': 212, 'qa-certify-loop': 160, proof: 50, 'research-pool-wave': 169, 'qa-runtime': 86, 'qa-journeys': 83, 'qa-journey-canvas': 27, 'qa-journey-quick': 9, 'qa-journey-probe': 17, 'qa-picture-time': 21, 'research-loop': 66, data: 60,
   workflows: 55, 'research-loop-confirmation': 44, 'session-tabs-prefs': 43, 'qa-a11y': 38, 'capability-runs': 33,
-  'qa-benchmark': 32, delegation: 31, 'browser-control': 30,
+  'agent-benchmark': 50, 'qa-benchmark': 32, delegation: 31, 'browser-control': 30,
 };
 const DEFAULT = 8;
 
