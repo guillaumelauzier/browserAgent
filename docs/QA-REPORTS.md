@@ -6,6 +6,8 @@ A report is made from one finished test run. The run holds the [findings snapsho
 
 The evidence preview shows one recent failure for each available build, viewport, locale and user condition before showing repeated failures. Exported JSON keeps the full run snapshot for a developer who needs every occurrence.
 
+Filtering by audience, route or device selects reproduction steps, evidence and frequency from occurrences matching all three selected conditions. The finding keeps its run-wide priority and state. A passing observation counts even when it belongs to a check that also failed. Planned coverage marked unsupported makes the run incomplete and is shown alongside blocked and skipped coverage.
+
 ```text
 FindingSnapshot + RawRunFacts ──createRun──▶ QaRun ──buildReport──▶ ReportView ──▶ Markdown, HTML, CSV, side panel
                                                │          ▲
