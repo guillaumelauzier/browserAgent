@@ -131,6 +131,9 @@ covers one.
 The view is always built from the stored records, so it is the same after a
 restart. Working time leaves out pauses and waits. The remaining time is an
 estimate: the mean time of the finished pages, or the setting before the first.
+**Finalizing** means page work has ended and the worker is saving the report or
+releasing the project tab. If interrupted, the restarted worker completes that
+cleanup before the run appears as **Finished** or **Stopped**.
 
 "Since the last run" compares with the last finished run of the same project,
 environment and kind, in the same kind of tab. *No longer seen* means the same check ran on every page

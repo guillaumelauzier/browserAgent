@@ -112,7 +112,8 @@ describe('site map runs', () => {
   it('forgets the maps of a deleted project', async () => {
     const w = await world();
     const planId = await start(w);
-    await w.until(planId, over);
+    expect(await w.until(planId, over)).toMatchObject({ status: 'finished', endedAt: expect.any(Number) });
+    expect((await w.service.plans(w.ids.alpha)).find((p) => p.id === planId)).toMatchObject({ status: 'finished', tabIds: [] });
     expect(w.area.data.has(`siteMap:${planId}`)).toBe(true);
     await w.service.remove(w.ids.alpha);
     await w.runs.overview();
