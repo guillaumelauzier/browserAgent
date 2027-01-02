@@ -497,6 +497,7 @@ export class CrmService {
     // confirmed it as a whole).
     const cleared = Object.entries(input.fields ?? {}).filter(([, v]) => v === null).map(([k]) => k);
     await this.d.store.update((st) => {
+      if (!st.queue.some((q) => q.id === input.contactId)) throw new AgentError('NOT_FOUND', 'Contact not in the review queue.', false);
       const prev = st.captures.find((c) => c.contactId === input.contactId);
       const fields = { ...prev?.fields, ...r.capture.fields };
       for (const k of cleared) delete fields[k as keyof typeof fields];
@@ -636,8 +637,7 @@ export class CrmService {
         if (!item?.profileUrl || item.status === 'skipped' || item.status === 'unavailable') return [];
         const cap = captured.get(item.id);
         const { fits, tags } = this.assess(s, item.id, cap);
-        const fields = (['role', 'company', 'location', ...ICP_INPUT_FIELDS] as const).filter((field) =>
-          s.config.schema.columns[field] && !((field === 'role' || field === 'company' || field === 'location') && cap?.fields[field]));
+        const fields = (['role', 'company', 'location', ...ICP_INPUT_FIELDS] as const).filter((field) => s.config.schema.columns[field]);
         const sourceEvidence = { fields, hash: rowHash(fields.map((field) => s.inputs[item.id]?.[field] ?? '')) };
         return [{
           contactId: item.id, source: item.rowHint, url: item.profileUrl, matches: tags, sourceEvidence,

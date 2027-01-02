@@ -27,6 +27,7 @@ export type ImportReason =
   | 'excluded_by_owner'
   | 'removed_from_worksheet'
   | 'keys_conflict_in_file'
+  | 'details_conflict_in_file'
   | 'keys_conflict_in_worksheet'
   | 'duplicate_in_worksheet'
   | 'same_name';
@@ -97,6 +98,25 @@ export interface Remembered {
 const nameKey = (s: string | undefined) => (s ?? '').normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
 const same = (a: string, b: string) => nameKey(a) === nameKey(b);
 
+function comparableField(field: ContactField, value: string): string {
+  if (field === 'email' || field === 'website') return value;
+  if (field === 'phone') return value.replace(/[\s().-]/g, '');
+  return nameKey(value);
+}
+
+function conflictingDetails(records: readonly ContactFields[]): boolean {
+  if (records.length < 2) return false;
+  const first: ContactFields = {};
+  for (const fields of records) for (const field of CONTACT_FIELDS) {
+    const value = fields[field];
+    if (!value) continue;
+    const comparable = comparableField(field, value);
+    if (first[field] && first[field] !== comparable) return true;
+    first[field] = comparable;
+  }
+  return false;
+}
+
 const kindOf = (key: string) => key.slice(0, key.indexOf(':'));
 
 interface Normalized {
@@ -104,6 +124,12 @@ interface Normalized {
   identity: Partial<Record<'crmId' | 'profileUrl', string>>;
   fields: ContactFields;
   unusable: (ContactField | 'profileUrl' | 'crmId')[];
+}
+
+interface PreparedRow {
+  line: number;
+  contact: Normalized | { reason: ImportReason };
+  remembered: Remembered;
 }
 
 /** Validates one row's values with the CRM's own rules. Blank or invalid values are left out, never guessed. */
@@ -135,8 +161,10 @@ export function normalizeRow(v: Partial<Record<ImportField, string>>): Normalize
 
 export class Reconciler {
   readonly staged: StagedRow[] = [];
+  private readonly pending: PreparedRow[] = [];
+  private finished = false;
   /** Identity keys of the contacts read so far, and the worksheet rows they pointed at. */
-  private readonly seen = new Map<string, { keys: Set<string>; rows: ReadonlySet<number> }>();
+  private readonly seen = new Map<string, ReadonlySet<number>>();
   private readonly byName = new Map<string, IndexedRow[]>();
   private readonly summary: ImportSummary = {
     rows: 0,
@@ -158,13 +186,21 @@ export class Reconciler {
     if (!col) return;
     for (const r of d.rows) {
       const n = nameKey(r.cells[col - 1]?.value);
-      if (n) this.byName.set(n, [...(this.byName.get(n) ?? []), r]);
+      if (!n) continue;
+      const byName = this.byName.get(n) ?? [];
+      byName.push(r);
+      this.byName.set(n, byName);
     }
   }
 
-  add(row: ImportRow, remembered: Remembered): Disposition {
+  add(row: ImportRow, remembered: Remembered): void {
+    if (this.finished) throw new AgentError('INVALID_STATE', 'This file has already been checked. Start a new import.', false);
+    this.pending.push({ line: row.line, contact: row.problem ? { reason: row.problem } : normalizeRow(row.values), remembered });
+  }
+
+  private count(row: PreparedRow, holds: ReadonlyMap<string, ImportReason>): void {
     const s = this.summary;
-    const r = this.classify(row, remembered);
+    const r = this.classify(row, holds);
     s.rows++;
     s.counts[r.disposition]++;
     if (r.reason) {
@@ -179,19 +215,75 @@ export class Reconciler {
         if (s.samples.length < MAX_SAMPLES) s.samples.push({ line: row.line, disposition: r.staged.disposition, name: r.staged.name, values: r.staged.values });
       }
     }
-    return r.disposition;
   }
 
   /** The totals, checked: the dispositions add up to the rows read, or the import is refused. */
   finish(rowsRead: number): ImportSummary {
-    const total = Object.values(this.summary.counts).reduce((a, b) => a + b, 0);
-    if (total !== this.summary.rows || total !== rowsRead) throw new AgentError('INTERNAL', `The import counted ${total} of ${rowsRead} rows. Nothing was stored; choose the file again.`, false);
+    const received = this.finished ? this.summary.rows : this.pending.length;
+    if (received !== rowsRead) throw new AgentError('INTERNAL', `The import counted ${received} of ${rowsRead} rows. Nothing was stored; choose the file again.`, false);
+    if (!this.finished) {
+      const holds = this.holdIdentities();
+      for (const row of this.pending) this.count(row, holds);
+      this.pending.length = 0;
+      this.finished = true;
+    }
     return this.summary;
   }
 
-  private classify(row: ImportRow, remembered: Remembered): { disposition: Disposition; reason?: ImportReason; staged?: StagedRow } {
-    if (row.problem) return { disposition: 'rejected', reason: row.problem };
-    const n = normalizeRow(row.values);
+  private worksheetMatch(keys: readonly string[]) {
+    const { index } = this.d;
+    const rows = new Set(keys.flatMap((k) => index.byKey.get(k)?.row ?? []));
+    const hit = findRow(index, keys);
+    const mixed = hit === 'duplicate' ? rows.size > 1 && !keys.some((k) => index.duplicateKeys.has(k)) : !!hit && identityKeysDisagree(keys, hit.keys);
+    return { rows, hit, mixed };
+  }
+
+  /** Link credible aliases across the entire file before any row becomes writable. */
+  private holdIdentities(): Map<string, ImportReason> {
+    const linked = new Map<string, Set<string>>();
+    const excluded = new Set<string>();
+    const records = new Map<string, { contact: Normalized; matched: boolean }[]>();
+    for (const { contact, remembered } of this.pending) {
+      if ('reason' in contact) continue;
+      const { hit, mixed } = this.worksheetMatch(contact.keys);
+      if (mixed) continue;
+      const first = contact.keys[0]!;
+      const imports = records.get(first) ?? [];
+      imports.push({ contact, matched: !!hit });
+      records.set(first, imports);
+      for (const key of contact.keys) {
+        const other = linked.get(key) ?? new Set<string>();
+        for (const alias of contact.keys) if (alias !== key) other.add(alias);
+        linked.set(key, other);
+        if (remembered.excluded) excluded.add(key);
+      }
+    }
+    const visited = new Set<string>();
+    const holds = new Map<string, ImportReason>();
+    for (const key of linked.keys()) {
+      if (visited.has(key)) continue;
+      const group = [key];
+      visited.add(key);
+      for (const member of group) {
+        for (const alias of linked.get(member)!) {
+          if (visited.has(alias)) continue;
+          visited.add(alias);
+          group.push(alias);
+        }
+      }
+      const imports = group.flatMap((member) => records.get(member) ?? []);
+      const mixedMatch = imports.some((row) => row.matched) && imports.some((row) => !row.matched);
+      const reason = group.some((member) => excluded.has(member)) ? 'excluded_by_owner'
+        : group.length > 2 ? 'keys_conflict_in_file'
+        : mixedMatch ? 'keys_conflict_in_worksheet'
+        : conflictingDetails(imports.map(({ contact }) => contact.fields)) ? 'details_conflict_in_file' : undefined;
+      if (reason) for (const member of group) holds.set(member, reason);
+    }
+    return holds;
+  }
+
+  private classify(row: PreparedRow, holds: ReadonlyMap<string, ImportReason>): { disposition: Disposition; reason?: ImportReason; staged?: StagedRow } {
+    const { contact: n, remembered } = row;
     if ('reason' in n) return { disposition: 'rejected', reason: n.reason };
     const { indexes } = this.d;
     for (const u of n.unusable) this.summary.unusable[u] = (this.summary.unusable[u] ?? 0) + 1;
@@ -199,25 +291,17 @@ export class Reconciler {
     const base = { line: row.line, contactId: n.keys[0]!, keys: n.keys, name: n.fields.name ?? '' };
     const ask = (reason: ImportReason, extra: Partial<StagedRow> = {}) => ({ disposition: 'ambiguous' as const, reason, staged: { ...base, disposition: 'ambiguous' as const, reason, values: {}, ...extra } });
 
-    const earlier = [...new Set(n.keys.flatMap((k) => this.seen.get(k) ?? []))];
-    if (earlier.length > 1 || (earlier[0] && identityKeysDisagree(n.keys, [...earlier[0].keys]))) return ask('keys_conflict_in_file');
-    const { index } = this.d;
-    const rows = new Set(n.keys.flatMap((k) => index.byKey.get(k)?.row ?? []));
-    const hit = findRow(index, n.keys);
-    const mixed = hit === 'duplicate' ? rows.size > 1 && !n.keys.some((k) => index.duplicateKeys.has(k)) : !!hit && identityKeysDisagree(n.keys, hit.keys);
-    if (!remembered.excluded) {
-      // The row mixes two contacts. It claims neither, so a correct row for either one still counts.
-      if (mixed) return ask('keys_conflict_in_worksheet', hit && hit !== 'duplicate' ? { rowHint: hit.row } : {});
-      // A repeated contact whose other key belongs to another worksheet row is not simply a duplicate.
-      if (earlier[0] && [...rows].some((r) => !earlier[0]!.rows.has(r))) return ask('keys_conflict_in_worksheet');
-    }
-    const entry = earlier[0] ?? { keys: new Set<string>(), rows };
-    for (const k of n.keys) {
-      entry.keys.add(k);
-      this.seen.set(k, entry);
-    }
-    if (earlier.length) return { disposition: 'duplicate' };
-    if (remembered.excluded) return { disposition: 'excluded', reason: 'excluded_by_owner' };
+    const hold = n.keys.map((key) => holds.get(key)).find(Boolean);
+    if (remembered.excluded || hold === 'excluded_by_owner') return { disposition: 'excluded', reason: 'excluded_by_owner' };
+    const { rows, hit, mixed } = this.worksheetMatch(n.keys);
+    // The row mixes two contacts. It claims neither, so a correct row for either one still counts.
+    if (mixed) return ask('keys_conflict_in_worksheet', hit && hit !== 'duplicate' ? { rowHint: hit.row } : {});
+    if (hold) return ask(hold);
+    const earlier = n.keys.map((key) => this.seen.get(key)).find(Boolean);
+    // A repeated contact whose other key belongs to another worksheet row is not simply a duplicate.
+    if (earlier && [...rows].some((r) => !earlier.has(r))) return ask('keys_conflict_in_worksheet');
+    for (const k of n.keys) this.seen.set(k, earlier ?? rows);
+    if (earlier) return { disposition: 'duplicate' };
 
     // Only a key the worksheet has a column for can match a row, or find a new one again.
     if (!n.keys.some((k) => indexes[kindOf(k) === 'crm' ? 'crmId' : 'profileUrl'])) return { disposition: 'rejected', reason: 'no_worksheet_column' };

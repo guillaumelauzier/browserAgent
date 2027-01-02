@@ -175,13 +175,14 @@ describe('dispositions', () => {
     expect(() => s.imports.finish(p.id, 11)).toThrow(/12 of 11/);
   });
 
-  it('keys that point at different contacts are a question, never a merge; a lost batch refuses the import', async () => {
+  it('holds every row linked to contradictory keys; a lost batch refuses the import', async () => {
     const s = setup(syntheticCrm());
     await s.init();
     const text = ['CRM ID,Name,URL', 'C-001,X,https://www.linkedin.com/in/bo-sample', 'C-002,Bo Sample,https://www.linkedin.com/in/someone-else', 'C-9,A,https://www.linkedin.com/in/a-example', 'C-9,B,https://www.linkedin.com/in/b-example', 'C-8,B,https://www.linkedin.com/in/a-example'].join('\n');
     const p = await check(s.imports, text);
-    expect(nonZero(p.summary.counts)).toEqual({ new: 1, ambiguous: 4 });
-    expect(p.summary.reasons).toEqual({ keys_conflict_in_worksheet: 2, keys_conflict_in_file: 2 });
+    expect(nonZero(p.summary.counts)).toEqual({ ambiguous: 5 });
+    expect(p.summary.reasons).toEqual({ keys_conflict_in_worksheet: 2, keys_conflict_in_file: 3 });
+    expect(p.summary.samples).toEqual([]);
     await expect(s.imports.rows(p.id, 7, [])).rejects.toThrow(/not read in order/);
     await expect(s.imports.approve(p.id, { newRows: true, fills: true })).rejects.toThrow(/no longer open/);
   });
@@ -190,17 +191,66 @@ describe('dispositions', () => {
     const sheet = () => new FakeSheet([HEADERS, ['C-1', 'Ada Example', 'https://www.linkedin.com/in/ada-example'], ['', 'Bo Sample', 'https://www.linkedin.com/in/bo-sample']]);
     const mixed = 'C-1,Bo Sample,https://www.linkedin.com/in/bo-sample,wrong@example.test';
     const right = [',Bo Sample,https://www.linkedin.com/in/bo-sample,bo@example.test', 'C-1,Ada Example,https://www.linkedin.com/in/ada-example,ada@example.test'];
-    for (const [reason, rows] of [
-      ['keys_conflict_in_worksheet', [mixed, ...right]],
-      ['keys_conflict_in_worksheet', [right[0]!, mixed, right[1]!]],
-      ['keys_conflict_in_file', [...right, mixed]],
-    ] as const) {
+    for (const rows of [[mixed, ...right], [right[0]!, mixed, right[1]!], [...right, mixed]]) {
       const s = setup(sheet());
       await s.init();
       const { p } = await importAll(s.imports, ['CRM ID,Name,URL,Email Address', ...rows].join('\n'));
       expect(nonZero(p.summary.counts)).toEqual({ update: 2, ambiguous: 1 });
-      expect(p.summary.reasons).toEqual({ [reason]: 1 });
+      expect(p.summary.reasons).toEqual({ keys_conflict_in_worksheet: 1 });
       expect([2, 3].map((r) => s.sheet.cell(r, col('Business email')).value)).toEqual(['ada@example.test', 'bo@example.test']);
+    }
+  });
+
+  it('holds every affected alias across batches and imports an unrelated exact duplicate only once', async () => {
+    const s = setup();
+    await s.init();
+    const { id } = await s.imports.begin(START);
+    const input = (line: number, crmId: string, slug: string, name: string) => ({
+      line, values: { crmId, name, ...(slug && { profileUrl: `https://www.linkedin.com/in/${slug}` }) },
+    });
+    await s.imports.rows(id, 0, [input(2, '', 'synthetic-a', 'First'), input(3, 'C-SAFE', '', 'Other')]);
+    await s.imports.rows(id, 1, [
+      input(4, 'C-1', 'synthetic-a', 'First'),
+      input(5, 'C-1', 'synthetic-b', 'Second'),
+      input(6, 'C-2', 'synthetic-b', 'Third'),
+      input(7, 'C-SAFE', '', 'Other'),
+    ]);
+    const preview = s.imports.finish(id, 6);
+    expect(nonZero(preview.summary.counts)).toEqual({ new: 1, duplicate: 1, ambiguous: 4 });
+    expect(preview.summary.samples.map((sample) => sample.name)).toEqual(['Other']);
+    await s.imports.approve(id, { newRows: true, fills: true });
+    await s.imports.settled();
+    expect(s.sheet.cells).toHaveLength(2);
+    expect(s.sheet.cell(2, 1).value).toBe('C-SAFE');
+    const view = (await s.imports.status())!;
+    expect(view.questions.rows.map((question) => [question.line, question.reason, question.canAdd])).toEqual(
+      [2, 4, 5, 6].map((line) => [line, 'keys_conflict_in_file', undefined]),
+    );
+    await expect(s.imports.answer(2, true)).rejects.toThrow();
+  });
+
+  it('holds conflicting fields on the same identity in either file order', async () => {
+    const first = row('Synthetic', 'Person', 'same-contact', 'first@example.test');
+    const second = row('Synthetic', 'Person', 'same-contact', 'second@example.test');
+    for (const rows of [[first, second], [second, first]]) {
+      const s = setup();
+      await s.init();
+      const { p, view } = await importAll(s.imports, file(...rows));
+      expect(nonZero(p.summary.counts)).toEqual({ ambiguous: 2 });
+      expect(p.summary.reasons).toEqual({ details_conflict_in_file: 2 });
+      expect(view.record.approved).toBe(0);
+      expect(writes(s.sheet)).toBe(0);
+    }
+  });
+
+  it('never appends an alias that another row connects to an existing worksheet contact', async () => {
+    const rows = ['C-1,Synthetic Person,https://www.linkedin.com/in/synthetic-person', ',Synthetic Person,https://www.linkedin.com/in/synthetic-person'];
+    for (const ordered of [rows, [...rows].reverse()]) {
+      const s = setup(new FakeSheet([HEADERS, ['C-1', 'Synthetic Person']]));
+      await s.init();
+      const { p } = await importAll(s.imports, ['CRM ID,Name,URL', ...ordered].join('\n'));
+      expect(p.summary.reasons).toEqual({ keys_conflict_in_worksheet: 2 });
+      expect(writes(s.sheet)).toBe(0);
     }
   });
 
@@ -375,6 +425,19 @@ describe('grey left by an earlier review', () => {
 });
 
 describe('excluded and deleted contacts', () => {
+  it('does not reintroduce a deleted contact through an alias first seen earlier in the file', async () => {
+    const s = setup(syntheticCrm());
+    await s.init();
+    await s.service.importQueue();
+    await s.service.deleteContact('li:dee-fixture');
+    s.sheet.cells.splice(4, 1);
+    const text = ['CRM ID,Name,URL', 'C-DEE,Synthetic Dee,', 'C-DEE,Synthetic Dee,https://www.linkedin.com/in/dee-fixture'].join('\n');
+    const p = await check(s.imports, text);
+    expect(nonZero(p.summary.counts)).toEqual({ excluded: 2 });
+    expect(p.summary.samples).toEqual([]);
+    await expect(s.imports.approve(p.id, { newRows: true, fills: true })).rejects.toThrow(/Choose what to write/);
+    expect(writes(s.sheet)).toBe(0);
+  });
   it('a deleted contact stays out, remembered only as a keyed hash; recording an outcome lifts it; wipe forgets it', async () => {
     const s = setup(syntheticCrm());
     await s.init();
