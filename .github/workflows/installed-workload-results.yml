@@ -1,0 +1,44 @@
+name: Installed workload results
+on:
+  push:
+    branches: [verify/174-installed-perf-55271023]
+    paths: ['.github/workflows/installed-workload-results.yml']
+permissions:
+  actions: read
+jobs:
+  results:
+    if: github.repository == 'guillaumelauzier/browserAgent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Reconcile sanitized numeric workload evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run view 53219813284 --repo "$GITHUB_REPOSITORY" --log > "$RUNNER_TEMP/workloads.log" 2> "$RUNNER_TEMP/download.log"
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          const log = readFileSync(`${process.env.RUNNER_TEMP}/workloads.log`, 'utf8');
+          const rows = new Map();
+          for (const line of log.split('\n')) {
+            const json = /\{"build":"(?:baseline|candidate)","scenario":.*\}/.exec(line)?.[0];
+            if (!json) continue;
+            const {build, scenario, samples, wall, active, firstVerified, approval, network, overlap, calls, tokens, tabs, memoryMb, throughput, correct, checks, duplicateWrites, skipped} = JSON.parse(json);
+            if (!/^[a-z0-9-]+ \((cold|warm)\)$/.test(scenario)) continue;
+            const fields = [samples, ...wall, ...active, ...firstVerified, ...approval, ...network, ...overlap, calls, tokens, tabs, memoryMb, throughput, correct, checks, duplicateWrites, skipped];
+            if (!fields.every((value) => value === null || Number.isFinite(value))) throw new Error('Non-numeric benchmark field');
+            rows.set(`${build}:${scenario}`, {build, scenario, samples, wall, active, firstVerified, approval, network, overlap, calls, tokens, tabs, memoryMb, throughput, correct, checks, duplicateWrites, skipped});
+          }
+          const segments = ['installed DOM and forms', 'restart, mixed projects and Stop', 'scripted employer and imports'];
+          for (const build of ['baseline', 'candidate']) {
+            const data = [...rows.values()].filter((row) => row.build === build);
+            if (data.length !== 22) throw new Error(`Missing ${build} rows: ${data.length}`);
+            const groups = [
+              data.filter(({scenario}) => /^(?:site-|loaded-page-|contacts-|application-|selected-)/.test(scenario)),
+              data.filter(({scenario}) => /^(?:run-after-restart|two-projects|slow-|stop-)/.test(scenario)),
+              data.filter(({scenario}) => /^(?:employers-|import-)/.test(scenario)),
+            ];
+            if (groups.flat().length !== data.length) throw new Error('Unclassified fixture name');
+            groups.forEach((group, i) => console.log(`::notice title=Workload result group::${JSON.stringify({build, group: segments[i], rows: group})}`));
+          }
+          JS
