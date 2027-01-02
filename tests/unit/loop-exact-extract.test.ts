@@ -145,6 +145,52 @@ describe('exact extraction: ambiguity is never guessed', () => {
     expect(r.prompts[3]!.problem).toMatch(/No researcher "Perplexity 07"/);
   });
 
+  it('holds contradictory named, numeric and mixed researcher references', () => {
+    const conflicting = [
+      { researcher: 'Perplexity 1', to: 'Gemini 1' },
+      { provider: 'perplexity', session: 1, researcher: 2 },
+      { researcher_id: 'px-1', session: 2 },
+      { provider: 'gemini', researcher: 'Gemini 1', number: 2 },
+    ];
+    for (const assignment of conflicting) {
+      const result = extractExactPrompts({ text: JSON.stringify({ assignments: [{ ...assignment, prompt: 'fixture' }] }) }, ROSTER);
+      expect(result.prompts[0]?.problem).toContain('disagree');
+    }
+  });
+
+  it('accepts corroborating named and numeric aliases without rewriting the prompt', () => {
+    const prompt = '  preserve\n  Unicode 🚀  ';
+    const assignments = [
+      { researcher: 'Perplexity 1', to: 'P1', provider: 'perplexity', session: 1, prompt },
+      { researcher_id: 'gm-2', session: 2, provider: 'gemini', prompt },
+      { provider: 'gemini', session: 3, researcher: 3, prompt },
+    ];
+    const result = extractExactPrompts({ text: JSON.stringify({ assignments }) }, ROSTER);
+    expect(map(result)).toEqual([['px-1', prompt, null], ['gm-2', prompt, null], ['gm-3', prompt, null]]);
+  });
+
+  it.each([
+    ['numbered from 1', (i: number) => ({ index: i + 1 })],
+    ['numbered from 0', (i: number) => ({ index: i })],
+    ['with a number field', (i: number) => ({ number: i + 1 })],
+    ['with an empty alias', () => ({ to: '', session: ' ' })],
+    ['with the bare provider in another field', (i: number) => ({ agent: i < 4 ? 'Perplexity' : 'gemini' })],
+  ])('maps every named prompt of a list %s', (_, extra) => {
+    const assignments = ROSTER.map((r, i) => ({ ...extra(i), researcher: r.label, prompt: `task ${i}` }));
+    const result = extractExactPrompts({ text: JSON.stringify({ assignments }) }, ROSTER);
+    expect(map(result)).toEqual(ROSTER.map((r, i) => [r.id, `task ${i}`, null]));
+  });
+
+  it('still holds a number that is not the list position, and the other provider in another field', () => {
+    const held = (assignments: object[]) => extractExactPrompts({ text: JSON.stringify({ assignments: assignments.map((a) => ({ ...a, prompt: 'fixture' })) }) }, ROSTER)
+      .prompts.map((p) => !!p.problem);
+    expect(held([{ researcher: 'Gemini 1', number: 2 }, { researcher: 'Gemini 3', number: 3 }])).toEqual([true, false]);
+    expect(held([{ researcher: 'Gemini 1', index: 2 }])).toEqual([true]);
+    // `session` is a researcher number even when it happens to count the list.
+    expect(held([{ researcher: 'Gemini 2', session: 1 }, { researcher: 'Gemini 1', session: 2 }])).toEqual([true, true]);
+    expect(held([{ researcher: 'Gemini 1', agent: 'Perplexity' }])).toEqual([true]);
+  });
+
   it('holds every prompt that names the same researcher twice', () => {
     const r = extractExactPrompts({ text: `### Gemini 1\n${fence('a')}\n### Gemini 01\n${fence('b')}\n### Gemini 2\n${fence('c')}` }, ROSTER);
     expect(r.prompts.map((p) => !!p.problem)).toEqual([true, true, false]);
