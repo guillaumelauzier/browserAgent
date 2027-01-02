@@ -1,0 +1,67 @@
+name: Installed QA failure evidence
+on:
+  push:
+    branches: [verify/174-installed-perf-55271023]
+    paths: ['.github/workflows/installed-qa-failure-evidence.yml']
+permissions:
+  actions: read
+jobs:
+  diagnose:
+    if: github.repository == 'guillaumelauzier/browserAgent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - run: 53218226649
+            job: 164802625265
+            attempt: 1
+          - run: 53118787342
+            job: 164489072724
+            attempt: 1
+    env:
+      SOURCE_RUN: ${{ matrix.run }}
+      SOURCE_JOB: ${{ matrix.job }}
+      SOURCE_ATTEMPT: ${{ matrix.attempt }}
+    steps:
+      - name: Summarize allowlisted failure evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh run download "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --name playwright-results-3 --dir "$RUNNER_TEMP/results" > "$RUNNER_TEMP/download.log" 2>&1; then
+            printf '::notice title=Evidence retrieval::artifact retrieved\n'
+          elif gh run view "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --attempt "$SOURCE_ATTEMPT" --job "$SOURCE_JOB" --log > "$RUNNER_TEMP/job.log" 2> "$RUNNER_TEMP/job-error.log"; then
+            printf '::notice title=Evidence retrieval::log retrieved\n'
+          else
+            if grep -Eqi '403|forbidden|resource not accessible' "$RUNNER_TEMP/download.log" "$RUNNER_TEMP/job-error.log"; then
+              printf '::notice title=Evidence retrieval::access forbidden\n'
+            else
+              printf '::notice title=Evidence retrieval::retrieval failed\n'
+            fi
+            exit 1
+          fi
+          node --input-type=module <<'JS'
+          import { existsSync, readdirSync, readFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          const temp = process.env.RUNNER_TEMP;
+          const artifact = join(temp, 'results');
+          const log = join(temp, 'job.log');
+          const reports = existsSync(artifact) ? readdirSync(artifact, { recursive: true }).filter((name) => name.includes('qa-certify-loop') && name.endsWith('error-context.md')) : [];
+          const markdown = reports.map((file) => readFileSync(join(artifact, file), 'utf8'));
+          const sections = markdown.map((source) => source.split('# Error details')[1]?.split('# Test source')[0] ?? '');
+          const logs = existsSync(log) ? readFileSync(log, 'utf8').replace(/\x1b\[[0-9;]*m/g, '').split(/  \d+\) .*qa-certify-loop\.spec\.ts:76:\d+[^\n]*\n/)[1] ?? '' : '';
+          const excerpt = sections.join('\n') || logs.split(/\n[^\n]*  (?:\d+\)|\d+ failed|\d+ passed)/)[0];
+          const rootLines = [...new Set([...excerpt.matchAll(/\b(qa-certify-loop\.spec\.ts|fixtures\.ts|portfolio\.ts):(\d+)(?::\d+)?/g)].map(([, file, line]) => `${file}:${line}`))];
+          const sourceLines = markdown.flatMap((source) => [...source.matchAll(/^>\s*(\d+)\s*\|/gm)].map(([, line]) => Number(line)));
+          const cause = [
+            [/timeout|timed out/i, 'timeout'],
+            [/message port closed|receiving end does not exist/i, 'extension-message-interrupted'],
+            [/toHaveLength/, 'record-count-mismatch'],
+            [/toMatchObject/, 'receipt-mismatch'],
+            [/toBeUndefined/i, 'retest-state-mismatch'],
+            [/toEqual|toBe\(/, 'assertion-mismatch'],
+          ].find(([pattern]) => pattern.test(excerpt))?.[1] ?? 'unclassified';
+          const retestOutcomes = [...new Set([...excerpt.matchAll(/\b(?:still-failing|fixed|regression|not-verified)\b/g)].map(([outcome]) => outcome))];
+          console.log(`::notice title=QA loop failure evidence::${JSON.stringify({job: Number(process.env.SOURCE_JOB), matched: !!excerpt, rootLines, sourceLines, cause, retestOutcomes})}`);
+          JS
