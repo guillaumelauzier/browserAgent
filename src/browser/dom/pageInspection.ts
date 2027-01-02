@@ -2,6 +2,7 @@ import type { InspectPart } from '../../shared/types/actions';
 export { DEFAULT_INSPECT_PARTS } from '../../shared/types/actions';
 import type { PageInspection } from '../../shared/types/results';
 import { collapse } from './accessibility';
+import { queryAllDeep, renderedTextOf } from './deepDom';
 import { isVisible } from './DOMInspector';
 
 /**
@@ -61,7 +62,7 @@ function renderedText(root: HTMLElement): string {
     const style = view?.getComputedStyle(node);
     if (style?.display === 'none' || style?.contentVisibility === 'hidden' || style?.opacity === '0') return '';
   }
-  return root.innerText ?? root.textContent ?? '';
+  return renderedTextOf(root);
 }
 
 export function inspectDocument(doc: Document, opts: { include: readonly InspectPart[]; maxLinks: number; maxTextLength: number; mainOnly?: boolean }): PageInspection {
@@ -69,7 +70,7 @@ export function inspectDocument(doc: Document, opts: { include: readonly Inspect
   // mainOnly (#144): headings, links and text come from the page's main content when it marks one, so navigation
   // sidebars (for example a list of other conversations) are not read as part of "this page".
   const main = opts.mainOnly ? doc.querySelector<HTMLElement>('main, [role="main"]') : null;
-  const root: ParentNode = main ?? doc;
+  const root = main ?? doc;
   const url = safeLinkHref(doc.location?.href ?? '', 'http://invalid/') ?? doc.location?.href ?? '';
   const out: PageInspection = { url, title: clip(collapse(doc.title ?? ''), 300) };
   const lang = doc.documentElement?.getAttribute('lang')?.trim();
@@ -94,7 +95,7 @@ export function inspectDocument(doc: Document, opts: { include: readonly Inspect
 
   if (include.has('headings')) {
     const headings: { level: number; text: string }[] = [];
-    for (const h of Array.from(root.querySelectorAll('h1, h2, h3, h4, h5, h6'))) {
+    for (const h of queryAllDeep(root, 'h1, h2, h3, h4, h5, h6')) {
       if (headings.length >= MAX_INSPECT_HEADINGS) break;
       if (!isVisible(h)) continue;
       const text = clip(collapse((h as HTMLElement).innerText ?? h.textContent ?? ''), 200);
@@ -109,7 +110,7 @@ export function inspectDocument(doc: Document, opts: { include: readonly Inspect
     const seen = new Set<string>();
     const links: NonNullable<PageInspection['links']> = [];
     let omitted = 0;
-    for (const a of Array.from(root.querySelectorAll<HTMLAnchorElement>('a[href]'))) {
+    for (const a of queryAllDeep<HTMLAnchorElement>(root, 'a[href]')) {
       const href = safeLinkHref(a.getAttribute('href') ?? '', doc.baseURI);
       const text = linkLabel(a);
       if (!href || !text || !isVisible(a)) {

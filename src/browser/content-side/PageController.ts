@@ -5,6 +5,7 @@ import type { ContentRequest, ContentResponseMap, Envelope, PageInfo, PerformRes
 import { LIMITS, TIMEOUTS } from '../../shared/constants';
 import { pollUntil, sleep, withTimeout } from '../../shared/util/timeout';
 import { accessibleName, collapse } from '../dom/accessibility';
+import { queryAllDeep, renderedTextOf } from '../dom/deepDom';
 import { applicationGuardCheck, inspectNativeApplications } from '../dom/nativeApplication';
 import { accountText } from '../dom/accountText';
 import { DOMInspector, FRAME_TOKEN_KEY, RefRegistry, isVisible } from '../dom/DOMInspector';
@@ -16,7 +17,7 @@ import { ScrollController } from '../interaction/ScrollController';
 import { readValue, TypingController } from '../interaction/TypingController';
 import { PageObservations } from '../observation/PageObservations';
 import { ActivityWatch } from '../observation/ActivityWatch';
-import { PageStateObserver } from '../observation/PageStateObserver';
+import { deepActiveElement, PageStateObserver } from '../observation/PageStateObserver';
 import { verifyClick, verifyScroll, verifyState, verifyTyping } from '../verification/BrowserActionVerifier';
 import { ChatPage } from './chat/ChatPage';
 import { inspectDocument } from '../dom/pageInspection';
@@ -244,7 +245,7 @@ export class PageController {
       }
       case 'pressKey': {
         const located = action.target ? this.locator.locate(action.target) : undefined;
-        const el = located?.element ?? this.doc.activeElement ?? this.doc.body;
+        const el = located?.element ?? deepActiveElement(this.doc) ?? this.doc.body;
         const obs = this.observer.start(el, this.activity.habits());
         this.pressKey(el, action.key);
         await this.settle(obs);
@@ -257,6 +258,12 @@ export class PageController {
       case 'scroll': {
         if (action.target) {
           const { element, description } = this.locator.locate(action.target);
+          // With a direction: the list or panel it is in, once it is in view (#540).
+          const inside = action.direction && (element === this.scroller.scrollerOf(element) || description.inViewport) ? this.scroller.scrollerOf(element) : null;
+          if (inside) {
+            const out = this.scroller.scroll(action.direction!, action.amount, inside);
+            return { target: description, result: out, verification: verifyScroll(out.before, out.after, out.atBoundary) };
+          }
           const out = this.scroller.scrollIntoView(element);
           const inView = this.inspector.describe(element).inViewport;
           return {
@@ -370,7 +377,7 @@ export class PageController {
     const limit = Math.max(1, Math.min(maxLength, 200_000));
     const el = target ? this.locator.locate(target).element : this.doc.body;
     if (!el) return { text: '', truncated: false };
-    const raw = (el as HTMLElement).innerText ?? el.textContent ?? '';
+    const raw = renderedTextOf(el as HTMLElement);
     // Keep line structure but trim runs of blank lines.
     const text = raw.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
     return { text: text.slice(0, limit), truncated: text.length > limit };
@@ -385,7 +392,7 @@ export class PageController {
           () => {
             let el: Element | null;
             try {
-              el = this.doc.querySelector(c.selector);
+              el = this.doc.querySelector(c.selector) ?? queryAllDeep(this.doc, c.selector)[0] ?? null;
             } catch {
               throw new AgentError('INVALID_ACTION', `Invalid CSS selector: ${c.selector}`);
             }
@@ -399,7 +406,7 @@ export class PageController {
         break;
       case 'text': {
         const wanted = collapse(c.text).toLowerCase();
-        await pollUntil(() => (collapse(this.doc.body?.innerText ?? this.doc.body?.textContent).toLowerCase().includes(wanted) ? true : undefined), { timeoutMs, label });
+        await pollUntil(() => (collapse(this.doc.body ? renderedTextOf(this.doc.body) : '').toLowerCase().includes(wanted) ? true : undefined), { timeoutMs, label });
         break;
       }
       case 'urlIncludes':

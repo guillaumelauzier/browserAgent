@@ -196,7 +196,9 @@ export function contentText(el: Element, maxLen = 500): string {
       return;
     }
     if (tag === 'br') out += ' ';
-    const kids = e.shadowRoot ? e.shadowRoot.childNodes : e.childNodes;
+    // What a slot shows is what was put into it from outside; its own children are only the fallback.
+    const slotted = tag === 'slot' && typeof (e as HTMLSlotElement).assignedNodes === 'function' ? (e as HTMLSlotElement).assignedNodes({ flatten: true }) : [];
+    const kids = e.shadowRoot ? e.shadowRoot.childNodes : slotted.length ? slotted : e.childNodes;
     for (const c of Array.from(kids)) walk(c);
     if (isBlock(tag)) out += ' ';
   };

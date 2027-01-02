@@ -247,6 +247,12 @@ What counts as proof (#540, measured in [AGENT-BENCHMARK.md](AGENT-BENCHMARK.md)
   acted on sooner can still pass off one tick of a slow clock as an effect.
 * **Entered values are read again after 150 ms**, so a value the page takes back
   is `failed`. A later change is not seen.
+* **Web components.** Names, text, selectors, waits, keys and the
+  human-verification check reach into open shadow roots (`dom/deepDom.ts`).
+  Closed ones are not read.
+* **Equal controls.** Controls with the same role and name carry `near`: the row
+  or card that holds only this one. It is page text, so it is untrusted data in
+  the prompt.
 
 Error codes: `TARGET_NOT_FOUND`, `AMBIGUOUS_TARGET`, `TARGET_NOT_INTERACTABLE`,
 `TARGET_OCCLUDED`, `TIMEOUT`, `NAVIGATION_FAILED`, `RESTRICTED_PAGE`,

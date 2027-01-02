@@ -643,7 +643,7 @@ export function summarize(a: BrowserAction): string {
     case 'pressKey':
       return `Press ${a.key}${a.target ? ` on ${describeTarget(a.target)}` : ''}`;
     case 'scroll':
-      return a.target ? `Scroll to ${describeTarget(a.target)}` : `Scroll ${a.direction ?? 'down'}`;
+      return a.target ? `Scroll ${a.direction ? `${a.direction} at` : 'to'} ${describeTarget(a.target)}` : `Scroll ${a.direction ?? 'down'}`;
     case 'select':
       return `Select "${a.value}" in ${describeTarget(a.target)}`;
     case 'check':

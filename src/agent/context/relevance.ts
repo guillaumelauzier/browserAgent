@@ -71,7 +71,7 @@ const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
 function score(e: ResolvedElement, stepWords: ReadonlySet<string>, stepText: string, want: ReadonlySet<Intent>): number {
   let s = 0;
   const name = words(e.name);
-  const other = words([e.text, e.placeholder, e.value && !e.sensitiveField ? e.value : '', e.type].filter(Boolean).join(' '));
+  const other = words([e.text, e.near, e.placeholder, e.value && !e.sensitiveField ? e.value : '', e.type].filter(Boolean).join(' '));
   const role = words(e.role);
   for (const w of new Set(name)) if (stepWords.has(w)) s += 3;
   for (const w of new Set(other)) if (stepWords.has(w) && !name.includes(w)) s += 2;
