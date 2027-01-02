@@ -1,7 +1,7 @@
 import type { BoundingBox, FrameInfo, PageSnapshot, ResolvedElement } from '../../shared/types/results';
 import type { SnapshotOptions } from '../../shared/types/messages';
 import { LIMITS } from '../../shared/constants';
-import { accessibleName, childrenOf, collapse, contentText, getRole, isContentEditable } from './accessibility';
+import { accessibleName, childrenOf, collapse, composedParent, contentText, getRole, isContentEditable } from './accessibility';
 import { iconHint } from './iconHint';
 import { pageKey } from '../../shared/util/pageKey';
 import { detectChallenge } from './challenge';
@@ -110,10 +110,17 @@ const INTERACTIVE_ROLES = new Set([
 const INTERACTIVE_TAGS = new Set(['a', 'button', 'input', 'select', 'textarea', 'summary', 'details', 'label']);
 
 export function isDisabled(el: Element): boolean {
-  if ((el as HTMLButtonElement).disabled === true) return true;
-  if (el.getAttribute('aria-disabled') === 'true') return true;
-  const fs = el.closest('fieldset[disabled]');
-  return !!fs && !fs.querySelector('legend')?.contains(el);
+  if (el.matches(':disabled')) return true;
+  const control = el.tagName === 'LABEL' ? (el as HTMLLabelElement).control : null;
+  if (control && isDisabled(control)) return true;
+  // Native fieldsets disable only their form controls, with the direct first
+  // legend exception. ARIA instead inherits through the composed tree, and
+  // a nearer explicit false overrides the inherited state.
+  for (let node: Element | null = el; node; node = composedParent(node)) {
+    const state = node.getAttribute('aria-disabled')?.trim().toLowerCase();
+    if (state === 'true' || state === 'false') return state === 'true';
+  }
+  return false;
 }
 
 /**

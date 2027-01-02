@@ -56,6 +56,27 @@ test('live path: finds every seeded defect of the broken page and none on its tw
   expect(clean.focusOrder.stops.map((s) => s.selector).slice(0, 2)).toEqual(['html > body > a', 'html > body > header > nav > a:nth-of-type(1)']);
 });
 
+test('live path: reports a visible status hidden from Chromium accessibility and accepts an exposed equivalent', async ({ context, openFixture, panel }) => {
+  const path = '/qa-a11y/live-exposure.html';
+  await context.route(`${FIXTURE}${path}`, (route) => route.fulfill({ contentType: 'text/html', body: `<!doctype html><html lang="en"><title>Save status</title><main>
+    <div aria-hidden="true"><p id="missing" role="status">Collection point saved.</p></div>
+    <p id="duplicate" aria-hidden="true" role="status">Preferences saved.</p>
+    <p role="status" style="position:absolute;overflow:hidden;height:1px;width:1px;clip-path:inset(50%)">Preferences saved.</p>
+    <p hidden aria-hidden="true" role="status">Background status.</p>
+    <p role="status">Delivery confirmed.</p>
+  </main></html>` }));
+  const { page, tabId } = await openFixture(path);
+  await expect(page.locator('#missing')).toBeVisible();
+  const cdp = await context.newCDPSession(page);
+  const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+  const text = nodes.filter((node) => !node.ignored).map((node) => node.name?.value);
+  expect(text).toContain('Preferences saved.');
+  expect(text).toContain('Delivery confirmed.');
+  expect(text).not.toContain('Collection point saved.');
+  const report = await live(panel, tabId);
+  expect(found(report, 'fail').filter((result) => result.startsWith('status.exposure'))).toEqual(['status.exposure #missing']);
+});
+
 test('live path: frames, canvas and closed shadow roots are named as untested, and the scope decides about frames', async ({ openFixture, panel }) => {
   const { tabId, page } = await openFixture('/qa-a11y/limits.html');
   await page.frameLocator('#other').locator('button').first().waitFor();

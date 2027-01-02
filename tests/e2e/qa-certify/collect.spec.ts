@@ -78,6 +78,14 @@ for (const [device, width] of [['mobile', 390], ['desktop', 1440]] as const) {
             for (const locale of QA_LOCALES) await audit(locale, 'member', site.pages);
           }
           for (const j of journeysOf(m.id)) {
+            if (process.env.CERTIFY_QA_SET === '3') {
+              // Each replay journey must see the revision's original state. A
+              // preceding language's approved write is not evidence that the
+              // next language's baseline is wrong.
+              const reset = await m.deployment.reset();
+              if (!reset.ok) throw new Error('The holdout could not reset the revision before a journey.');
+              await context.clearCookies();
+            }
             await signIn(tab, m, j.role === MEMBER);
             await record('journey', { locale: j.id.slice(-2), role: j.role === MEMBER ? 'member' : 'anonymous', journey: j.id }, async () => {
               const from = Date.now();
