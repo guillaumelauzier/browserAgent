@@ -34,6 +34,7 @@ const settle = (ms = 10) => act(async () => { await new Promise((r) => setTimeou
 beforeEach(async () => {
   w = await world({ emit: (run) => send({ type: 'capabilityRun', run }) });
   sent.length = 0;
+  opened.length = 0;
   activeTab.tab.id = 1;
   host = document.createElement('div');
   document.body.appendChild(host);
@@ -180,6 +181,11 @@ describe('RunPanel', () => {
     expect(host.textContent).toContain('CRM review: Not available in this version.');
     expect(button('Review the plan')!.disabled).toBe(true);
     expect(host.textContent).not.toContain('Pages to check');
+    const before = [...sent];
+    await press('Open CRM review and marketing');
+    expect(opened).toEqual(['crm']);
+    expect(sent).toEqual(before);
+    expect(w.visits).toEqual([]);
   });
 
   it('takes the plan away after any change, and after another project is chosen', async () => {

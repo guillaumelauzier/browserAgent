@@ -95,8 +95,7 @@ export function RunPanel() {
       .map((e) => ({ projectId: p.id, environmentId: e.id }))) : [];
     const scope = choices.length === 1 ? choices[0] : undefined;
     const route = g.capability && handoffFor(g.capability);
-    const notes = route ? g.notes.filter((note) => !note.startsWith(`${view?.capabilities.find((capability) => capability.id === g.capability)?.label}:`)) : g.notes;
-    setNotes(origins.size && !scope && !route ? [...notes, 'Choose the intended project and environment before reviewing these pages.'] : notes);
+    setNotes(origins.size && !scope && !route ? [...g.notes, 'Choose the intended project and environment before reviewing these pages.'] : g.notes);
     const projectId = g.projectId ?? scope?.projectId ?? form.projectId;
     const environmentId = g.environmentId ?? scope?.environmentId;
     const capability = g.capability ?? form.capability;
@@ -176,11 +175,11 @@ export function RunPanel() {
                 </Select>
               </Field>
             </div>
+            {chosen && !chosen.availability.ok && <div className="small" role="status">{chosen.label}: {chosen.availability.message}</div>}
             {handoff && <div className="row wrap">
               <span className="small">Review and approve this work in its own panel. Opening it starts no run.</span>
               <Button type="button" size="sm" disabled={busy} onClick={() => setPage(handoff.page)}>{handoff.label}</Button>
             </div>}
-            {chosen && !chosen.availability.ok && !handoff && <div className="small" role="status">{chosen.label}: {chosen.availability.message}</div>}
             {usable && project && environment && (
               <>
                 <div className="small muted">{chosen!.description}</div>
