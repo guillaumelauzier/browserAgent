@@ -134,6 +134,11 @@ import { CapabilityRuns } from '../../src/capabilities/CapabilityRuns';
 import { CapabilityStore } from '../../src/capabilities/store';
 import { quickSmoke, type SmokeDeps } from '../../src/capabilities/quickSmoke';
 import { uxAudit } from '../../src/capabilities/uxAudit';
+import { jobShortlist } from '../../src/capabilities/jobShortlist';
+import { JobInbox } from '../../src/jobsearch/inbox';
+import { appliedJobKeys } from '../../src/jobsearch/application/submission';
+import { matchFacts } from '../../src/ui/components/candidate/jobFacts';
+import { localDay } from '../../src/candidate/facts';
 import { crmReview } from '../../src/capabilities/crmReview';
 import { siteMap } from '../../src/capabilities/siteMap';
 import { chromeMapArea, chromeSitePort } from '../../src/qa/discovery/chromePort';
@@ -335,6 +340,14 @@ const capabilityRuns = new CapabilityRuns({
     }),
     siteMap({ ...pageChecks, domainAllowed, page: chromeSitePort(), maps: new MapStore(chromeMapArea()) }),
     crmReview(() => crm),
+    jobShortlist({
+      inbox: new JobInbox(chrome.storage.session),
+      profiles: () => candidate.profiles(),
+      facts: async (profileId) => matchFacts(await candidate.view(profileId)),
+      saveDraft: (profileId, draft) => candidate.prepareDraft(profileId, draft),
+      applied: () => appliedJobKeys(chromeLocalArea()),
+      today: () => localDay(Date.now()),
+    }),
   ],
   saveReport: saveOwnReport,
   store: capabilityStore,

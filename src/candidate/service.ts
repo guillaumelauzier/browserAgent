@@ -192,6 +192,19 @@ export class CandidateService {
     });
   }
 
+  /** Saves a draft made from the facts as they are now (#370). A draft for the same job, kind and language stays as it is. */
+  async prepareDraft(profileId: string, input: Omit<DraftInput, 'exclude' | 'attachmentIds'>): Promise<'saved' | 'exists' | 'unsupported'> {
+    const { role, employer, kind, language } = input;
+    if (!role.trim() || !employer.trim() || input.listing.length > LIMITS.listing) return 'unsupported';
+    const checked = checkDraftInput({ ...input, exclude: [], attachmentIds: [] });
+    const same = (d: CandidateDraft) => d.kind === kind && d.language === language && d.role === checked.role && d.employer === checked.employer;
+    if ((await this.store.load(profileId)).drafts.some(same)) return 'exists';
+    const preview = await this.previewDraft(profileId, checked);
+    if (!preview.lines.some((l) => l.role === 'claim')) return 'unsupported';
+    await this.saveDraft(profileId, checked, preview.digest);
+    return 'saved';
+  }
+
   deleteDraft(profileId: string, id: string): Promise<void> {
     return this.store.update(profileId, (_s, w) => w.delete('drafts', id));
   }

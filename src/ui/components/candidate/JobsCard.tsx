@@ -1,10 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { localDay } from '../../../candidate/facts';
 import type { CandidateView } from '../../../candidate/service';
 import { DRAFT_LANGUAGES, type DraftInput, type DraftLanguage } from '../../../candidate/types';
 import { findJobSource, MARKET_LABEL } from '../../../integrations/jobs/registry';
 import { manualHandoff } from '../../../jobsearch/application/draft';
 import { jobKeys, type DuplicateDecision } from '../../../jobsearch/duplicates';
+import { draftOf, type JobInboxEntry } from '../../../jobsearch/inbox';
 import { MARKETS, type JobListing, type Market } from '../../../jobsearch/listing';
 import type { JobMatch, JobPreferences, RequirementStatus } from '../../../jobsearch/match';
 import { buildShortlist, type RankedJob } from '../../../jobsearch/shortlist';
@@ -26,10 +27,6 @@ const FIT: Record<JobMatch['fit'], { text: string; tone: 'success' | 'warning' |
 const STATUS: Record<RequirementStatus, string> = { met: 'Supported', no_evidence: 'Nothing in your facts', uncertain: 'Check' };
 const sourcesFor = (market: Market) => JOB_SOURCES.filter((s) => !s.aliasOf && s.markets.includes(market));
 const at = (l: JobListing) => [l.title, l.employer, l.location.raw].filter(Boolean).join(' · ');
-
-function forDraft(l: JobListing): JobForDraft {
-  return { role: l.title, employer: l.employer, listing: [...l.requirements.map((r) => r.text), ...l.skills].map((t) => `- ${t}`).join('\n') };
-}
 
 function Job({ job, fact, onDraft, onApply }: { job: RankedJob; fact: (id: string) => string; onDraft: (j: JobForDraft) => void; onApply: (j: JobToApply) => void }) {
   const l = job.group.primary;
@@ -71,7 +68,7 @@ function Job({ job, fact, onDraft, onApply }: { job: RankedJob; fact: (id: strin
           <li key={preference.preference}>{preference.preference} · {preference.status.replace('_', ' ')} · {preference.note}</li>)}</ul>}
         {l.deadline.dates[0] && <div className="muted">Apply by {l.deadline.dates.join(' or ')}</div>}
         <div className="row wrap">
-          <Button size="sm" onClick={() => onDraft(forDraft(l))}>Use for a draft</Button>
+          <Button size="sm" onClick={() => onDraft(draftOf(l))}>Use for a draft</Button>
           <Button size="sm" onClick={() => onApply({ title: l.title, employer: l.employer, ...(l.requisitionId && { requisitionId: l.requisitionId }), jobKeys: jobKeys(job.group), sourceScope: { market: l.provenance.market, sourceId: l.provenance.sourceId, locale: l.provenance.locale }, ...(closes && { deadline: closes }), ...(l.applyUrl && { advertisedUrl: l.applyUrl }), ...(manualReason && { manualReason }) })}>Fill in its form</Button>
         </div>
       </div>
@@ -79,20 +76,22 @@ function Job({ job, fact, onDraft, onApply }: { job: RankedJob; fact: (id: strin
   );
 }
 
-/** Jobs the owner brings, compared with verified facts (#362, #365, #366). Kept in this page only. */
-export function JobsCard({ view, applied, onDraft, onApply }: { view: CandidateView; applied?: readonly string[]; onDraft: (j: JobForDraft) => void; onApply: (j: JobToApply) => void }) {
+/** Jobs the owner brings, compared with verified facts (#362, #365, #366). `kept` is the list it starts with; `onKeep` gets every change. */
+export function JobsCard({ view, applied, kept, onKeep, onDraft, onApply }: { view: CandidateView; applied?: readonly string[]; kept?: JobInboxEntry; onKeep?: (e: JobInboxEntry) => Promise<void>; onDraft: (j: JobForDraft) => void; onApply: (j: JobToApply) => void }) {
   const [market, setMarket] = useState<Market>('europe');
   const [sourceId, setSourceId] = useState(sourcesFor('europe')[0]!.id);
   const [text, setText] = useState('');
   const [listingUrl, setListingUrl] = useState('');
   const [locale, setLocale] = useState('');
-  const [location, setLocation] = useState('');
-  const [remote, setRemote] = useState<NonNullable<JobPreferences['remote']>[number] | ''>('');
-  const [excludedEmployer, setExcludedEmployer] = useState('');
-  const [salary, setSalary] = useState('');
-  const [currency, setCurrency] = useState('EUR');
-  const [listings, setListings] = useState<JobListing[]>([]);
-  const [decisions, setDecisions] = useState<DuplicateDecision[]>([]);
+  const wish = kept?.preferences;
+  const [location, setLocation] = useState(wish?.locations?.[0] ?? '');
+  const [remote, setRemote] = useState<NonNullable<JobPreferences['remote']>[number] | ''>(wish?.remote?.[0] ?? '');
+  const [excludedEmployer, setExcludedEmployer] = useState(wish?.excludeEmployers?.[0] ?? '');
+  const [salary, setSalary] = useState(String(wish?.minSalary?.amount ?? ''));
+  const [currency, setCurrency] = useState<string>(wish?.minSalary?.currency ?? 'EUR');
+  const [listings, setListings] = useState<readonly JobListing[]>(kept?.listings ?? []);
+  const [decisions, setDecisions] = useState<readonly DuplicateDecision[]>(kept?.duplicates ?? []);
+  const [notKept, setNotKept] = useState(false);
   const [notes, setNotes] = useState<string[]>([]);
   const today = localDay(Date.now());
   const facts = useMemo(() => matchFacts(view), [view]);
@@ -106,6 +105,13 @@ export function JobsCard({ view, applied, onDraft, onApply }: { view: CandidateV
     ...(Number.isFinite(Number(salary)) && Number(salary) > 0 && { minSalary: { amount: Number(salary), currency, period: 'year' } }),
   }), [location, remote, excludedEmployer, salary, currency]);
   const result = useMemo(() => buildShortlist({ listings, facts, preferences, today, duplicates: decisions, ...(applied && { applied }) }), [listings, facts, preferences, today, decisions, applied]);
+  // The list as it was loaded is not a change.
+  const first = useRef(true);
+  useEffect(() => {
+    if (first.current) return void (first.current = false);
+    onKeep?.({ listings, preferences, duplicates: decisions }).then(() => setNotKept(false), () => setNotKept(true));
+    // Saved when the list or a preference changes, not when the page draws again.
+  }, [listings, preferences, decisions]);
   const fact = (id: string) => factLabel(view.facts.find((f) => f.id === id));
   const title = (id: string) => {
     const l = listings.find((x) => x.id === id);
@@ -129,7 +135,8 @@ export function JobsCard({ view, applied, onDraft, onApply }: { view: CandidateV
 
   return (
     <Card title="Jobs">
-      <div className="muted small">Bring a vacancy or file you are allowed to use. BrowserAgent compares the listings with verified facts on this device. Your shortlist lasts until this page closes.</div>
+      <div className="muted small">Bring a vacancy or file you are allowed to use. BrowserAgent compares the listings with verified facts on this device. Your shortlist lasts until the browser closes.</div>
+      {notKept && <div className="result-error small" role="alert">These jobs could not be kept. They last until this page closes, and a run does not see them.</div>}
       <Field label="Market">
         <Select
           value={market}

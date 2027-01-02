@@ -42,7 +42,8 @@ the pages that have no result. It needs its own approval.
 | Full UX audit | Available: the smoke check, plus [layout](QA-VISUAL.md) at the current window size and an [accessibility scan](QA-ACCESSIBILITY.md). Reads only. Saves a [QA report](QA-REPORTS.md) |
 | Site map and coverage (#348) | Available: finds the pages of the site from the start pages, its sitemap and its visible links, and shows what was opened, what was not and why. See [site coverage](SITE-COVERAGE.md). Reads only. Saves a [QA report](QA-REPORTS.md) |
 | CRM review | Available once a worksheet is chosen in the CRM panel: reads it again and prepares the changes. See [below](#crm-review) |
-| Retest, job shortlist, business research | Listed as unavailable. They need their own adapters |
+| Job shortlist and drafts | Available once you brought a job for a candidate profile on the Applications page. See [below](#job-shortlist-and-drafts) |
+| Retest, business research | Listed as unavailable. They need their own adapters |
 
 Not done here: other window sizes and external writes. Only the site map opens
 links that were found on a page.
@@ -99,6 +100,25 @@ leads to them.
 * Stopping it in the middle can leave a refreshed queue, or a proposal that
   nobody approved. Neither changes a sheet.
 
+## Job shortlist and drafts
+
+It compares the jobs you brought on the Applications page with the verified facts
+of one candidate profile, and saves drafts for the best ones
+([job search](JOB-SEARCH.md), [candidate profile](CANDIDATE-PROFILE.md)). Then
+**Open the jobs** leads to them.
+
+* You choose the profile, the kind and language of the drafts, and how many: 0 to
+  10. The jobs and the ranking preferences come from the Applications page.
+* It opens no page, fills in no form, **submits nothing** and uses no model. A
+  job found elsewhere still has to be brought by you.
+* A draft states verified facts only and stays in the candidate profile, where
+  you review it. A job with a warning, or that you already applied to, gets none.
+  A draft you already have for the same job, kind and language is not replaced.
+* When the jobs or the preferences change after the review, the run does not
+  start, or stops. Drafts it saved before that stay.
+* The run keeps numbers only. The name of the profile is shown in the plan and is
+  not kept.
+
 ## Registering a feature
 
 Write a `Capability` (`src/capabilities/types.ts`) and add it to the list in
@@ -123,7 +143,8 @@ is one item without a tab. It names its `source`, which the owner sees in the
 plan; the background compares its key at the start and right before the work, and
 checks the approved project plan again, because no page guard sees this run.
 `prepare` only prepares, may be repeated, and returns numbers with a label: no
-name, address or value of a record. `open` names the panel where the owner goes on.
+name, address or value of a record. What only the plan may show goes into
+`detail`. `open` names the panel where the owner goes on.
 
 An external write needs its own approval contract. The approval of a run never
 covers one.
@@ -172,6 +193,9 @@ project are kept. Runs of a deleted project are deleted when the panel is next
 opened.
 
 ## Evidence and limits
+
+The job shortlist is tested with synthetic people and jobs: integration and jsdom
+tests, and `tests/e2e/capability-job-shortlist.spec.ts` in Chromium.
 
 The CRM review is tested on synthetic contacts only: unit, integration and jsdom
 tests, and `tests/e2e/capability-crm-review.spec.ts` in Chromium against a mock

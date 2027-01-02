@@ -6,13 +6,14 @@ import { useBackground } from '../../hooks/useBackground';
 import { RunScope } from '../ProjectSettings';
 import { Button, Card, Field, Input, Select, TextArea, Toggle } from '../primitives';
 import { isOver, openPages, RunView } from './RunView';
+import { JobOptions, jobFormOf, jobSettings, NO_JOB, type JobForm } from './JobOptions';
 import { NO_PICTURES, PictureOptions, pictureFormOf, pictureSettings, type PictureForm } from './PictureOptions';
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const lines = (s: string) => s.split('\n').map((x) => x.trim()).filter(Boolean);
 
-interface Form { capability: CapabilityId; projectId: string; environmentId: string; roleId: string; pages: string; seconds: string; pictureSeconds: string; audience: string; contentProfile: string; icpId: string; icpLocale: string; icpStage: string; maxPages: string; maxDepth: string; critical: string; changed: string; background: boolean; shots: PictureForm }
-const EMPTY: Form = { capability: 'quick_smoke', projectId: '', environmentId: '', roleId: '', pages: '', seconds: '3', pictureSeconds: '', audience: '', contentProfile: '', icpId: '', icpLocale: 'en', icpStage: 'exploring', maxPages: '50', maxDepth: '4', critical: '', changed: '', background: false, shots: NO_PICTURES };
+interface Form { capability: CapabilityId; projectId: string; environmentId: string; roleId: string; pages: string; seconds: string; pictureSeconds: string; audience: string; contentProfile: string; icpId: string; icpLocale: string; icpStage: string; maxPages: string; maxDepth: string; critical: string; changed: string; background: boolean; shots: PictureForm; job: JobForm }
+const EMPTY: Form = { capability: 'quick_smoke', projectId: '', environmentId: '', roleId: '', pages: '', seconds: '3', pictureSeconds: '', audience: '', contentProfile: '', icpId: '', icpLocale: 'en', icpStage: 'exploring', maxPages: '50', maxDepth: '4', critical: '', changed: '', background: false, shots: NO_PICTURES, job: NO_JOB };
 
 /** Start a run without writing JSON (#370). The background resolves the scope and decides; this is a form and a view. */
 export function RunPanel() {
@@ -41,7 +42,7 @@ export function RunPanel() {
   const setupOf = useCallback((o: CapabilityOverview | null, projectId: string, capability: CapabilityId): Partial<Form> => {
     const s = o?.saved.find((x) => x.projectId === projectId && x.capability === capability);
     const settings = (s?.settings ?? {}) as { watchSeconds?: number; pictureSeconds?: number; audience?: string; contentProfile?: unknown; contentIcp?: { id: string; locale: string; stage: string }; maxPages?: number; maxDepth?: number; critical?: string[]; background?: boolean };
-    return { projectId, capability, environmentId: s?.environmentId ?? '', roleId: s?.roleId ?? '', pages: s?.startUrls.join('\n') ?? '', seconds: String(settings.watchSeconds ?? 3), pictureSeconds: String(settings.pictureSeconds ?? ''), audience: settings.audience ?? '', maxPages: String(settings.maxPages ?? 50), maxDepth: String(settings.maxDepth ?? 4), critical: settings.critical?.join('\n') ?? '', changed: '', background: settings.background === true, shots: pictureFormOf(settings),
+    return { projectId, capability, environmentId: s?.environmentId ?? '', roleId: s?.roleId ?? '', pages: s?.startUrls.join('\n') ?? '', seconds: String(settings.watchSeconds ?? 3), pictureSeconds: String(settings.pictureSeconds ?? ''), audience: settings.audience ?? '', maxPages: String(settings.maxPages ?? 50), maxDepth: String(settings.maxDepth ?? 4), critical: settings.critical?.join('\n') ?? '', changed: '', background: settings.background === true, shots: pictureFormOf(settings), job: jobFormOf(settings),
       contentProfile: settings.contentProfile ? JSON.stringify(settings.contentProfile, null, 2) : '', icpId: settings.contentIcp?.id ?? '', icpLocale: settings.contentIcp?.locale ?? 'en', icpStage: settings.contentIcp?.stage ?? 'exploring' };
   }, []);
 
@@ -108,7 +109,7 @@ export function RunPanel() {
     }
     const r = await request({
       type: 'capabilityReview', capability: f.capability, projectId: p.id, environmentId: env.id, ...(f.roleId && !records && { roleId: f.roleId }), startUrls: pages.length ? pages : [`${env.sites[0]!.origin}/`],
-      settings: records ? {} : f.capability === 'site_map' ? { maxPages: Number(f.maxPages), maxDepth: Number(f.maxDepth), critical: lines(f.critical), changed: lines(f.changed) } : { watchSeconds: Number(f.seconds), ...(f.pictureSeconds.trim() && !f.background && { pictureSeconds: Number(f.pictureSeconds) }), ...(f.audience.trim() && { audience: f.audience.trim() }), ...(f.background && { background: true }), ...(f.capability === 'ux_audit' && pictureSettings(f.shots)), ...content },
+      settings: f.capability === 'job_shortlist' ? jobSettings(f.job) : records ? {} : f.capability === 'site_map' ? { maxPages: Number(f.maxPages), maxDepth: Number(f.maxDepth), critical: lines(f.critical), changed: lines(f.changed) } : { watchSeconds: Number(f.seconds), ...(f.pictureSeconds.trim() && !f.background && { pictureSeconds: Number(f.pictureSeconds) }), ...(f.audience.trim() && { audience: f.audience.trim() }), ...(f.background && { background: true }), ...(f.capability === 'ux_audit' && pictureSettings(f.shots)), ...content },
     });
     if (at === edition.current) setReview(r);
   });
@@ -185,6 +186,7 @@ export function RunPanel() {
                   </Field>
                 )}
                 {!records && <Field label={mapping ? 'Start pages' : 'Pages to check'} hint={`One address per line. Empty: ${environment.sites[0]!.origin}/`}><TextArea rows={2} value={form.pages} onChange={(e) => change({ pages: e.target.value })} /></Field>}
+                {form.capability === 'job_shortlist' && <JobOptions value={form.job} onChange={(p) => change({ job: { ...form.job, ...p } })} />}
                 {records ? null : mapping ? (
                   <>
                     <Field label="Links from a start page, at most"><Input type="number" min={0} max={10} value={form.maxDepth} onChange={(e) => change({ maxDepth: e.target.value })} /></Field>

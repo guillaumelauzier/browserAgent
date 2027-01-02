@@ -97,7 +97,12 @@ export type RecordPanel = 'crm' | 'applications';
 export interface RecordSource {
   /** Changes when it is another source. Names nothing. */
   key: string;
+  /** Kept with the run: names nothing private. */
   label: string;
+  /** Shown in the plan only, and not kept. */
+  detail?: string;
+  /** Runs with the same one are compared. Default: the key. */
+  series?: string;
 }
 
 export interface RecordCount {

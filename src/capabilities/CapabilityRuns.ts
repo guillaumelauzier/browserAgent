@@ -88,6 +88,8 @@ const pages = (c: AnyCapability | undefined): Capability | undefined => (c && !c
 /** The run needs the tab the owner chose. */
 const ownersTab = (m: RunMeta): boolean => !m.background && !m.source;
 
+const seriesOf = (m: RunMeta): string | undefined => m.source?.series ?? m.source?.key;
+
 interface Live {
   run: ItemRun<CapabilityItem>;
   /** Settles when the run is finished, waits or was stopped, and is no longer held. */
@@ -197,11 +199,11 @@ export class CapabilityRuns {
     await this.d.store.update((s) => {
       s.runs.push({
         planId: plan.id, digest: plan.digest, projectId: plan.projectId, projectName: preview.projectName, environmentId: plan.environmentId, environmentLabel: preview.environment.label, ...(plan.roleId !== undefined && { roleId: plan.roleId }),
-        capability: c.id, settings, startUrls: plan.startUrls, evidenceRunId: crypto.randomUUID(), projectKey, createdAt: this.now(), activeMs: 0, ...(background && { background }), ...(source && { source }),
+        capability: c.id, settings, startUrls: plan.startUrls, evidenceRunId: crypto.randomUUID(), projectKey, createdAt: this.now(), activeMs: 0, ...(background && { background }), ...(source && { source: { key: source.key, label: source.label, ...(source.series !== undefined && { series: source.series }) } }),
       });
       s.saved[plan.projectId] = [...(s.saved[plan.projectId] ?? []).filter((x) => x.capability !== c.id), { projectId: plan.projectId, capability: c.id, environmentId: plan.environmentId, ...(plan.roleId !== undefined && { roleId: plan.roleId }), startUrls: input.startUrls as string[], settings }];
     });
-    return { preview, capability: c.id, plan: c.plan(settings), ...(source && { source: source.label }) };
+    return { preview, capability: c.id, plan: c.plan(settings), ...(source && { source: source.detail ? `${source.label}. ${source.detail}` : source.label }) };
   }
 
   /** Approves and starts what was reviewed, on this tab; a background run and work on records take no tab. Returns as soon as the run is recorded. */
@@ -559,7 +561,7 @@ export class CapabilityRuns {
   private async view(meta: RunMeta, all?: readonly RunMeta[]): Promise<CapabilityRunView> {
     const runs = all ?? (await this.d.store.read()).runs;
     const before = runs
-      .filter((r) => r.planId !== meta.planId && r.projectId === meta.projectId && r.environmentId === meta.environmentId && r.roleId === meta.roleId && r.background === meta.background && r.capability === meta.capability && r.source?.key === meta.source?.key && r.endedAt !== undefined && r.startedAt! < meta.startedAt!)
+      .filter((r) => r.planId !== meta.planId && r.projectId === meta.projectId && r.environmentId === meta.environmentId && r.roleId === meta.roleId && r.background === meta.background && r.capability === meta.capability && seriesOf(r) === seriesOf(meta) && r.endedAt !== undefined && r.startedAt! < meta.startedAt!)
       .sort((a, b) => b.startedAt! - a.startedAt!);
     let previous: { meta: RunMeta; items: readonly ItemRecord[] } | undefined;
     for (const m of before) {

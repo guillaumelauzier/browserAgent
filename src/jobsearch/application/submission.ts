@@ -482,3 +482,14 @@ export async function reconcile(id: string, d: Pick<SubmitDeps, 'ledger' | 'port
   }
   return d.ledger.settle(id, readReceipt(page, record));
 }
+
+/**
+ * Jobs the owner applied to, or may have, for work outside the panel (#370).
+ * It writes nothing: only the panel's ledger knows whether an application that
+ * is being sent is still alive, so only it may settle one.
+ */
+export async function appliedJobKeys(area: Pick<KeyValueArea, 'get'>): Promise<string[]> {
+  const raw = (await area.get(KEY))[KEY] as { version?: number; records?: ApplicationRecord[] } | undefined;
+  if (raw && raw.version !== 1) throw new AgentError('INVALID_STATE', 'The application records were written by another version.', false);
+  return [...new Set((raw?.records ?? []).filter((r) => SENT.includes(r.status)).flatMap((r) => r.jobKeys))];
+}

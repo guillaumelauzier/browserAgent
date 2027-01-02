@@ -41,6 +41,8 @@ A short fact ("Python, 5 years", "German B2") counts as evidence for a requireme
 
 **Input.** A listing comes from an approved file, text the owner pasted, or an employer page the owner approved. [`listing.ts`](../src/jobsearch/listing.ts) turns it into one common shape and keeps where it came from.
 
+**Where it is kept.** The jobs you bring, your duplicate decisions and your ranking preferences are kept per candidate profile in `chrome.storage.session` ([`inbox.ts`](../src/jobsearch/inbox.ts)): in memory, until the browser closes or the profile is deleted. A [run from the panel](RUN-PANEL.md#job-shortlist-and-drafts) works on the same list.
+
 **Unknown stays unknown.**
 
 - A salary without an amount ("competitive", "nach Vereinbarung") has no numbers. It is never zero. Hourly, daily and weekly pay is kept as published and not converted to a year.
