@@ -497,15 +497,48 @@ function mockOauth(res, p, text) {
   return send(404, { error: 'not mocked' });
 }
 
+// RUN-02 (#373): the next request of one kind is applied or lost, and never answered, so that the
+// worker can be stopped in the middle of it. `writes` counts how often each cell was written.
+let hold;
+let heldRequests = 0;
+let writes = {};
+const noteWrite = (key) => { writes[key] = (writes[key] ?? 0) + 1; };
+
+/** What a Sheets request does: 'read', 'values', 'format' (colours) or 'project' (rows of a project worksheet, with their colours). */
+function sheetsKind(req, url, body) {
+  if (!url.pathname.startsWith('/mock-google/sheets/')) return undefined;
+  if (req.method === 'GET') return url.searchParams.get('includeGridData') === 'true' ? 'read' : undefined;
+  if (url.pathname.endsWith('/values:batchUpdate')) return 'values';
+  if (!Array.isArray(body.requests)) return undefined;
+  return body.requests.some((r) => r.updateCells) ? 'project' : body.requests.some((r) => r.repeatCell) ? 'format' : undefined;
+}
+
 function mockGoogle(req, res, url, body) {
+  if (hold && sheetsKind(req, url, body) === hold.kind) {
+    const { applied } = hold;
+    hold = undefined;
+    const silent = { writeHead: () => silent, end: () => silent };
+    if (applied) mockGoogle(req, silent, url, body);
+    heldRequests++;
+    return;
+  }
   const send = (status, b) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(b));
   const p = url.pathname.replace('/mock-google', '');
   if (p === '/reset') {
     spreadsheets = body;
     formatRequests = [];
     writeDelayMs = 0;
+    hold = undefined;
+    heldRequests = 0;
+    writes = {};
     return send(200, {});
   }
+  if (p === '/hold-next') {
+    hold = { kind: body.kind, applied: body.applied === true };
+    heldRequests = 0;
+    return send(200, {});
+  }
+  if (p === '/writes') return send(200, { held: heldRequests, cells: writes });
   if (p === '/state') return send(200, spreadsheets);
   if (p === '/tokeninfo-scopes') {
     tokeninfoScopes = Array.isArray(body.scopes) ? body.scopes : ['https://www.googleapis.com/auth/spreadsheets'];
@@ -556,7 +589,10 @@ function mockGoogle(req, res, url, body) {
           return send(400, { error: { message: 'unsupported project cell' } });
         const row = sheet.values[start.rowIndex] ??= [];
         while (row.length < start.columnIndex) row.push('');
-        texts.forEach((v, i) => { row[start.columnIndex + i] = v; });
+        texts.forEach((v, i) => {
+          row[start.columnIndex + i] = v;
+          noteWrite(`value ${start.sheetId}:${start.rowIndex + 1}:${start.columnIndex + i + 1}`);
+        });
         continue;
       }
       const rc = rq.repeatCell;
@@ -564,6 +600,7 @@ function mockGoogle(req, res, url, body) {
       const sheet = rc && fbook.sheets.find((s) => s.sheetId === rc.range.sheetId);
       if (!sheet || rc.fields !== 'userEnteredFormat.backgroundColor,userEnteredFormat.backgroundColorStyle') return send(400, { error: { message: 'unsupported request' } });
       sheet.formats ??= {};
+      noteWrite(`format ${rc.range.sheetId}:${rc.range.startRowIndex + 1}:${rc.range.startColumnIndex + 1}`);
       const key = `${rc.range.startRowIndex + 1},${rc.range.startColumnIndex + 1}`;
       // The style field wins over the deprecated backgroundColor, as in Google Sheets.
       const fmt = rc.cell.userEnteredFormat;
@@ -633,6 +670,7 @@ function mockGoogle(req, res, url, body) {
       const row = sheet.values[r.r1 - 1];
       while (row.length < r.c1) row.push('');
       row[r.c1 - 1] = d.values[0][0];
+      noteWrite(`value ${sheet.sheetId}:${r.r1}:${r.c1}`);
       n++;
     }
     return send(200, { totalUpdatedCells: n });
