@@ -94,26 +94,50 @@ function verificationText(record: BusinessRecord, now: number): string {
   return [...(ended.length && weakest === 'registry_corroborated' ? [] : [STATUS_TEXT[weakest]]), ...ended].join('; ');
 }
 
+type RowIdentity = Pick<ViewRow, 'key' | 'provisional' | 'domainKey'>;
+
+function rowIdentity(record: BusinessRecord, now: number): RowIdentity | undefined {
+  const domains = assessField(record, 'officialDomain', now);
+  const domain = domains.values.length === 1 ? domains.values[0]!.value.toLowerCase().replace(/^www\./, '') : undefined;
+  const reg = registrationKey(recordRegistration(record, now));
+  const key = reg ? `reg:${reg}` : domain ? `domain:${domain}` : undefined;
+  return key ? { key, provisional: !reg, ...(domain && { domainKey: `domain:${domain}` }) } : undefined;
+}
+
 export function buildRows(view: View, companies: readonly Company[], now: number): { rows: ViewRow[]; unplaced: Unplaced[] } {
   const unplaced: Unplaced[] = [];
   const rows: ViewRow[] = [];
-  for (const { record, classifications } of companies) {
+  const keyed = companies.map((company) => ({ ...company, identity: rowIdentity(company.record, now) }));
+  const keys = new Map<string, number>();
+  const domainCount = new Map<string, { total: number; provisional: boolean }>();
+  for (const { identity } of keyed) {
+    if (!identity) continue;
+    keys.set(identity.key, (keys.get(identity.key) ?? 0) + 1);
+    if (identity.domainKey) {
+      const prior = domainCount.get(identity.domainKey);
+      domainCount.set(identity.domainKey, { total: (prior?.total ?? 0) + 1, provisional: identity.provisional || !!prior?.provisional });
+    }
+  }
+  for (const { record, classifications, identity } of keyed) {
     const c = classifications.find((x) => x.view === view && x.state !== 'rejected');
     if (!c) continue;
-    const row = buildRow(record, c, now);
+    const shared = identity?.domainKey ? domainCount.get(identity.domainKey) : undefined;
+    if ((identity && (keys.get(identity.key) ?? 0) > 1) || (shared?.provisional && shared.total > 1)) {
+      unplaced.push({ recordId: record.id, reason: 'same_key_as_another_record' });
+      continue;
+    }
+    const row = buildRow(record, c, identity, now);
     if ('reason' in row) unplaced.push(row);
     else rows.push(row);
   }
-  // Two records with one key are one company, or one is wrong. A person decides; neither is written.
-  const shared = new Set(rows.filter((r) => rows.some((x) => x !== r && (x.key === r.key || (x.domainKey !== undefined && x.domainKey === r.domainKey && (x.provisional || r.provisional))))));
-  unplaced.push(...[...shared].map((r) => ({ recordId: r.recordId, reason: 'same_key_as_another_record' as const })));
-  return { rows: rows.filter((r) => !shared.has(r)), unplaced };
+  return { rows, unplaced };
 }
 
-function buildRow(record: BusinessRecord, c: Classification, now: number): ViewRow | Unplaced {
+function buildRow(record: BusinessRecord, c: Classification, identity: RowIdentity | undefined, now: number): ViewRow | Unplaced {
   const all = Object.values(record.fields).flat() as Observation[];
-  const cited = all.filter((o) => c.observationIds.includes(o.id));
+  const cited = all.filter((o) => c.observationIds.includes(o.id) && (o.supersededAt ?? Infinity) > now);
   if (!c.observationIds.length || cited.length !== new Set(c.observationIds).size) return { recordId: record.id, reason: 'evidence_not_in_record' };
+  if (!identity) return { recordId: record.id, reason: 'no_identity' };
 
   /** Current values; several when sources disagree, so that no side is dropped. */
   const shown = <F extends BusinessField>(f: F, text: (v: NonNullable<BusinessRecord['fields'][F]>[number]['value']) => string): string => {
@@ -121,20 +145,13 @@ function buildRow(record: BusinessRecord, c: Classification, now: number): ViewR
     const live = a.values.filter((v) => v.status !== 'stale');
     return cellText((live.length ? live : a.values).map((v) => text(v.value as never)).join(' | '));
   };
-  const domains = assessField(record, 'officialDomain', now);
-  const domain = domains.values.length === 1 ? domains.values[0]!.value.toLowerCase().replace(/^www\./, '') : undefined;
-  const reg = registrationKey(recordRegistration(record, now));
-  const key = reg ? `reg:${reg}` : domain ? `domain:${domain}` : undefined;
-  if (!key) return { recordId: record.id, reason: 'no_identity' };
 
   const newest = Math.max(...cited.map((o) => o.observedAt));
   return {
     recordId: record.id,
-    key: cellText(key),
-    provisional: !reg,
-    ...(domain ? { domainKey: `domain:${domain}` } : {}),
+    ...identity,
     cells: {
-      key: cellText(key),
+      key: cellText(identity.key),
       legalName: shown('legalName', (v) => v),
       country: shown('country', (v) => v),
       registration: shown('registration', (v) => [v.jurisdiction, v.authority, v.number].filter(Boolean).join(' ')),

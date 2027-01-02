@@ -28,7 +28,8 @@ export function detectChanges(before: BusinessRecord, after: BusinessRecord, the
     const [va, vb] = [live(a), live(b)];
     const has = (list: typeof va, v: (typeof va)[number]) => list.some((x) => valuesAgree(field, x.value, v.value));
     const side = (x: typeof a, v: typeof va) => ({ status: x.status, values: v.map((y) => y.value), observationIds: v.flatMap((y) => y.observationIds) });
-    const kind = vb.some((v) => !has(va, v)) || (b.status !== 'stale' && va.some((v) => !has(vb, v))) ? 'value' : a.status !== b.status && b.status !== 'stale' ? 'support' : undefined;
+    const sourceReplaced = (after.fields[field] ?? []).some((o) => o.supersededAt !== undefined && o.supersededAt > then && o.supersededAt <= now);
+    const kind = vb.some((v) => !has(va, v)) || ((b.status !== 'stale' || sourceReplaced) && va.some((v) => !has(vb, v))) ? 'value' : a.status !== b.status && b.status !== 'stale' ? 'support' : undefined;
     return kind ? [{ recordId: after.id, field, kind, before: side(a, va), after: side(b, vb) }] : [];
   });
 }

@@ -91,7 +91,7 @@ export function capturePage(doc: Document): PageCapture {
   const canonical = canonicalHref ? safeLinkHref(canonicalHref, doc.baseURI) : undefined;
   const lang = doc.documentElement?.getAttribute('lang')?.trim().slice(0, 20);
   const siteName = collapse(doc.querySelector('meta[property="og:site_name" i]')?.getAttribute('content') ?? '').slice(0, 200);
-  const url = doc.location?.href ?? '';
+  const url = doc.URL;
   return {
     url: safeLinkHref(url, 'http://invalid/') ?? url,
     title: collapse(doc.title ?? '').slice(0, 300),
@@ -103,4 +103,14 @@ export function capturePage(doc: Document): PageCapture {
     jsonLd,
     truncated,
   };
+}
+
+export type CompanyPageCapture = { status: 'ready'; page: PageCapture } | { status: 'challenge' | 'login' | 'incomplete' };
+
+/** A rendered public page only. Refuse login forms before collecting page text. */
+export function captureCompanyPage(doc: Document): CompanyPageCapture {
+  if (doc.querySelector('input[type="password"], input[autocomplete="one-time-code"]')) return { status: 'login' };
+  if (!doc.body || doc.readyState === 'loading') return { status: 'incomplete' };
+  const page = capturePage(doc);
+  return page.truncated ? { status: 'incomplete' } : { status: 'ready', page };
 }

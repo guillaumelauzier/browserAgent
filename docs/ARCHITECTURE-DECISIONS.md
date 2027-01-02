@@ -272,3 +272,10 @@ machine without increasing Chrome permissions or exposing a control endpoint.
 - **Decision** Persist each new request or receipt intent in one IndexedDB transaction with its wave and project. A next-wave checkpoint also records the consumed automatic wave budget. A restart sees the preceding phase or the complete checkpoint.
 - **Consequences** Browser writes still use the existing write-ahead record and page reconciliation. This uses the existing local stores and schema. Older projects can still read their saved waves and turns.
 - **Evidence** The worker termination tests in `tests/integration/research-loop-mv3-durability.test.ts` exercise both sides of each checkpoint. The three-project acceptance test closes and reopens the IndexedDB connection during reconciliation.
+
+## Proposed · Dated business evidence revisions (#367–#369)
+
+- Context. A changed page or a newly imported registry edition used to leave older values eligible for current research. Importing an old edition also made it appear in earlier historical comparisons.
+- Decision. Accept optional `supersededAt` only on company website observations and optional `retrievedAt` only on registry observations. Keep both timestamps local. An attributable recapture can replace a page's prior observations. Registry comparisons keep the source date distinct from the receipt date and report contradictory editions of the same date together. An optional `businessModels` evidence set accepts recognized terms only when a source explicitly states them.
+- Compatibility. The added fields are optional in version 1. Stored observations without them retain their original date and expiry. Source links, original values and IDs remain available to the owner. Application permissions, Google scopes and the exported worksheet schema are unaffected.
+- Evidence. Workbench tests for dated refresh and registry editions, the two-tab Sheets regression, and the installed-extension Business fixture cover the behavior.

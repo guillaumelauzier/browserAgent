@@ -51,6 +51,8 @@ import type { CrmView, ReviewAction } from '../../crm/service';
 import type { SyncJob } from '../../crm/sync';
 import type { MeasureOptions, PageMeasure } from '../../qa/visual/types';
 import type { ApplicationSheetRequest, ApplicationSheetResponseMap } from './applicationSheetMessages';
+import type { BusinessRequest, BusinessResponseMap } from './businessMessages';
+import type { CompanyPageCapture } from '../../business/website/capture';
 import type { CandidateRequest, CandidateResponseMap } from './candidateMessages';
 import type { MemoryRequest, MemoryResponseMap } from './memoryMessages';
 import type { QaIssueRequest, QaIssueResponseMap } from './qaIssueMessages';
@@ -75,6 +77,7 @@ export type Envelope<T> = { ok: true; data: T } | { ok: false; error: ActionErro
 export type Initiator = 'user' | 'agent' | 'workflow';
 
 export type UiRequest =
+  | BusinessRequest
   | { type: 'executeAction'; action: BrowserAction; initiator: Initiator; /** Candidate data (#363): keep it out of the timeline and the logs. */ confidential?: boolean }
   | { type: 'getActiveTab' }
   | { type: 'getSettings' }
@@ -356,7 +359,7 @@ export type UiRequest =
   | CandidateRequest
   | ApplicationSheetRequest;
 
-export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap, QaResponseMap, QaIssueResponseMap, QaRetestResponseMap, QaJourneyResponseMap, QaPictureResponseMap, CapabilityResponseMap, CandidateResponseMap, ApplicationSheetResponseMap {
+export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap, QaResponseMap, QaIssueResponseMap, QaRetestResponseMap, QaJourneyResponseMap, QaPictureResponseMap, CapabilityResponseMap, CandidateResponseMap, ApplicationSheetResponseMap, BusinessResponseMap {
   executeAction: ActionResult;
   getActiveTab: TabInfo | null;
   getSettings: Settings;
@@ -730,6 +733,7 @@ export type ContentRequest =
   | { channel: 'bia'; type: 'hitTest'; x: number; y: number; expect: ClickAtAction['expect'] }
   | { channel: 'bia'; type: 'perform'; action: PageAction; timeoutMs: number }
   | { channel: 'bia'; type: 'extractText'; target?: ElementTarget; maxLength?: number }
+  | { channel: 'bia'; type: 'companyPage'; expectedUrl: string }
   | { channel: 'bia'; type: 'inspect'; include: InspectPart[]; maxLinks: number; maxTextLength: number; mainOnly?: boolean }
   | { channel: 'bia'; type: 'waitFor'; condition: WaitCondition; timeoutMs: number }
   /** Human-verification challenge check (#157): read-only; null when the page shows none. */
@@ -930,6 +934,7 @@ export interface ContentResponseMap {
   perform: PerformResult;
   extractText: { text: string; truncated: boolean };
   inspect: PageInspection;
+  companyPage: CompanyPageCapture;
   waitFor: { satisfied: true; elapsedMs: number };
   challengeCheck: ChallengeSignal | null;
   accountText: { matches: number; text?: string };

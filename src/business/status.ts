@@ -36,6 +36,7 @@ export type StatusReason =
   | 'registry_stale'
   /** An older, stale observation gives another value. */
   | 'older_value_differs'
+  | 'source_replaced'
   /** The disagreement matches a recorded former name. */
   | 'former_name';
 
@@ -58,7 +59,9 @@ export interface FieldAssessment<F extends BusinessField = BusinessField> {
 type Obs<F extends BusinessField> = Observation<FieldValues[F]>;
 
 const observations = <F extends BusinessField>(record: BusinessRecord, field: F): Obs<F>[] => (record.fields[field] ?? []) as Obs<F>[];
-const isCurrent = (o: Observation, now: number): boolean => now - o.observedAt <= MAX_AGE_MS[o.sourceType];
+const knownAt = (o: Observation): number => o.retrievedAt ?? o.observedAt;
+const isActive = (o: Observation, now: number): boolean => (o.supersededAt ?? Infinity) > now;
+const isCurrent = (o: Observation, now: number): boolean => isActive(o, now) && now - o.observedAt <= MAX_AGE_MS[o.sourceType];
 /** A model's reading or a weak match is a lead for a person, not support. */
 const isReliable = (o: Observation): boolean => o.confidence !== 'low' && o.method !== 'model_extraction';
 
@@ -72,7 +75,7 @@ function disagree<F extends BusinessField>(field: F, obs: readonly Obs<F>[]): bo
  * cannot name itself: that would let any same-name entry attach.
  */
 export function recordRegistration(record: BusinessRecord, now: number): Registration | undefined {
-  const claims = observations(record, 'registration').filter((o) => o.sourceType !== 'registry' && o.observedAt <= now);
+  const claims = observations(record, 'registration').filter((o) => o.sourceType !== 'registry' && knownAt(o) <= now && isActive(o, now));
   const current = claims.filter((o) => isCurrent(o, now));
   const used = current.length ? current : claims;
   if (disagree('registration', used)) return undefined;
@@ -88,13 +91,13 @@ export function isJoined(o: Observation, own: Registration | undefined): boolean
 
 /** A register entry for this company's own registration, current and reliable at `at`. */
 export function corroborates(o: Observation, own: Registration | undefined, at: number): boolean {
-  return o.sourceType === 'registry' && o.observedAt <= at && isJoined(o, own) && isCurrent(o, at) && isReliable(o);
+  return o.sourceType === 'registry' && knownAt(o) <= at && isJoined(o, own) && isCurrent(o, at) && isReliable(o);
 }
 
-/** Observations about this company, known at `now`, stale ones included. */
+/** Observations about this company, known at `now`, before date-based expiry. */
 export function ownObservations<F extends BusinessField>(record: BusinessRecord, field: F, now: number): Obs<F>[] {
   const own = recordRegistration(record, now);
-  return observations(record, field).filter((o) => o.observedAt <= now && isJoined(o, own));
+  return observations(record, field).filter((o) => knownAt(o) <= now && isActive(o, now) && isJoined(o, own));
 }
 
 /**
@@ -103,7 +106,7 @@ export function ownObservations<F extends BusinessField>(record: BusinessRecord,
  * nobody looked again. Only a newer entry replaces it.
  */
 export function inactiveRegistration(record: BusinessRecord, now: number): Obs<'registrationStatus'>[] {
-  const entries = ownObservations(record, 'registrationStatus', now).filter((o) => o.sourceType === 'registry');
+  const entries = ownObservations(record, 'registrationStatus', now).filter((o) => o.sourceType === 'registry' && isReliable(o));
   const newest = Math.max(...entries.map((o) => o.observedAt));
   return entries.filter((o) => o.observedAt === newest && o.value.state !== 'active');
 }
@@ -114,10 +117,15 @@ const STRENGTH = ['pending_review', 'stale', 'self_reported', 'registry_corrobor
 export function assessField<F extends BusinessField>(record: BusinessRecord, field: F, now: number): FieldAssessment<F> {
   const all = observations(record, field);
   const own = recordRegistration(record, now);
-  const used = ownObservations(record, field, now);
-  const current = used.filter((o) => isCurrent(o, now));
+  const used = all.filter((o) => knownAt(o) <= now && isJoined(o, own));
+  const single = (SINGLE_FIELDS as readonly string[]).includes(field);
+  const newestRegistry = single ? Math.max(...used.filter((o) => o.sourceType === 'registry' && isReliable(o)).map((o) => o.observedAt)) : -Infinity;
+  // Earlier editions are history. Different answers from the same edition date remain contradictory.
+  const current = used.filter((o) => isCurrent(o, now) && (o.sourceType !== 'registry' || o.observedAt >= newestRegistry));
+  const liveEvidence = new Set(current);
   const excluded = all.filter((o) => !used.includes(o));
   const reasons = new Set<StatusReason>();
+  if (used.some((o) => !isActive(o, now))) reasons.add('source_replaced');
 
   if (excluded.some((o) => !isJoined(o, own))) reasons.add(own ? 'other_registration' : 'registration_unknown');
   if (!current.some((o) => o.sourceType === 'registry')) {
@@ -129,13 +137,13 @@ export function assessField<F extends BusinessField>(record: BusinessRecord, fie
 
   const groups: Obs<F>[][] = [];
   // Current first, so a stale value never becomes the face of a current one.
-  for (const o of [...current, ...used.filter((x) => !current.includes(x))]) {
+  for (const o of [...current, ...used.filter((x) => !liveEvidence.has(x))]) {
     const g = groups.find((x) => x.every((m) => valuesAgree(field, m.value, o.value)));
     if (g) g.push(o);
     else groups.push([o]);
   }
   const values = groups.map((g): AssessedValue<F> => {
-    const live = g.filter((o) => isCurrent(o, now));
+    const live = g.filter((o) => liveEvidence.has(o));
     const support = live.filter(isReliable);
     const status = !live.length
       ? 'stale'
@@ -147,7 +155,6 @@ export function assessField<F extends BusinessField>(record: BusinessRecord, fie
     return { value: g[0]!.value, status, observationIds: g.map((o) => o.id) };
   });
 
-  const single = (SINGLE_FIELDS as readonly string[]).includes(field);
   let status: FieldStatus;
   if (!all.length) status = record.failedLookups.some((l) => l.fields.includes(field) && l.at <= now) ? 'unavailable' : 'not_researched';
   else if (!used.length) status = 'pending_review';
@@ -186,11 +193,12 @@ export function kybState(record: BusinessRecord, now: number): KybState {
 function changedSince<F extends BusinessField>(record: BusinessRecord, field: F, since: number, now: number): boolean {
   // Joined as of the review: a later dispute over the registration must not hide the register entry that raised it.
   const own = recordRegistration(record, since);
-  const known = observations(record, field).filter((o) => o.observedAt <= now && isJoined(o, own));
-  const before = known.filter((o) => o.observedAt <= since);
+  const known = observations(record, field).filter((o) => knownAt(o) <= now && isJoined(o, own));
+  const before = known.filter((o) => knownAt(o) <= since && isActive(o, since));
+  if (before.some((o) => !isActive(o, now) && !known.some((fresh) => isActive(fresh, now) && valuesAgree(field, fresh.value, o.value)))) return true;
   return known.some(
     (o) =>
-      o.observedAt > since &&
+      knownAt(o) > since && isActive(o, now) &&
       // Repeating a value the reviewer already saw, a disputed one included, is not a change.
       (before.length ? !before.some((b) => valuesAgree(field, b.value, o.value)) : field === 'registrationStatus' && (o.value as FieldValues['registrationStatus']).state !== 'active'),
   );

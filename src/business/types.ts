@@ -12,7 +12,7 @@ export const BUSINESS_SCHEMA_VERSION = 1;
 /** Fields with one true value: two current values that differ are a conflict. */
 export const SINGLE_FIELDS = ['legalName', 'country', 'registration', 'registrationStatus', 'officialDomain', 'parent'] as const;
 /** Fields that hold a set: each observation adds one member. */
-export const SET_FIELDS = ['tradingNames', 'formerNames', 'subsidiaries', 'products', 'channels'] as const;
+export const SET_FIELDS = ['tradingNames', 'formerNames', 'subsidiaries', 'products', 'industries', 'markets', 'businessModels', 'channels'] as const;
 export const BUSINESS_FIELDS = [...SINGLE_FIELDS, ...SET_FIELDS] as const;
 export type BusinessField = (typeof BUSINESS_FIELDS)[number];
 
@@ -52,6 +52,9 @@ export type BusinessChannel =
   | { kind: 'phone'; value: string; line: 'fixed' | 'toll_free'; purpose: ChannelPurpose }
   | { kind: 'contact_page' | 'social_page'; value: string };
 
+export const BUSINESS_MODELS = ['subscription', 'software_as_a_service', 'usage_based', 'licensing', 'marketplace', 'professional_services', 'retail', 'advertising', 'freemium', 'hardware_sales'] as const;
+export type BusinessModel = (typeof BUSINESS_MODELS)[number];
+
 export interface FieldValues {
   legalName: string;
   /** ISO 3166-1 alpha-2. */
@@ -65,6 +68,9 @@ export interface FieldValues {
   formerNames: FormerName;
   subsidiaries: RelatedEntity;
   products: string;
+  industries: string;
+  markets: string;
+  businessModels: BusinessModel;
   channels: BusinessChannel;
 }
 
@@ -89,6 +95,10 @@ export interface Observation<V = unknown> {
   locator?: string;
   /** Epoch ms. */
   observedAt: number;
+  /** When the dated registry edition was obtained, if known. */
+  retrievedAt?: number;
+  /** When a fresh read of this exact website page replaced the claim. */
+  supersededAt?: number;
   method: ObservationMethod;
   confidence: Confidence;
 }
