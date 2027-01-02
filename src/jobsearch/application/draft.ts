@@ -8,8 +8,8 @@
  */
 import { AgentError, type ApplicationFormGuard, type NativeApplicationForm } from '../../shared/types/results';
 import { fold } from '../locale';
-import { employerKey } from '../listing';
-import { documentFor, factFor, isFinalSubmit, isNextStep, ownerOnly, type DocumentKind, type FactKey, type FormField, type OwnerOnly } from './fields';
+import { employerKey, requisitionKey } from '../listing';
+import { documentFor, factFor, isFinalSubmit, isNextStep, ownerOnly, validFieldValue, type DocumentKind, type FactKey, type FormField, type OwnerOnly } from './fields';
 
 /** One answer the owner approved for applications. The profile itself belongs to #342. */
 export interface ApprovedFact {
@@ -90,6 +90,7 @@ export interface PlanEntry {
   before: string;
   /** Proposed answer: field text, option label or file name. */
   after?: string;
+  attachmentHash?: string;
   /** Fact or document it comes from. */
   sourceId?: string;
   source?: string;
@@ -140,7 +141,8 @@ const AUTOSAVE = /\b(?:auto-?saved?|saved automatically|draft saved|automatisch 
 
 const originOf = (url: string): string => {
   try {
-    return new URL(url).origin;
+    const address = new URL(url);
+    return ['https:', 'http:'].includes(address.protocol) && !address.username && !address.password ? address.origin : '';
   } catch {
     return '';
   }
@@ -154,9 +156,9 @@ function includesWords(text: string, phrase: string | undefined): boolean {
 export function identifiesJob(page: Pick<FormPage, 'title' | 'text'>, target: Pick<ApplicationTarget, 'title' | 'requisitionId'>): boolean {
   const text = `${page.title}\n${page.text}`;
   if (!includesWords(text, target.title) && !includesWords(text, target.requisitionId)) return false;
-  const labels = /(?:requisition|job reference|stelle\s*nr\.?|numero de reference|الرقم المرجعي)\s*[:#]?\s*([\p{L}\p{N}]+(?:[-_][\p{L}\p{N}]+)*)/gu;
-  const named = [...fold(text).matchAll(labels)].map((hit) => hit[1]!).filter((id) => /\d/u.test(id));
-  return !target.requisitionId || !named.length || named.some((id) => includesWords(id, target.requisitionId));
+  const labels = /(?:requisition(?:[ \t]+(?:id|number|no\.?))?|job (?:id|reference)|stellen(?:nummer|[- \t]*nr\.?)|numero de reference|الرقم المرجعي)[ \t]*[:#]?[ \t]*([\p{L}\p{N}]+(?:[-_][\p{L}\p{N}]+)*(?:[ \t]+\p{N}+(?:[-_][\p{L}\p{N}]+)*)?)/gu;
+  const named = [...fold(text).matchAll(labels)].map((hit) => hit[1]!).filter((id) => /\p{N}/u.test(id));
+  return !target.requisitionId || named.every((id) => requisitionKey(id) === requisitionKey(target.requisitionId));
 }
 
 /** Whether the page still belongs to this application. Undefined when it does. */
@@ -183,13 +185,13 @@ function hash(s: string): string {
   return (h >>> 0).toString(16).padStart(8, '0') + (g >>> 0).toString(16).padStart(8, '0');
 }
 
-function planField(f: FormField, facts: readonly ApprovedFact[], docs: readonly ApprovedDocument[], twins: ReadonlySet<string>, canAttach: boolean): PlanEntry {
+function planField(f: FormField, facts: readonly ApprovedFact[], docs: readonly ApprovedDocument[], twin: boolean, canAttach: boolean): PlanEntry {
   const base = { field: f.key, label: f.label, ...(f.section && { section: f.section }), kind: f.kind, required: f.required, before: f.sensitive ? '' : f.kind === 'radio' || f.kind === 'checkbox' ? (f.checked ? 'checked' : '') : f.value };
   const owner = (reason: string, topic?: OwnerOnly): PlanEntry => ({ ...base, action: 'owner', reason, ...(topic && { topic }) });
   const topic = ownerOnly(f);
   if (topic) return owner(TOPIC_TEXT[topic], topic);
   if (f.truncated) return owner('The current value could not be read in full.');
-  if (twins.has(f.key)) return owner('Another field has the same name and section.');
+  if (twin) return owner('Another field has the same name and section.');
   if (f.kind === 'file') {
     const kind = documentFor(f);
     const hits = docs.filter((d) => d.kind === kind);
@@ -198,7 +200,7 @@ function planField(f: FormField, facts: readonly ApprovedFact[], docs: readonly 
     if (usable.length !== 1) return owner(usable.length ? 'Several approved documents fit. Choose one.' : 'This document version is not approved.');
     const [doc] = usable;
     const entry = { ...base, after: doc!.name, sourceId: doc!.id, source: `${doc!.name}, version ${doc!.version}` };
-    return canAttach ? { ...entry, action: 'attach' } : { ...entry, action: 'owner', reason: 'Attach this file yourself.' };
+    return canAttach ? { ...entry, action: 'attach', attachmentHash: doc!.sha256 } : { ...entry, action: 'owner', reason: 'Attach this file yourself.' };
   }
   if (f.kind === 'checkbox') return owner('Checkboxes are yours to decide.');
   const hits = factFor(f, facts);
@@ -212,15 +214,16 @@ function planField(f: FormField, facts: readonly ApprovedFact[], docs: readonly 
     if (!spellings.some((v) => same(v, f.label))) return { ...base, action: 'keep' };
     return { ...base, ...from, after: 'checked', action: f.checked ? 'keep' : 'fill' };
   }
-  let after = fact.value;
+  const after = fact.value;
   if (f.kind === 'select') {
     const option = f.options?.filter((o) => spellings.some((v) => same(v, o))) ?? [];
     if (option.length !== 1) return owner(`No single option matches “${fact.value}”.`);
-    after = option[0]!;
-    if (same(f.value, after)) return { ...base, ...from, after, action: 'keep' };
+    const selected = option[0]!;
+    if (same(f.value, selected)) return { ...base, ...from, after: selected, action: 'keep' };
     // The first option of a dropdown is a placeholder ("Please choose") unless it is an answer.
-    return f.value && !same(f.value, f.options![0]!) ? { ...owner('Already holds another answer.'), ...from, after } : { ...base, ...from, after, action: 'fill' };
+    return f.value && !same(f.value, f.options![0]!) ? { ...owner('Already holds another answer.'), ...from, after: selected } : { ...base, ...from, after: selected, action: 'fill' };
   }
+  if (!validFieldValue(f, after)) return { ...owner(`The approved answer does not match the field's ${f.inputType} format.`), ...from, after };
   if (f.value && kept(f.value, after)) return { ...base, ...from, after, action: 'keep' };
   if (f.value) return { ...owner('Already holds another answer.'), ...from, after };
   return { ...base, ...from, after, action: 'fill' };
@@ -236,16 +239,16 @@ const TOPIC_TEXT: Record<OwnerOnly, string> = {
   third_party: 'This asks for someone else’s details.',
 };
 
+const fieldGroup = (key: string) => key.replace(/#\d+$/, '');
+
 /** The proposed answer to every field of the current step, for the owner to review. Changes nothing. */
 export function planStep(page: FormPage, target: ApplicationTarget, facts: readonly ApprovedFact[], docs: readonly ApprovedDocument[], canAttach = false): StepPlan {
   const problem = checkPage(page, target);
   if (problem) throw new AgentError('INVALID_STATE', problem.detail, false, { reason: problem.reason });
   const origin = originOf(page.url);
   const count = new Map<string, number>();
-  const plain = (key: string) => key.replace(/#\d+$/, '');
-  for (const f of page.fields) count.set(plain(f.key), (count.get(plain(f.key)) ?? 0) + 1);
-  const twins = new Set(page.fields.filter((f) => count.get(plain(f.key))! > 1).map((f) => f.key));
-  const entries = page.fields.map((f) => planField(f, facts, docs, twins, canAttach));
+  for (const f of page.fields) count.set(fieldGroup(f.key), (count.get(fieldGroup(f.key)) ?? 0) + 1);
+  const entries = page.fields.map((f) => planField(f, facts, docs, count.get(fieldGroup(f.key))! > 1, canAttach));
   const files = entries.filter((e) => e.action === 'attach');
   const transmissions: StepPlan['transmissions'] = [
     ...(AUTOSAVE.test(fold(page.text)) ? [{ kind: 'autosave' as const, origin, detail: 'The page says it saves while you fill it in. Every answer is sent at once.' }] : []),
@@ -258,7 +261,7 @@ export function planStep(page: FormPage, target: ApplicationTarget, facts: reado
 export function withoutFields(plan: StepPlan, fields: ReadonlySet<string>): StepPlan {
   const entries = plan.entries.map((e): PlanEntry => {
     if (!fields.has(e.field) || (e.action !== 'fill' && e.action !== 'attach')) return e;
-    const { after: _after, sourceId: _id, source: _source, ...rest } = e;
+    const { after: _after, sourceId: _id, source: _source, attachmentHash: _hash, ...rest } = e;
     return { ...rest, action: 'owner', reason: 'You left this out.' };
   });
   return { ...plan, id: hash(JSON.stringify([plan.id, entries])), entries };
@@ -296,6 +299,12 @@ export async function fillStep(port: FormPort, target: ApplicationTarget, facts:
       if (!auth.allow.includes('autosave') && AUTOSAVE.test(fold(page.text))) return stopped('not_authorized', 'The page now says it saves while you fill it in.');
       const f = pick(page, e.field);
       if (!f || f.kind !== e.kind) return stopped('field_changed', `“${e.label}” is no longer on the page.`);
+      const twin = page.fields.some((other) => other !== f && fieldGroup(other.key) === fieldGroup(f.key));
+      const current = planField(f, facts, docs, twin, !!port.attach);
+      if (current.action === 'owner' || current.sourceId !== e.sourceId || current.after !== e.after ||
+          current.attachmentHash !== e.attachmentHash) {
+        return stopped('field_changed', `The field or approved answer for “${e.label}” changed. Read the form again.`);
+      }
       if (e.kind !== 'file' && (f.kind === 'radio' ? f.checked : f.value !== e.before && holds(f, e))) break;
       if (f.kind !== 'radio' && f.value !== e.before) return stopped('field_changed', `“${e.label}” changed since the review.`);
       try {
@@ -319,6 +328,7 @@ export async function fillStep(port: FormPort, target: ApplicationTarget, facts:
     page = await port.read();
     const problem = checkPage(page, target);
     if (problem) return stopped(problem.reason, problem.detail);
+    if (page.url !== plan.pageUrl) return stopped('field_changed', 'The form moved to another page. Review it again.');
     const now = pick(page, e.field);
     if (e.kind === 'file' ? !(now && now.value.split(/[\\/]/).pop() === e.after) : !(now && holds(now, e))) {
       return stopped(e.kind === 'file' ? 'attachment_mismatch' : 'value_not_kept', `The page does not show the answer for “${e.label}”.`);

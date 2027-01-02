@@ -76,7 +76,7 @@ One form step at a time: **plan → owner review → fill → read back**. Candi
 - **Owner only.** Work eligibility, salary, legal statements, personal characteristics, identity and bank details, passwords, signatures, checkboxes and other people's details are never filled. The same holds for an unapproved fact, several different approved answers, two fields with the same name and section, and a field that already holds another answer.
 - **Page checks.** Before and after every change the current page must still belong to an approved origin, name the employer and the selected role or requisition, show no other account and show no human check. Moving to another step requires a new preview. Otherwise filling stops, and what was already set stays visible.
 - **Sending before the end.** A page that says it saves while typing, an upload and "Next" each need their own authorization, with the destination shown. **A site that saves silently cannot be recognized**, so approving a plan always means the site may see those answers.
-- **Read back.** Each value is compared with what the page shows after typing, and again at the end. Fields that appear while filling come back as a new plan.
+- **Read back.** Each proposed value is checked against the approved fact and the current field. The plan checks native email, URL, number and date syntax. New duplicate fields, changed options and invalidated facts require a fresh read. Each value is compared with what the page shows after typing, and again at the end. Fields that appear while filling come back as a new plan.
 - **Submit.** A button that submits is never pressed here, in any of the five languages.
 - **Files.** The browser layer has no action that attaches a file. The plan names the approved file and version, and the owner attaches it. The workflow accepts an attaching port and then compares the SHA-256, but only tests provide one.
 - **Manual sites.** Nothing on the page is read. The owner gets the approved answers as a list to copy.
@@ -92,7 +92,7 @@ Code: [`application/submission.ts`](../src/jobsearch/application/submission.ts),
 3. **Store, then press.** The intent is stored first. A second click, a second worker or the same job on another board finds it and stops. The same employer and title without a shared identity needs the owner's word that it is another job. The browser layer's own approval for a submit click still applies.
 4. **Prove.** `confirmed` needs a new sentence of receipt on an approved site that also names the employer and the role or requisition. Without the job it is `submitted`. Anything else is `uncertain`, including a lost connection, a restart, and a form that is still open.
 
-An uncertain application is **never sent again automatically**. An active submission holds a per-application browser lock until it settles. A second window cannot reopen it while that lock is held. Restart recovery compares receipt wording against the acknowledgement fingerprints recorded before the click. A conflicting failure message or a different signed-in account does not prove delivery. The owner opens the confirmation or status page and has it checked, or records what they know. Only "it did not arrive" reopens a draft, which needs a new review and approval. If the click was refused before it reached the page, the application returns to draft.
+An uncertain application is **never sent again automatically**. An active submission holds a per-application browser lock until it settles. A second window cannot reopen it while that lock is held. Restart recovery compares receipt wording against the acknowledgement fingerprints recorded before the click. When a result mixes old receipts and a new acknowledgement, the new wording needs to identify the employer and job to confirm delivery. Conflicting explicit employer or requisition evidence prevents confirmation. The owner opens the confirmation or status page and has it checked, or records what they know. Only "it did not arrive" reopens a draft, which needs a new review and approval. If the click was refused before it reached the page, the application returns to draft.
 
 | Status | Meaning |
 | --- | --- |
@@ -118,6 +118,12 @@ Code: [`statusSheet.ts`](../src/jobsearch/application/statusSheet.ts), [`applica
 The spreadsheet's ID and title, the account's opaque ID and the exported values are kept in `chrome.storage.local` under `jobApplicationSheet`. **Use another** forgets them; the Sheet stays as it is. The audit log keeps counts only. Everyone who can open the spreadsheet sees the rows. At most 500 applications per export.
 
 Final file verification reads the owner-attached files locally to compute hashes, within a 16 MiB combined bound. The extension stores approved version references and does not keep file bytes. Unverifiable files and custom submission flows stay manual. Receipts use fixed expressions in five languages and leave unfamiliar wording uncertain. E-mail confirmations are not read.
+
+### Synthetic employer acceptance
+
+Run `npm test -- tests/integration/jobsearch-form.test.ts tests/integration/jobsearch-submit.test.ts tests/unit/job-application-review.test.tsx` to check the 20-field known-answer path, reporting of missing and changed fields, confirmation evidence and recovery. Then run `npm run test:e2e -- tests/e2e/application-approval.spec.ts` with the pinned Playwright Chromium installed. That fixture exercises one owner-approved send and one rejected destination change in each market, using German, Italian, French Canadian and Arabic employer pages. The fixture intercepts every submit locally.
+
+For any separately authorized employer pilot, record the job and destination in the owner's browser, review each proposed answer and verify the assembled form before approving. If a form moves or an account or requisition changes, discard the preview and start with fresh evidence. If the receipt is missing, use **Check the open page** or record the employer's confirmation. The extension can guarantee that it will not automatically replay an uncertain click. Only the employer can establish receipt and server-side deduplication.
 
 ## Sources (#365, #366)
 

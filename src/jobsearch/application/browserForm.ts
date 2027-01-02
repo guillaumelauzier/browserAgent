@@ -31,6 +31,7 @@ export function fieldsOf(elements: readonly ResolvedElement[]): FormField[] {
     seen.set(key, n + 1);
     return [{
       ref: e.ref, key: n ? `${key}#${n}` : key, kind, label, ...(section && { section }),
+      ...(e.tag === 'input' && e.type && { inputType: e.type }),
       value: e.sensitiveField ? '' : kind === 'select' ? (e.selectedText ?? '') : (e.value ?? ''),
       ...(e.checked !== undefined && { checked: e.checked }),
       ...(e.options && { options: e.options.filter((o) => !o.disabled).map((o) => o.text) }),

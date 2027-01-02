@@ -13,6 +13,7 @@ export interface FormField {
   /** Stays the same when the page replaces the element: kind, section, label and position among equals. */
   key: string;
   kind: 'text' | 'select' | 'checkbox' | 'radio' | 'file';
+  inputType?: string;
   label: string;
   section?: string;
   value: string;
@@ -24,6 +25,27 @@ export interface FormField {
   truncated?: boolean;
   radioGroup?: string;
   files?: readonly { name: string; sha256: string }[];
+}
+
+/** Check value syntax exposed by the native control before offering to type it. */
+export function validFieldValue(f: Pick<FormField, 'inputType'>, value: string): boolean {
+  switch (f.inputType) {
+    case 'email': return /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(value);
+    case 'url': {
+      try {
+        const url = new URL(value);
+        return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password;
+      } catch {
+        return false;
+      }
+    }
+    case 'number': return /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value) && Number.isFinite(Number(value));
+    case 'date': {
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(value) ? Date.parse(value) : NaN;
+      return Number.isFinite(date) && new Date(date).toISOString().slice(0, 10) === value;
+    }
+    default: return true;
+  }
 }
 
 export const FACT_KEYS = [

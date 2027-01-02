@@ -41,6 +41,13 @@ function world(area = memoryArea()) {
 const settled = (r: Awaited<ReturnType<typeof submitApproved>>) => (r.outcome === 'settled' ? r.record : undefined);
 
 describe('review', () => {
+  it('blocks an applicant email that differs from the authorized applicant', async () => {
+    const { port } = world();
+    el('email').value = 'another@example.test';
+    const { problems } = await reviewPayload(await port.read(), ctx());
+    expect(problems).toContain('The form’s applicant email differs from the approved applicant.');
+    expect(sends()).toEqual([]);
+  });
   it('shows exactly what the page would send, the owner’s own entries included', async () => {
     const { port } = world();
     el('salary').value = '100000';
@@ -127,6 +134,19 @@ describe('submission', () => {
     expect(sends()).toEqual(['submit']);
   });
 
+  it('does not use a stale receipt to identify a new generic acknowledgement after a restart', async () => {
+    const w = world();
+    const old = 'Your application for Data Engineer at Example Robotics has been received.';
+    document.body.insertAdjacentHTML('beforeend', `<p>${old}</p>`);
+    const { id, approval } = await w.prepare();
+    expect(settled(await submitApproved(id, ctx(), approval, w.deps))?.status).toBe('uncertain');
+    document.body.innerHTML = `<p>${old} Application number: OLD-1234.</p><p>Thank you for applying.</p>`;
+    const record = await reconcile(id, { ...w.deps, ledger: new ApplicationLedger(w.area) });
+    expect(record.status).toBe('submitted');
+    expect(record.reference).toBeUndefined();
+    expect(sends()).toEqual(['submit']);
+  });
+
   it('is uncertain after a restart in the middle, and can only be sent again after the owner says it did not arrive', async () => {
     const w = world();
     const { id, approval } = await w.prepare();
@@ -156,7 +176,9 @@ describe('submission', () => {
 
     loadApplication();
     el('password').parentElement!.remove();
-    ['first', 'last', 'email'].forEach((x) => { el(x).value = 'x@example.test'; });
+    el('first').value = 'Ada';
+    el('last').value = 'Sample';
+    el('email').value = target().applicantEmail;
     const { requisitionId: _none, ...noRequisition } = target();
     const other = ctx({ jobKeys: ['job:board-b:9'], target: noRequisition });
     const second = await w.prepare(other);
@@ -203,7 +225,7 @@ describe('submission', () => {
 
   it('is uncertain when the page itself refuses the form', async () => {
     const w = world();
-    el('email').value = 'not an address';
+    el('email').pattern = 'other@example[.]test';
     const { id, approval } = await w.prepare();
     expect(settled(await submitApproved(id, ctx(), approval, w.deps))).toMatchObject({ status: 'uncertain', history: expect.arrayContaining([expect.objectContaining({ evidence: expect.stringContaining('still open') })]) });
     expect(sends()).toEqual([]);
@@ -249,6 +271,13 @@ describe('receipts', () => {
     expect(status(text, { buttons: [{ ref: 'b', name: 'Submit application' }] })).toBe('uncertain');
     expect(status(text, {}, page(text))).toBe('uncertain');
     expect(status('Thank you for applying. Your application was not submitted. Example Robotics, Data Engineer.')).toBe('uncertain');
+  });
+
+  it('holds a different employer, conflicting job references, and multiple application numbers for review', () => {
+    expect(status('Your application for Data Engineer at Example Logistics has been received.\nExample Robotics Data Engineer')).toBe('uncertain');
+    expect(status('Thank you for applying. Example Robotics Data Engineer\nRequisition: REQ-12\nJob reference: REQ-99')).toBe('submitted');
+    expect(status('Your application for Data Engineer at Example Robotics was received. Application number A-1234. Application number B-5678.')).toBe('uncertain');
+    expect(status('تم استلام طلبك لوظيفة Accountant لدى Example Robotics.\nExample Robotics Data Engineer')).toBe('uncertain');
   });
 });
 
