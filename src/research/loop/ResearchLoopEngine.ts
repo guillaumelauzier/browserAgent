@@ -1667,10 +1667,7 @@ export class ResearchLoopEngine {
     const text = p.orchestration ? await this.prepareWave(p, round) : await this.prepareLegacyNext(p, round);
     const turn = await this.buildTurn(p, 'coordinator', 'next', text, { roundId: round.id, noMarker: true });
     round.turnIds.push(turn.id);
-    p.currentRoundId = round.id;
-    p.phase = 'requesting_next';
-    p.corrections = 0;
-    await this.saveCoordinatorCheckpoint(p, round, turn);
+    await this.saveCoordinatorCheckpoint(p, { currentRoundId: round.id, phase: 'requesting_next', corrections: 0 }, round, turn);
     await this.event(p, 'info', `Requesting the next assignments from ChatGPT ("${NEXT_MESSAGE}").`, { session: 'coordinator', roundId: round.id });
   }
 
@@ -1922,8 +1919,16 @@ export class ResearchLoopEngine {
         p.phase = 'ready';
         return this.block(p, gate);
       }
-      p.autoRoundsStarted = (p.autoRoundsStarted ?? 0) + 1;
-      await this.newRound(p);
+      const started = p.autoRoundsStarted;
+      p.autoRoundsStarted = (started ?? 0) + 1;
+      try {
+        await this.newRound(p);
+      } catch (e) {
+        // Nothing was asked: the failed attempt does not use up an automatic round.
+        if (started === undefined) delete p.autoRoundsStarted;
+        else p.autoRoundsStarted = started;
+        throw e;
+      }
       await this.save(p);
       return;
     }
@@ -3875,10 +3880,10 @@ export class ResearchLoopEngine {
   /** Every document of the wave is verified: the receipts go to the coordinator, then the register gate decides. */
   private async beginReconcile(p: LoopProject, round: LoopRound, after: LoopAssignment[]): Promise<void> {
     const wave = round.wave!;
-    p.phase = 'reconciling';
-    round.state = 'reconciling';
     if (wave.receiptsTurnId) {
       // Recover rounds saved before the project, including records from older builds.
+      p.phase = 'reconciling';
+      round.state = 'reconciling';
       await this.save(p);
     } else {
       const rp = await this.pool(p);
@@ -3888,7 +3893,8 @@ export class ResearchLoopEngine {
       const turn = await this.buildTurn(p, 'coordinator', 'receipts', (m) => `[Browser Agent · ref ${m}]\n${body}`, { roundId: round.id, key: `${round.id}:receipts` });
       wave.receiptsTurnId = turn.id;
       round.turnIds.push(turn.id);
-      await this.saveCoordinatorCheckpoint(p, round, turn);
+      round.state = 'reconciling';
+      await this.saveCoordinatorCheckpoint(p, { phase: 'reconciling' }, round, turn);
     }
     await this.event(p, 'success', `Wave ${wave.waveId}: every required document is verified in Google Drive. Sending the verified receipts to the coordinator.`, { roundId: round.id });
     await this.stepReconcile(p);
@@ -4161,9 +4167,15 @@ export class ResearchLoopEngine {
     return p;
   }
 
-  private async saveCoordinatorCheckpoint(p: LoopProject, round: LoopRound, turn: ChatTurn): Promise<void> {
+  /**
+   * Stores the loop's next step together with its round and message. `next` reaches the in-memory loop only once
+   * all three are stored: a failed save is followed by `block()`, which stores the loop, and it must never point
+   * at a round or message that does not exist.
+   */
+  private async saveCoordinatorCheckpoint(p: LoopProject, next: Partial<Pick<LoopProject, 'currentRoundId' | 'phase' | 'corrections'>>, round: LoopRound, turn: ChatTurn): Promise<void> {
     this.stampProject(p);
-    await this.d.repo.putCoordinatorCheckpoint(p, round, turn);
+    await this.d.repo.putCoordinatorCheckpoint({ ...p, ...next }, round, turn);
+    Object.assign(p, next);
     this.d.emit?.(p);
   }
 
