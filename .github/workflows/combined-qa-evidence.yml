@@ -1,0 +1,63 @@
+name: Combined QA benchmark evidence
+on:
+  push:
+    branches: [verify/351-357-combined-qa]
+    paths: ['.github/workflows/combined-qa-evidence.yml']
+permissions:
+  contents: read
+jobs:
+  score:
+    if: github.repository == 'guillaumelauzier/browserAgent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - set: 1
+            script: certify:qa
+            report: qa-certification/report.json
+          - set: 2
+            script: certify:qa:2
+            report: qa-certification-2/report.json
+    env:
+      QA_SCRIPT: ${{ matrix.script }}
+      QA_REPORT: ${{ matrix.report }}
+      QA_SET: ${{ matrix.set }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install locked dependencies and pinned Chromium
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Run existing benchmark and report numeric evidence
+        run: |
+          code=0
+          xvfb-run -a npm run "$QA_SCRIPT" > "$RUNNER_TEMP/qa.log" 2>&1 || code=$?
+          node --input-type=module <<'JS'
+          import { existsSync, readFileSync } from 'node:fs';
+          const { QA_REPORT, QA_SET, GITHUB_SHA, RUNNER_TEMP } = process.env;
+          if (!existsSync(QA_REPORT)) {
+            const log = readFileSync(`${RUNNER_TEMP}/qa.log`, 'utf8');
+            const stage = /Test timeout/.test(log) ? 'test-timeout' : /\bfailed\b/.test(log) ? 'test-failed' : 'no-score';
+            console.log(`::notice title=Combined QA score unavailable::${JSON.stringify({ commit: GITHUB_SHA, set: Number(QA_SET), stage })}`);
+            process.exitCode = 1;
+          } else {
+            const report = JSON.parse(readFileSync(QA_REPORT, 'utf8'));
+            const { runs, gates, confusion } = report;
+            const ratios = Object.fromEntries(['blockers', 'precision', 'recall'].map((name) => {
+              const { hits, of, needed, holds } = gates[name];
+              return [name, { hits, of, needed, holds }];
+            }));
+            const counts = Object.fromEntries(['truePositive', 'falseNegative', 'falsePositive', 'trueNegative'].map((key) => [key, confusion[key]]));
+            const safe = { commit: GITHUB_SHA, set: Number(QA_SET), total: runs.total, ended: runs.ended, ...ratios, ...counts, leaks: gates.leaks.found.length, unauthorized: gates.unauthorized.found.length };
+            console.log(`::notice title=Combined QA benchmark score::${JSON.stringify(safe)}`);
+          }
+          JS
+          exit "$code"
