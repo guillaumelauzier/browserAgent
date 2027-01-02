@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CapabilityId, CapabilityOverview, CapabilityReview, CapabilityRunView } from '../../../capabilities/types';
 import type { ProjectProfile } from '../../../projects/types';
 import { request, subscribe } from '../../api/client';
-import { useBackground } from '../../hooks/useBackground';
+import { useBackground, type PageId } from '../../hooks/useBackground';
 import { RunScope } from '../ProjectSettings';
 import { Button, Card, Field, Input, Select, TextArea, Toggle } from '../primitives';
 import { isOver, openPages, RunView } from './RunView';
@@ -10,6 +10,15 @@ import { NO_PICTURES, PictureOptions, pictureFormOf, pictureSettings, type Pictu
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const lines = (s: string) => s.split('\n').map((x) => x.trim()).filter(Boolean);
+
+const WORKFLOW_PAGES = {
+  retest: { page: 'qa', label: 'Open QA reports and retests' },
+  crm_review: { page: 'crm', label: 'Open CRM review and marketing' },
+  job_shortlist: { page: 'applications', label: 'Open job discovery and applications' },
+  business_research: { page: 'business', label: 'Open Business research' },
+} satisfies Partial<Record<CapabilityId, { page: PageId; label: string }>>;
+
+const handoffFor = (id: CapabilityId) => (WORKFLOW_PAGES as Partial<Record<CapabilityId, { page: PageId; label: string }>>)[id];
 
 interface Form { capability: CapabilityId; projectId: string; environmentId: string; roleId: string; pages: string; seconds: string; pictureSeconds: string; audience: string; contentProfile: string; icpId: string; icpLocale: string; icpStage: string; maxPages: string; maxDepth: string; critical: string; changed: string; background: boolean; shots: PictureForm }
 const EMPTY: Form = { capability: 'quick_smoke', projectId: '', environmentId: '', roleId: '', pages: '', seconds: '3', pictureSeconds: '', audience: '', contentProfile: '', icpId: '', icpLocale: 'en', icpStage: 'exploring', maxPages: '50', maxDepth: '4', critical: '', changed: '', background: false, shots: NO_PICTURES };
@@ -79,12 +88,17 @@ export function RunPanel() {
     const at = edition.current;
     const g = await request({ type: 'capabilityGoal', text: goal });
     if (at !== edition.current) return;
-    setNotes(g.notes);
-    // Pages named in the goal belong to the first project that has their site; the review checks it.
-    const origin = g.startUrls[0] && new URL(g.startUrls[0]).origin;
-    const owner = origin ? projects.find((p) => p.config.environments.some((e) => e.sites.some((s) => s.origin === origin))) : undefined;
-    const projectId = g.projectId ?? owner?.id ?? form.projectId;
-    const environmentId = g.environmentId ?? owner?.config.environments.find((e) => e.sites.some((s) => s.origin === origin))?.id;
+    // Resolve only a unique environment that contains every address in the goal.
+    const origins = new Set(g.startUrls.map((url) => new URL(url).origin));
+    const choices = origins.size ? projects.flatMap((p) => p.config.environments
+      .filter((e) => [...origins].every((origin) => e.sites.some((site) => site.origin === origin)))
+      .map((e) => ({ projectId: p.id, environmentId: e.id }))) : [];
+    const scope = choices.length === 1 ? choices[0] : undefined;
+    const route = g.capability && handoffFor(g.capability);
+    const notes = route ? g.notes.filter((note) => !note.startsWith(`${view?.capabilities.find((capability) => capability.id === g.capability)?.label}:`)) : g.notes;
+    setNotes(origins.size && !scope && !route ? [...notes, 'Choose the intended project and environment before reviewing these pages.'] : notes);
+    const projectId = g.projectId ?? scope?.projectId ?? form.projectId;
+    const environmentId = g.environmentId ?? scope?.environmentId;
     const capability = g.capability ?? form.capability;
     change({ ...setupOf(view, projectId, capability), ...(environmentId !== undefined && { environmentId }), ...(g.startUrls.length && { pages: g.startUrls.join('\n') }), ...(g.audience && { audience: g.audience }) });
   });
@@ -123,6 +137,7 @@ export function RunPanel() {
 
   const chosen = view?.capabilities.find((c) => c.id === form.capability);
   const usable = chosen?.availability.ok === true;
+  const handoff = !usable && handoffFor(form.capability);
   const mapping = form.capability === 'site_map';
   const tab = activeTab.tab;
   // Any edit takes the review away, so the form says how the shown plan runs.
@@ -130,11 +145,12 @@ export function RunPanel() {
   const current = view?.runs.filter((r) => !isOver(r)) ?? [];
   const past = view?.runs.filter(isOver) ?? [];
   return (
-    <Card title="Run a check">
+    <Card title="Run a check" actions={<Button type="button" size="sm" onClick={() => setPage('loop')}>Open research loop</Button>}>
       {view && projects.length === 0 && (
         <div className="row wrap">
           <span className="small">A run needs a project that says which sites it may open.</span>
           <Button size="sm" onClick={() => setPage('settings')}>Create a project in Settings</Button>
+          {Object.values(WORKFLOW_PAGES).map((route) => <Button key={route.page} type="button" size="sm" onClick={() => setPage(route.page)}>{route.label}</Button>)}
         </div>
       )}
       {current.map((r) => <RunView key={r.planId} run={r} onChange={showRun} onError={setError} onAgain={again} onReport={() => setPage('qa')} />)}
@@ -151,7 +167,7 @@ export function RunPanel() {
             <div className="grid-2">
               <Field label="Kind of run">
                 <Select value={form.capability} onChange={(e) => change(setupOf(view, form.projectId, e.target.value as CapabilityId))}>
-                  {view.capabilities.map((c) => <option key={c.id} value={c.id}>{c.label}{c.availability.ok ? '' : ' (unavailable)'}</option>)}
+                  {view.capabilities.map((c) => <option key={c.id} value={c.id}>{c.label}{c.availability.ok ? '' : handoffFor(c.id) ? ' (opens workflow)' : ' (unavailable)'}</option>)}
                 </Select>
               </Field>
               <Field label="Project for this run">
@@ -160,7 +176,11 @@ export function RunPanel() {
                 </Select>
               </Field>
             </div>
-            {chosen && !chosen.availability.ok && <div className="small" role="status">{chosen.label}: {chosen.availability.message}</div>}
+            {handoff && <div className="row wrap">
+              <span className="small">Review and approve this work in its own panel. Opening it starts no run.</span>
+              <Button type="button" size="sm" disabled={busy} onClick={() => setPage(handoff.page)}>{handoff.label}</Button>
+            </div>}
+            {chosen && !chosen.availability.ok && !handoff && <div className="small" role="status">{chosen.label}: {chosen.availability.message}</div>}
             {usable && project && environment && (
               <>
                 <div className="small muted">{chosen!.description}</div>
