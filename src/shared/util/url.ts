@@ -32,7 +32,8 @@ export function isRestrictedUrl(url: string | undefined): boolean {
   const u = parseUrl(url);
   if (!u) return true;
   if (RESTRICTED_SCHEMES.includes(u.protocol)) return true;
-  if (RESTRICTED_HOSTS.includes(u.hostname) && (u.hostname !== 'chrome.google.com' || u.pathname.startsWith('/webstore'))) return true;
+  const host = u.hostname.replace(/\.$/, ''); // "chromewebstore.google.com." is the same site
+  if (RESTRICTED_HOSTS.includes(host) && (host !== 'chrome.google.com' || u.pathname.startsWith('/webstore'))) return true;
   return false;
 }
 
