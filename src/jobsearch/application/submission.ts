@@ -10,7 +10,7 @@ import type { KeyValueArea } from '../../storage/settings/SettingsStore';
 import { fold } from '../locale';
 import { employerKey, requisitionKey } from '../listing';
 import { accountsOn, checkPage, identifiesJob, type ApplicationTarget, type ApprovedDocument, type FormPage, type FormPort } from './draft';
-import { isFinalSubmit } from './fields';
+import { isFinalSubmit, keyForLabel, ownerOnly, validFieldValue } from './fields';
 
 /** Everything the owner sees before approving, and everything the approval is bound to. */
 export interface ApplicationPayload {
@@ -82,6 +82,7 @@ export async function reviewPayload(page: FormPage, ctx: JobContext): Promise<Pa
   };
   const refs = new Set(native?.fields.map((f) => f.ref));
   const fields = native ? page.fields.filter((f) => refs.has(f.ref)) : page.fields;
+  if (native && fields.length !== refs.size) problems.push('Some controls in the native form could not be reviewed. Complete the submission yourself.');
   const groups = new Set(fields.filter((f) => f.kind === 'radio' && f.checked && f.radioGroup).map((f) => f.radioGroup));
   for (const f of fields) {
     if (f.truncated || (!f.label && (f.value || f.checked))) problems.push('A field could not be identified or read in full. Review and submit manually.');
@@ -98,7 +99,12 @@ export async function reviewPayload(page: FormPage, ctx: JobContext): Promise<Pa
       if (docs.length === 1) payload.documents.push({ field: f.label, name, id: docs[0]!.id, version: docs[0]!.version, sha256: docs[0]!.sha256 });
       else if (name) problems.push(docs.length ? `Several approved versions are named “${name}”.` :
         native ? `The attached “${name}” does not match one approved file version.` : `“${name}” is not an approved document.`);
-    } else payload.answers.push({ ...at(f), value: f.value });
+    } else {
+      if (f.value && !validFieldValue(f, f.value)) problems.push(`The value for “${f.label}” does not match the field's ${f.inputType} format.`);
+      if (target.applicantEmail && f.value && keyForLabel(f.label) === 'email' && !ownerOnly(f) &&
+          fold(f.value.trim()) !== fold(target.applicantEmail)) problems.push('The form’s applicant email differs from the approved applicant.');
+      payload.answers.push({ ...at(f), value: f.value });
+    }
     if (f.required && (f.kind === 'checkbox' ? !f.checked : f.kind !== 'radio' && !f.sensitive && !f.value)) problems.push(`“${f.label}” is required and empty.`);
   }
   if (!ctx.jobKeys.length) problems.push('The job has no identity to protect against a second application.');
@@ -253,14 +259,21 @@ export class ApplicationLedger {
       const r = this.find(records, id);
       if (SENT.includes(r.status)) refuse('duplicate', `This application is ${r.status}. It is not sent again.`);
       if (r.status !== 'awaiting_approval' || r.fingerprint !== review.fingerprint || approval.fingerprint !== review.fingerprint) refuse('not_ready', 'The application changed since you approved it. Review it again.');
+      const { payload } = review;
+      if (employerKey(r.employer) !== employerKey(payload.employer) || !payload.jobKeys.some((key) => r.jobKeys.includes(key)) ||
+          (r.requisitionId && payload.requisitionId && requisitionKey(r.requisitionId) !== requisitionKey(payload.requisitionId)) ||
+          !r.origins.includes(new URL(payload.destination).origin)) {
+        refuse('not_ready', 'The application record does not match the approved job or destination.');
+      }
       if (review.problems.length) refuse('not_ready', review.problems[0]!);
       if (review.payload.guard && (!Number.isFinite(approval.approvedAt) || approval.approvedAt > this.now() || this.now() - approval.approvedAt > 300_000)) {
         refuse('not_ready', 'The submission approval expired. Review it again.');
       }
       if (r.usedApprovals.includes(approval.id)) refuse('approval_used', 'This approval was already used.');
-      const keys = new Set(review.payload.jobKeys);
+      const keys = new Set([...r.jobKeys, ...review.payload.jobKeys]);
       if (records.some((x) => x.id !== r.id && SENT.includes(x.status) && x.jobKeys.some((k) => keys.has(k)))) refuse('duplicate', 'You already applied to this job through another board.');
       if (this.similar(records, r).some((x) => !approval.notDuplicates?.includes(x.id))) refuse('possible_duplicate', `You already applied to ${r.employer} for “${r.title}”. Confirm that this is another job.`);
+      r.jobKeys = [...keys].sort();
       r.usedApprovals.push(approval.id);
       if (evidence) {
         r.receiptBaseline = evidence.receiptBaseline;
@@ -366,14 +379,32 @@ const REFERENCE = /\b(?:(?:application|confirmation|candidature|reference|refere
 const RECEIPT_FAILURE = /\b(?:application|bewerbung|candidature|candidatura)\b[^.\n]{0,80}(?:\b(?:not received|not submitted|not sent|failed|incomplete|nicht gesendet|fehlgeschlagen|non envoyee|non recue|non inviata)\b)|(?:لم يتم ارسال|تعذر ارسال|فشل تقديم)/u;
 const RECEIPT_ROLE = [
   /\bapplication (?:for|to) (?:(?:the )?(?:position|role|job) (?:of )?)?(.+?) (?:at|with|has been|was|is)\b/u,
-  /\bbewerbung (?:als|fur die stelle) (.+?) (?:bei|ist|wurde)\b/u,
+  /\bbewerbung (?:als|fur(?: die stelle)?) (.+?) (?:bei|ist|wurde)\b/u,
   /\bcandidature (?:au poste de|pour) (.+?) (?:chez|a (?:bien )?ete|est (?:bien )?)\b/u,
   /\bcandidatura per (.+?) (?:presso|e stata)\b/u,
+  /(?:تم (?:استلام|ارسال|تقديم) طلبك|شكرا لتقديم الطلب)\s+لوظيفة\s+(.+?)\s+لدى(?:\s|$)/u,
 ];
+const RECEIPT_EMPLOYER = [
+  /\bapplication\b.+?\b(?:at|with) (.+?) (?:has been|was|is)\b/u,
+  /\bbewerbung\b.+?\bbei (.+?) (?:ist|wurde)\b/u,
+  /\bcandidature\b.+?\bchez (.+?) (?:a (?:bien )?ete|est (?:bien )?)\b/u,
+  /\bcandidatura\b.+?\bpresso (.+?) (?:e stata)\b/u,
+  /(?:تم (?:استلام|ارسال|تقديم) طلبك|شكرا لتقديم الطلب).*?لدى\s+([^.!?\n]+)/u,
+];
+/** A short line that shows an application which was not sent: the page is a list, and its acknowledgement may belong to another entry. */
+const UNFINISHED = /\b(?:draft|in progress|incomplete|not (?:finished|completed|submitted)|(?:continue|resume|finish) (?:your )?application|saved jobs?|entwurf|nicht abgeschlossen|unvollstandig|bewerbung fortsetzen|brouillon|non terminee|continuer la candidature|bozza|non completata|continua la candidatura)\b|مسودة|غير مكتمل/;
+const MAX_STATUS_LINE = 80;
 const receiptLine = (text: string) => fold(text).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const sentences = (page: FormPage) => `${page.title}\n${page.text}`.split(/\n|(?<=[.!?])\s+/).map((text) => text.trim());
+
+/** "Example Robotics in Zurich" is the employer with its place. */
+const sameEmployer = (named: string, employer: string) => {
+  const [a, b] = [employerKey(named), employerKey(employer)];
+  return a === b || (!!b && [' in ', ' a '].some((place) => a.startsWith(`${b}${place}`)));
+};
 
 function receivedSentences(page: FormPage): string[] {
-  return `${page.title}\n${page.text}`.split(/\n|(?<=[.!?])\s+/).map((s) => s.trim()).filter((s) => {
+  return sentences(page).filter((s) => {
     const flat = fold(s);
     return RECEIVED.some((re) => re.test(flat)) && !NOT_YET.test(flat);
   });
@@ -384,29 +415,49 @@ function receivedSentences(page: FormPage): string[] {
  * before Submit: a sentence that already stood there proves nothing.
  */
 export function readReceipt(page: FormPage, record: Pick<ApplicationRecord, 'employer' | 'title' | 'requisitionId' | 'origins'>, before?: FormPage): Receipt {
+  const old = new Set(before ? receivedSentences(before).map(receiptLine) : []);
+  return readFreshReceipt(page, record, old);
+}
+
+function readFreshReceipt(page: FormPage, record: Pick<ApplicationRecord, 'employer' | 'title' | 'requisitionId' | 'origins'>, old: ReadonlySet<string>): Receipt {
   const uncertain = (evidence: string): Receipt => ({ status: 'uncertain', evidence });
   let origin = '';
   try {
-    origin = new URL(page.url).origin;
+    const url = new URL(page.url);
+    if (!url.username && !url.password) origin = url.origin;
   } catch { /* unreadable address */ }
   if (!record.origins.includes(origin)) return uncertain('The page is on a site you did not approve for this job.');
   if (page.challenge) return uncertain('The site asks for a human check.');
   if (finalButtons(page).length) return uncertain('The form is still open. It may or may not have been received.');
   if (RECEIPT_FAILURE.test(fold(page.text))) return uncertain('The page reports a failure or an incomplete application.');
-  const old = new Set(before ? receivedSentences(before).map(receiptLine) : []);
-  const found = receivedSentences(page).filter((s) => !old.has(receiptLine(s)));
+  const acknowledgements = receivedSentences(page);
+  const found = acknowledgements.filter((s) => !old.has(receiptLine(s)));
   if (!found.length) return uncertain('The page does not say that the application was received.');
+  let named = false;
   for (const sentence of found) {
-    const role = RECEIPT_ROLE.map((pattern) => pattern.exec(fold(sentence))?.[1]).find(Boolean);
-    if (role && employerKey(role) !== employerKey(record.title) && requisitionKey(role) !== requisitionKey(record.requisitionId)) {
+    const text = fold(sentence);
+    const role = RECEIPT_ROLE.map((pattern) => pattern.exec(text)?.[1]).find(Boolean);
+    if (role && receiptLine(role) !== receiptLine(record.title) && requisitionKey(role) !== requisitionKey(record.requisitionId)) {
       return uncertain('The acknowledgement names a different role.');
     }
+    named ||= !!role || identifiesJob({ title: '', text: sentence }, record);
+    const employer = RECEIPT_EMPLOYER.map((pattern) => pattern.exec(text)?.[1]).find(Boolean);
+    if (employer && !sameEmployer(employer, record.employer)) return uncertain('The acknowledgement names a different employer.');
   }
-  const text = ` ${employerKey(`${page.title}\n${page.text}`)} `;
+  if (!named && sentences(page).some((line) => line.length <= MAX_STATUS_LINE && UNFINISHED.test(fold(line)))) {
+    return uncertain('The page also lists an unfinished application, and the acknowledgement does not say which job it is for.');
+  }
+  // When old receipts are still present, nearby titles and references may
+  // belong to them. Only fresh receipt sentences can identify the new job.
+  const context = acknowledgements.length === found.length ? sentences(page).join('\n') : found.join('\n');
+  const text = ` ${employerKey(context)} `;
   const names = (s: string | undefined) => !!s && !!employerKey(s) && text.includes(` ${employerKey(s)} `);
   const quote = found[0]!.slice(0, 160);
-  if (!names(record.employer) || !identifiesJob(page, record)) return { status: 'submitted', evidence: `“${quote}”, without naming this job.` };
-  const reference = [...fold(page.text).matchAll(REFERENCE)].map((m) => m[1]!).find((r) => /\d/.test(r) && requisitionKey(r) !== requisitionKey(record.requisitionId))?.toUpperCase();
+  if (!names(record.employer) || !identifiesJob({ title: '', text: context }, record)) return { status: 'submitted', evidence: `“${quote}”, without naming this job.` };
+  const refs = new Set([...fold(context).matchAll(REFERENCE)].map((m) => m[1]!)
+    .filter((r) => /\d/.test(r) && requisitionKey(r) !== requisitionKey(record.requisitionId)));
+  if (refs.size > 1) return uncertain('The page shows several different application references.');
+  const reference = [...refs][0]?.toUpperCase();
   return { status: 'confirmed', evidence: `“${quote}”`, ...(reference && { reference }) };
 }
 
@@ -477,8 +528,10 @@ export async function reconcile(id: string, d: Pick<SubmitDeps, 'ledger' | 'port
   }
   const lines = receivedSentences(page);
   const known = new Set(record.receiptBaseline);
-  if (lines.length && (await Promise.all(lines.map((line) => sha256(receiptLine(line))))).every((hash) => known.has(hash))) {
+  const hashes = await Promise.all(lines.map((line) => sha256(receiptLine(line))));
+  const outdated = new Set(lines.filter((_, i) => known.has(hashes[i]!)).map(receiptLine));
+  if (lines.length && lines.every((line) => outdated.has(receiptLine(line)))) {
     return d.ledger.settle(id, { status: 'uncertain', evidence: 'The acknowledgement was already visible before submission.' });
   }
-  return d.ledger.settle(id, readReceipt(page, record));
+  return d.ledger.settle(id, readFreshReceipt(page, record, outdated));
 }
