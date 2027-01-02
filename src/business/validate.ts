@@ -13,6 +13,7 @@ import { registrationKey } from './compare';
 import { corroborates, recordRegistration } from './status';
 import {
   BUSINESS_FIELDS,
+  BUSINESS_MODELS,
   BUSINESS_SCHEMA_VERSION,
   CHANNEL_PURPOSES,
   CONFIDENCES,
@@ -220,6 +221,8 @@ function fieldValue(c: Checker, path: string, field: BusinessField, v: unknown):
     case 'products':
     case 'industries':
       return void c.text(path, v, BUSINESS_LIMITS.name, 'prose');
+    case 'businessModels':
+      return void c.oneOf(path, v, BUSINESS_MODELS);
     case 'country':
     case 'markets':
       return void c.match(path, v, COUNTRY_RE, 'an ISO 3166-1 alpha-2 code');
@@ -250,9 +253,16 @@ const REGISTRY_METHODS = ['registry_lookup', 'official_extract', 'manual_reading
 const PAGE_METHODS = ['structured_markup', 'visible_text', 'manual_reading', 'model_extraction'];
 
 function observation(c: Checker, path: string, field: BusinessField, v: unknown, domains: readonly string[]): void {
-  if (!c.obj(path, v, ['id', 'value', 'sourceType', 'registryEntry', 'url', 'locator', 'observedAt', 'method', 'confidence'])) return;
+  if (!c.obj(path, v, ['id', 'value', 'sourceType', 'registryEntry', 'url', 'locator', 'observedAt', 'retrievedAt', 'supersededAt', 'method', 'confidence'])) return;
   fieldValue(c, `${path}.value`, field, v.value);
-  c.time(`${path}.observedAt`, v.observedAt);
+  const observed = c.time(`${path}.observedAt`, v.observedAt);
+  for (const [field, source] of [['supersededAt', 'company_website'], ['retrievedAt', 'registry']] as const) {
+    const date = v[field];
+    if (date === undefined) continue;
+    if (c.time(`${path}.${field}`, date) && (v.sourceType !== source || (observed && date < (v.observedAt as number)))) {
+      c.add(`${path}.${field}`, 'invalid', 'Must belong to the applicable source and follow its observation date.');
+    }
+  }
   c.oneOf(`${path}.confidence`, v.confidence, CONFIDENCES);
   const isOwner = v.sourceType === 'owner';
   if (v.url !== undefined || !(isOwner || v.method === 'official_extract')) {

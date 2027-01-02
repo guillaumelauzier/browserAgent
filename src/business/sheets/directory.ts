@@ -80,10 +80,10 @@ export class BusinessDirectory {
     const directory = this.directory(await this.load(), ventureId);
     const now = this.ports.now();
     const companies = await Promise.all(venture.companies.map(async (c) => {
-      const report = await marketCompany(c.record, directory.brief, directory.decisions, now - HISTORY_WINDOW, now);
+      const report = await marketCompany(c.record, directory.brief, directory.decisions, now - HISTORY_WINDOW, now, c.identity.status === 'consistent');
       const citedIds = new Set(report.proposals.flatMap((p) => p.observationIds));
       const evidence = Object.values(c.record.fields).flat().filter((o) => citedIds.has(o.id));
-      return { companyId: c.profile.id, name: c.profile.name, proposals: report.proposals, evidence, changes: report.changes, refresh: report.refresh };
+      return { companyId: c.profile.id, name: c.profile.name, identity: c.identity, proposals: report.proposals, evidence, changes: report.changes, refresh: report.refresh };
     }));
     return { brief: directory.brief, companies, targets: { partners: targetInfo(directory.targets.partners), competitors: targetInfo(directory.targets.competitors) } };
   }
@@ -92,7 +92,7 @@ export class BusinessDirectory {
     return this.serial(async () => {
       await this.ports.workbench.get(ventureId);
       const brief = normalizeBrief(input, this.ports.now());
-      if (!brief) return refuse('Use up to ten business terms per field and two-letter market codes.');
+      if (!brief) return refuse('Use up to ten terms per field, two-letter market codes and recognized business model labels.');
       const store = await this.load();
       this.directory(store, ventureId).brief = brief;
       await this.save(store);
@@ -108,7 +108,7 @@ export class BusinessDirectory {
       const store = await this.load();
       const directory = this.directory(store, ventureId);
       const now = this.ports.now();
-      if (!(await proposeMarketRoles(file.record, directory.brief, now)).some((p) => p.digest === digest)) return refuse('The classification evidence changed. Review the current proposal.');
+      if (file.identity.status !== 'consistent' || !(await proposeMarketRoles(file.record, directory.brief, now)).some((p) => p.digest === digest)) return refuse('The classification evidence changed. Review the current proposal.');
       if (directory.decisions.length >= MAX_DECISIONS) return refuse('The classification history has reached its limit.');
       directory.decisions.push({ digest, verdict, at: now });
       await this.save(store);
@@ -187,7 +187,7 @@ export class BusinessDirectory {
     const venture = await this.ports.workbench.get(ventureId);
     if (target.pending) return refuse('A previous write needs readback. Reconcile it before previewing again.');
     const now = this.ports.now();
-    const companies = await Promise.all(venture.companies.map((c) => marketCompany(c.record, directory.brief, directory.decisions, now - HISTORY_WINDOW, now)));
+    const companies = await Promise.all(venture.companies.map((c) => marketCompany(c.record, directory.brief, directory.decisions, now - HISTORY_WINDOW, now, c.identity.status === 'consistent')));
     const { view } = target.binding;
     const rows = buildRows(view, companies.map((c) => ({ record: c.record, classifications: c.classifications.filter(({ state }) => state === 'confirmed') })), now);
     const { sheet, transport } = await this.destination(target.binding);

@@ -4,6 +4,7 @@
  * in. Everything else is listed with a reason, never dropped silently.
  */
 import { valuesAgree } from '../compare';
+import { businessModel } from '../models';
 import type { BusinessField, BusinessRecord, Confidence, FailedLookup, FieldValues, LookupOutcome, Observation, RegistrationClaim } from '../types';
 import { isRoleMailbox, validateBusinessRecord, type BusinessValidationOptions } from '../validate';
 import { hostKey, type ApprovedCompany } from './address';
@@ -62,6 +63,10 @@ function mapFact(f: WebsiteFact): Mapped[] | LeftOutReason {
       return [{ field: 'products', value: f.value }];
     case 'industry':
       return [{ field: 'industries', value: f.value }];
+    case 'business_model': {
+      const model = businessModel(f.value);
+      return model ? [{ field: 'businessModels', value: model }] : 'not_accepted';
+    }
     case 'market':
       return [{ field: 'markets', value: f.value }];
     case 'registration_number': {
@@ -97,7 +102,7 @@ export function addWebsiteFacts(record: BusinessRecord, company: ApprovedCompany
   /** True when the record holds it afterwards. Each value is checked alone, so one bad value cannot block the rest. */
   const add = (m: Mapped, rest: Omit<Observation, 'id' | 'value'>): boolean => {
     const list = (next.fields[m.field] ?? []) as Observation<never>[];
-    if (list.some((x) => x.sourceType === rest.sourceType && x.url === rest.url && x.observedAt === rest.observedAt && valuesAgree(m.field, x.value, m.value as never))) return true;
+    if (list.some((x) => x.supersededAt === undefined && x.sourceType === rest.sourceType && x.confidence === rest.confidence && x.method === rest.method && x.url === rest.url && x.observedAt === rest.observedAt && valuesAgree(m.field, x.value, m.value as never))) return true;
     const valid = validateBusinessRecord({ ...next, fields: { ...next.fields, [m.field]: [...list, { id: o.newId('web'), value: m.value, ...rest }] } }, o);
     if (!valid.ok) return false;
     next = valid.record;

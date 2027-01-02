@@ -14,8 +14,9 @@ test('approved business evidence produces one read-back row on each reviewed wor
   if (!venture.ok) throw new Error(venture.error.message);
   const company = await send<string>({ type: 'businessAddCompany', ventureId: venture.data, input: { name: 'Orbit Example Systems SAS', address: 'https://orbit-example.test/', country: 'FR', approved: true } });
   if (!company.ok) throw new Error(company.error.message);
-  for (const path of ['mentions-legales.html', 'produits.html']) {
-    const { page, tabId } = await openFixture(`${PUBLIC}${path}`);
+  const legal = await openFixture(`${PUBLIC}mentions-legales.html`);
+  const products = await openFixture(`${PUBLIC}produits.html`);
+  for (const { page, tabId } of [legal, products]) {
     const result = await send<BusinessResponseMap['businessCapture']>({ type: 'businessCapture', ventureId: venture.data, companyId: company.data, input: { tabId, url: page.url() } });
     expect(result).toMatchObject({ ok: true, data: { added: expect.any(Number) } });
   }
@@ -24,10 +25,12 @@ test('approved business evidence produces one read-back row on each reviewed wor
   await panel.getByLabel('Venture products').fill('Warehouse Scheduling');
   await panel.getByLabel('Partner capabilities sought').fill('Freight Visibility');
   await panel.getByLabel('Relevant industries').fill('Logiciels de planification');
+  await panel.getByLabel('Relevant business models').fill('subscription');
   await panel.getByRole('button', { name: 'Build market map' }).click();
   await panel.getByText('Orbit Example Systems SAS · 2 classifications', { exact: true }).click();
   for (const kind of ['adjacent competitor', 'complementary partner']) {
     const proposal = panel.locator('section').filter({ has: panel.getByRole('heading', { name: kind, exact: true }) }).filter({ hasNot: panel.getByRole('heading', { name: 'Market map' }) });
+    await expect(proposal.getByText(/Venture fit 100\/100.*Business models 1\/1/)).toBeVisible();
     await proposal.getByRole('button', { name: 'Confirm classification' }).click();
     await expect(proposal.getByText(/confidence · confirmed/)).toBeVisible();
   }
@@ -48,4 +51,13 @@ test('approved business evidence produces one read-back row on each reviewed wor
     expect(sheet.values).toHaveLength(2);
     expect(sheet.values[1]).toEqual(expect.arrayContaining(['reg:FR|fr-sirene|552100554', 'Orbit Example Systems SAS', 'Unknown: company statement only']));
   }
+  await products.page.getByRole('heading', { name: 'Warehouse Scheduling' }).evaluate((heading) => { heading.textContent = 'Route Optimizer'; });
+  const reread = await send<BusinessResponseMap['businessCapture']>({ type: 'businessCapture', ventureId: venture.data, companyId: company.data, input: { tabId: products.tabId, url: products.page.url(), refresh: true } });
+  expect(reread).toMatchObject({ ok: true, data: { changed: true } });
+  const next = await send<BusinessResponseMap['businessMarket']>({ type: 'businessMarket', ventureId: venture.data });
+  if (!next.ok) throw new Error(next.error.message);
+  expect(next.data.companies[0]?.proposals.map(({ view }) => view)).toEqual(['partners']);
+  expect(next.data.companies[0]?.changes).toContainEqual(expect.objectContaining({ field: 'products' }));
+  const currentBook = (await (await request.get(`${FIXTURE}/mock-google/state`)).json())[SHEET];
+  expect(currentBook).toEqual(book);
 });

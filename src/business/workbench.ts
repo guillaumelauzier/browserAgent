@@ -4,13 +4,13 @@ import { compareIdentity } from './identity';
 import { checkRegistries, emptyLedger, type CheckLedger } from './registry/check';
 import { EXTRACT_LIMITS, openExtract, type ExtractColumns } from './registry/extract';
 import { decide, reviewQueue, type DecisionInput } from './registry/queue';
-import { assessField, kybState } from './status';
-import { BUSINESS_FIELDS, REGISTRATION_STATES, type BusinessRecord } from './types';
+import { assessField, kybState, ownObservations } from './status';
+import { BUSINESS_FIELDS, REGISTRATION_STATES, type BusinessRecord, type Observation } from './types';
 import { validateBusinessRecord } from './validate';
 import { checkAddress, hostKey, type ApprovedCompany } from './website/address';
 import type { CompanyPageCapture } from './website/capture';
 import { extractFacts } from './website/extract';
-import { contentKey, DEFAULT_BUDGET, identityOf, summarize, type InspectResult } from './website/inspect';
+import { contentKey, DEFAULT_BUDGET, identityOf, summarize, type InspectResult, type ReviewReason } from './website/inspect';
 import { kindOf, planPages, type PlannedPage } from './website/pages';
 import { addWebsiteFacts } from './website/toRecord';
 
@@ -29,7 +29,7 @@ export interface CompanyFile {
   profile: CompanyProfile;
   record: BusinessRecord;
   ledger: CheckLedger;
-  pages: { url: string; observedAt: number; key: string }[];
+  pages: { url: string; observedAt: number; key: string; identityReasons?: ReviewReason[] }[];
   suggestedPages: PlannedPage[];
   identity: InspectResult['identity'];
 }
@@ -211,7 +211,7 @@ export class BusinessWorkbench {
       const result = await this.ports.capture(input.tabId, input.url);
       if (result.status === 'challenge') return invalid('The website requires human verification. Complete it yourself on the site, then choose the page again.');
       if (result.status === 'login') return invalid('This page contains sign-in controls. Choose an unauthenticated public page.');
-      if (result.status !== 'ready') return invalid('The public page was incomplete or too large. Wait for it, or choose another page.');
+      if (result.status !== 'ready' || result.page.truncated || !result.page.lines.length) return invalid('The public page was incomplete or too large. Wait for it, or choose another page.');
       const page = result.page;
       if (toAddress(page.url) !== address.href) return invalid('The page changed after selection. Choose the open page again.');
       const canonical = page.canonical && publicSourceAddress(toAddress(page.canonical));
@@ -220,16 +220,29 @@ export class BusinessWorkbench {
       const extraction = extractFacts({ ...page, url: address.href }, { page: kind, domains: profile.domains, observedAt: new Date(now).toISOString() });
       const identity = identityOf(profile, extraction.facts, new Set(unapprovedCanonical ? ['canonical_unapproved'] : []));
       // A product page often omits the legal name. Only a recent, strong company statement can cover that gap.
-      const knownName = file.record.fields.legalName?.some((x) => x.sourceType === 'company_website' && x.confidence === 'high' && now - x.observedAt <= DEFAULT_BUDGET.freshForMs);
+      const knownName = ownObservations(file.record, 'legalName', now).some((x) => x.sourceType === 'company_website' && x.url !== address.href && x.confidence === 'high' && now - x.observedAt <= DEFAULT_BUDGET.freshForMs && !file.pages.find((entry) => entry.url === x.url)?.identityReasons?.length);
       const reasons = identity.reasons.filter((r) => r !== 'no_registered_name' || !knownName);
-      file.identity = { reasons, status: reasons.length ? 'needs_review' : 'consistent' };
-      const mapped = addWebsiteFacts(file.record, profile, { companyId, identity: file.identity, fields: summarize(extraction.facts), pages: [], records: [], withheld: extraction.withheld, stopped: 'page_budget', notOpened: [], requests: 1, ms: 0 }, { now, newId });
+      const pageIdentity = { reasons, status: reasons.length ? 'needs_review' : 'consistent' } as const;
+      const mapped = addWebsiteFacts(file.record, profile, { companyId, identity: pageIdentity, fields: summarize(extraction.facts), pages: [], records: [], withheld: extraction.withheld, stopped: 'page_budget', notOpened: [], requests: 1, ms: 0 }, { now, newId });
       if (!mapped.ok) return invalid('The company evidence could not be saved.');
+      if (prior && !reasons.length && !mapped.leftOut.some(({ reason }) => reason === 'not_accepted')) {
+        // A complete, attributable recapture replaces claims from this exact address.
+        for (const field of BUSINESS_FIELDS) {
+          const observations = (mapped.record.fields[field] ?? []) as Observation[];
+          for (const observation of observations) {
+            if (observation.sourceType === 'company_website' && observation.url === address.href &&
+                observation.supersededAt === undefined && observation.observedAt < now) observation.supersededAt = now;
+          }
+        }
+      }
       file.record = mapped.record;
       const key = contentKey(page);
       const changed = prior ? prior.key !== key : undefined;
-      if (prior) Object.assign(prior, { observedAt: now, key });
-      else file.pages.push({ url: address.href, observedAt: now, key });
+      const captured = { url: address.href, observedAt: now, key, identityReasons: reasons };
+      if (prior) Object.assign(prior, captured);
+      else file.pages.push(captured);
+      const identityReasons = [...new Set(file.pages.flatMap((entry) => entry.identityReasons ?? []))];
+      file.identity = { reasons: identityReasons, status: identityReasons.length ? 'needs_review' : 'consistent' };
       const links = page.links.map((link) => ({ ...link, href: toAddress(link.href) }));
       file.suggestedPages = [...new Map([...file.suggestedPages, ...planPages({ ...page, links }, profile, others)].filter(({ url }) => publicSourceAddress(url) && hostKey(new URL(url).hostname) === firstDomain(profile)).map((item) => [item.kind, item])).values()];
       return { added: mapped.added, reused: false, ...(changed !== undefined && { changed }) };
@@ -272,7 +285,7 @@ export class BusinessWorkbench {
   }
 
   private registrationInUse(workspace: Workspaces, ventureId: string, company: CompanyFile, key: string | undefined): boolean {
-    return !!key && this.venture(workspace, ventureId).companies.some((other) => other !== company && (other.record.fields.registration ?? []).some((obs) => obs.confidence !== 'low' && registrationKey(obs.value) === key));
+    return !!key && this.venture(workspace, ventureId).companies.some((other) => other !== company && ownObservations(other.record, 'registration', this.ports.now()).some((obs) => obs.confidence !== 'low' && registrationKey(obs.value) === key));
   }
 
   decision(ventureId: string, companyId: string, input: Omit<DecisionInput, 'reviewerRole'>) {

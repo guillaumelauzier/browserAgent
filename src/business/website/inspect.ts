@@ -7,6 +7,7 @@
  * refusal, and hands a login or a human-verification page to the owner.
  * Contradictions and gaps are part of the result, not errors.
  */
+import { compareNames, nameWords } from '../registry/names';
 import { checkAddress, type AddressRefusal, type ApprovedCompany } from './address';
 import type { PageCapture } from './capture';
 import { extractFacts, normName, SINGLE_VALUED, type FactField, type WebsiteFact } from './extract';
@@ -88,12 +89,12 @@ export interface InspectResult {
   ms: number;
 }
 
-const FIELDS: readonly FactField[] = ['registered_name', 'trading_name', 'registration_number', 'vat_number', 'address', 'email', 'phone', 'offering', 'industry', 'market', 'price'];
+const FIELDS: readonly FactField[] = ['registered_name', 'trading_name', 'registration_number', 'vat_number', 'address', 'email', 'phone', 'offering', 'industry', 'market', 'business_model', 'price'];
 
 /** FNV-1a over what the extraction reads. A change hint, not a security hash. */
 export function contentKey(c: PageCapture): string {
   let h = 0x811c9dc5;
-  for (const s of [c.canonical ?? '', c.siteName ?? '', ...c.lines.map((l) => l.text), ...c.links.map((l) => l.href), ...c.jsonLd]) {
+  for (const s of [c.canonical ?? '', c.siteName ?? '', ...c.lines.map(({ heading, text }) => JSON.stringify([heading, text])), ...c.links.map(({ text, href }) => JSON.stringify([text, href])), ...c.jsonLd]) {
     for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193);
     h = Math.imul(h ^ 0x1f, 0x01000193);
   }
@@ -115,19 +116,19 @@ export function summarize(facts: readonly WebsiteFact[]): FieldSummary[] {
   });
 }
 
-const LEGAL_SUFFIX = /(?:gmbhcokg|ggmbh|gmbh|limited|ltd|plc|llp|llc|incorporated|inc|corporation|corp|sarl|sas|srl|spa|slu|aps|oy|bv|nv|ag|kg|ug|se|sa|sl|ab|as)$/;
-
 export function identityOf(company: ApprovedCompany, facts: readonly WebsiteFact[], extra: ReadonlySet<ReviewReason>): InspectResult['identity'] {
   const own = facts.filter((f) => !f.subsidiary);
   const reasons = new Set<ReviewReason>(extra);
   const names = own.filter((f) => f.field === 'registered_name');
-  const core = (n: string) => n.replace(LEGAL_SUFFIX, '');
   if (!names.length) reasons.add('no_registered_name');
   else {
     if (new Set(names.map((f) => f.normalized)).size > 1) reasons.add('several_names');
     // The approved name must be the registered name or a trading name the site states.
-    const want = core(normName(company.name));
-    if (![...names, ...own.filter((f) => f.field === 'trading_name')].some((f) => core(f.normalized) === want)) reasons.add('name_mismatch');
+    const approvedIsBrand = nameWords(company.name).join('') === normName(company.name);
+    const matchesLegal = names.some((f) => compareNames(company.name, f.value) === 'same' ||
+      (approvedIsBrand && compareNames(company.name, f.value) === 'legal_form_differs'));
+    const matchesBrand = approvedIsBrand && own.some((f) => f.field === 'trading_name' && normName(company.name) === f.normalized);
+    if (!matchesLegal && !matchesBrand) reasons.add('name_mismatch');
   }
   const stated = new Set(own.filter((f) => f.country && (f.field === 'registration_number' || f.field === 'vat_number' || f.field === 'address')).map((f) => f.country!));
   if (stated.size > 1) reasons.add('several_countries');

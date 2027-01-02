@@ -31,6 +31,7 @@ const AGREE: { [F in BusinessField]: (a: FieldValues[F], b: FieldValues[F]) => b
   products: (a, b) => normalizeName(a) === normalizeName(b),
   industries: (a, b) => normalizeName(a) === normalizeName(b),
   markets: (a, b) => a === b,
+  businessModels: (a, b) => a === b,
   country: (a, b) => a === b,
   registration: sameClaim,
   registrationStatus: (a, b) => a.state === b.state && compatible(a.since, b.since),

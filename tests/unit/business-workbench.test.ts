@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { detectChanges } from '../../src/business/sheets/changes';
 import { BusinessWorkbench } from '../../src/business/workbench';
 import { captureCompanyPage, type CompanyPageCapture } from '../../src/business/website/capture';
 
@@ -22,9 +23,10 @@ const registry = (text = CSV, date = DATE) => ({ authority: 'fr-sirene', jurisdi
 function browser() {
   let snapshot: Record<string, unknown> = {};
   let sequence = 0;
+  let now = OPENED;
   const capture = vi.fn(async (_id: number, url: string) => page(url, contents(`orbit-example.test/${new URL(url).pathname.slice(1)}`)));
-  const ports = { now: () => OPENED, newId: (prefix: string) => `${prefix}-${++sequence}`, capture, area: { async get() { return structuredClone(snapshot); }, async set(value: Record<string, unknown>) { snapshot = structuredClone(value); } } };
-  return { workspace: new BusinessWorkbench(ports), capture, restart: () => new BusinessWorkbench(ports) };
+  const ports = { now: () => now, newId: (prefix: string) => `${prefix}-${++sequence}`, capture, area: { async get() { return structuredClone(snapshot); }, async set(value: Record<string, unknown>) { snapshot = structuredClone(value); } } };
+  return { workspace: new BusinessWorkbench(ports), capture, advance: (delta: number) => { now += delta; }, restart: () => new BusinessWorkbench(ports) };
 }
 
 async function open(workspace: BusinessWorkbench, label = 'Synthetic Venture', address = ROOT) {
@@ -94,6 +96,59 @@ describe('local business workbench', () => {
     expect(capture).not.toHaveBeenCalled();
     await reloaded.individualReview(venture, company, false);
     expect((await reloaded.view(venture, company)).company.record.individualChecks).toEqual([]);
+  });
+
+  it('retains a dated product replacement and ignores unavailable refreshes', async () => {
+    const { workspace, capture, advance, restart } = fixture;
+    const { venture, company } = await open(workspace);
+    const products = `${ROOT}produits.html`;
+    await workspace.capture(venture, company, { tabId: 7, url: LEGAL });
+    await workspace.capture(venture, company, { tabId: 7, url: products });
+    const before = (await workspace.view(venture, company)).company.record;
+    advance(1000);
+    capture.mockResolvedValueOnce({ status: 'incomplete' });
+    await expect(workspace.capture(venture, company, { tabId: 7, url: products, refresh: true })).rejects.toThrow('incomplete');
+    expect((await workspace.view(venture, company)).company.record).toEqual(before);
+    const edition = contents('orbit-example.test/produits.html').replace('Warehouse Scheduling', 'Route Optimizer');
+    capture.mockResolvedValueOnce(page(products, edition));
+    await workspace.capture(venture, company, { tabId: 7, url: products, refresh: true });
+    const after = await restart().view(venture, company);
+    expect(after.company.record.fields.products).toContainEqual(expect.objectContaining({ value: 'Warehouse Scheduling', supersededAt: OPENED + 1000 }));
+    expect(after.fields.find(({ field }) => field === 'businessModels')).toMatchObject({ status: 'self_reported', values: [expect.objectContaining({ value: 'subscription' })] });
+    expect(detectChanges(before, after.company.record, OPENED, OPENED + 1000)).toContainEqual(expect.objectContaining({
+      field: 'products', before: expect.objectContaining({ values: ['Warehouse Scheduling', 'Freight Visibility'] }),
+      after: expect.objectContaining({ values: ['Route Optimizer', 'Freight Visibility'] }),
+    }));
+  });
+
+  it('keeps an unapproved canonical under review even after a different page is read', async () => {
+    const { workspace, capture } = fixture;
+    const { venture, company } = await open(workspace);
+    await workspace.capture(venture, company, { tabId: 7, url: LEGAL });
+    const products = `${ROOT}produits.html`;
+    const edited = contents('orbit-example.test/produits.html').replace('</head>', '<link rel="canonical" href="https://orbit-branch-example.test/produits.html"></head>');
+    capture.mockResolvedValueOnce(page(products, edited));
+    await workspace.capture(venture, company, { tabId: 7, url: products });
+    await workspace.capture(venture, company, { tabId: 7, url: LEGAL, refresh: true });
+    expect((await workspace.view(venture, company)).company.identity.reasons).toContain('canonical_unapproved');
+    await workspace.capture(venture, company, { tabId: 7, url: products, refresh: true });
+    expect((await workspace.view(venture, company)).company.identity.status).toBe('consistent');
+  });
+
+  it('keeps older registry editions in history and records when the new source was obtained', async () => {
+    const { workspace, advance } = fixture;
+    const { venture, company } = await open(workspace);
+    await workspace.capture(venture, company, { tabId: 7, url: LEGAL });
+    await workspace.registry(venture, company, registry(CSV.replace('active', 'in liquidation'), '2026-12-29'));
+    advance(1000);
+    await workspace.registry(venture, company, { ...registry(), version: 'example-later' });
+    const detail = await workspace.view(venture, company);
+    expect(detail.fields.find(({ field }) => field === 'registrationStatus')).toMatchObject({ status: 'registry_corroborated', values: [
+      expect.objectContaining({ value: { state: 'active' }, status: 'registry_corroborated' }),
+      expect.objectContaining({ value: { state: 'in_liquidation' }, status: 'stale' }),
+    ] });
+    expect(detectChanges(detail.company.record, detail.company.record, OPENED, OPENED + 1000)).toContainEqual(expect.objectContaining({ field: 'registrationStatus', kind: 'value' }));
+    expect(detail.queue.open.some((item) => item.kind === 'registration_not_active')).toBe(false);
   });
 
   it('keeps contradictory editions from the same date and blocks false confirmations', async () => {

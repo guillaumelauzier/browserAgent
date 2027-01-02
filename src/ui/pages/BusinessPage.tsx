@@ -125,7 +125,7 @@ export function BusinessPage() {
         {detail.fields.filter((f) => f.values.length || f.status !== 'not_researched').map((field) => <details key={field.field}>
           <summary>{field.field.replace(/([a-z])([A-Z])/g, '$1 $2')} · {humanize(field.status)}</summary>
           {field.reasons.length > 0 && <p>{field.reasons.map(humanize).join(', ')}</p>}
-          {detail.company.record.fields[field.field]?.map((o) => <p key={o.id} style={{ overflowWrap: 'anywhere' }}>{typeof o.value === 'string' ? o.value : JSON.stringify(o.value)}<br /><span className="muted">{humanize(o.sourceType)} · {humanize(o.method)} · {o.confidence} confidence · {o.sourceType === 'registry' ? registryDate(o.observedAt) : new Date(o.observedAt).toLocaleDateString()} {o.locator && `· ${o.locator}`} {o.url && `· ${o.url}`}</span></p>)}
+          {detail.company.record.fields[field.field]?.map((o) => <p key={o.id} style={{ overflowWrap: 'anywhere' }}>{typeof o.value === 'string' ? o.value : JSON.stringify(o.value)}<br /><span className="muted">{humanize(o.sourceType)} · {humanize(o.method)} · {o.confidence} confidence · {o.sourceType === 'registry' ? registryDate(o.observedAt) : new Date(o.observedAt).toLocaleDateString()} {o.locator && `· ${o.locator}`} {o.supersededAt && `· Replaced ${new Date(o.supersededAt).toLocaleDateString()}`} {o.url && <>· <a href={o.url} target="_blank" rel="noreferrer">{o.url}</a></>}</span></p>)}
         </details>)}
       </Card>
       <RegistryImport key={companyId} busy={busy} onImport={importRegistry} />

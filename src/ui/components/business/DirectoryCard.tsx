@@ -37,7 +37,7 @@ export function DirectoryCard({ ventureId, evidenceRevision }: { ventureId: stri
     event.preventDefault();
     const input = new FormData(event.currentTarget);
     void run(async () => {
-      await request({ type: 'businessBrief', ventureId, input: { products: terms(input.get('products')), markets: terms(input.get('markets')), industries: terms(input.get('industries')), partnerCapabilities: terms(input.get('partners')) } });
+      await request({ type: 'businessBrief', ventureId, input: { products: terms(input.get('products')), markets: terms(input.get('markets')), industries: terms(input.get('industries')), partnerCapabilities: terms(input.get('partners')), businessModels: terms(input.get('models')) } });
       reset(); update();
     });
   }
@@ -49,15 +49,18 @@ export function DirectoryCard({ ventureId, evidenceRevision }: { ventureId: stri
         <Field label="Venture products"><Input name="products" defaultValue={data.brief.products.join(', ')} maxLength={800} /></Field>
         <Field label="Target markets (two-letter codes)"><Input name="markets" defaultValue={data.brief.markets.join(', ')} maxLength={40} /></Field>
         <Field label="Relevant industries"><Input name="industries" defaultValue={data.brief.industries.join(', ')} maxLength={800} /></Field>
+        <Field label="Relevant business models" hint="Examples include subscription, marketplace and licensing."><Input name="models" defaultValue={data.brief.businessModels?.join(', ') ?? ''} maxLength={800} /></Field>
         <Field label="Partner capabilities sought"><Input name="partners" defaultValue={data.brief.partnerCapabilities.join(', ')} maxLength={800} /></Field>
         <Button type="submit" disabled={busy}>Build market map</Button>
       </form>}
       {data?.companies.map((company) => <details key={company.companyId}>
         <summary>{company.name} · {company.proposals.length} classifications</summary>
+        {company.identity.status === 'needs_review' && <p>Review company identity · {company.identity.reasons.map(humanize).join(', ')}</p>}
         {company.proposals.length === 0 && <p>Current company evidence does not support a classification for this brief.</p>}
         {company.proposals.map((p) => <section key={p.digest}>
-          <h3>{humanize(p.kind)}</h3><p>{p.reason} {p.confidence} confidence · {p.state}</p>
-          <details><summary>Evidence for this classification</summary><ul>{company.evidence.filter((o) => p.observationIds.includes(o.id)).map((o) => <li key={o.id} style={{ overflowWrap: 'anywhere' }}>{typeof o.value === 'string' ? o.value : JSON.stringify(o.value)} · {humanize(o.sourceType)} · {new Date(o.observedAt).toLocaleDateString()} · {o.url}</li>)}</ul></details>
+          <h3>{humanize(p.kind)}</h3><p>{p.reason} {p.confidence} evidence confidence · {p.state}</p>
+          <p>Venture fit {p.fit.score}/100 · {p.fit.criteria.map(({ dimension, matched, requested }) => `${dimension} ${matched}/${requested}`).join(' · ')}</p>
+          <details><summary>Evidence for this classification</summary><ul>{company.evidence.filter((o) => p.observationIds.includes(o.id)).map((o) => <li key={o.id} style={{ overflowWrap: 'anywhere' }}>{typeof o.value === 'string' ? o.value : JSON.stringify(o.value)} · {humanize(o.sourceType)} · {new Date(o.observedAt).toLocaleDateString()} {o.url && <>· <a href={o.url} target="_blank" rel="noreferrer">{o.url}</a></>}</li>)}</ul></details>
           {(['confirmed', 'rejected'] as const).map((verdict) => <Button key={verdict} disabled={busy || p.state === verdict} onClick={() => void run(async () => {
             await request({ type: 'businessMarketDecision', ventureId, companyId: company.companyId, digest: p.digest, verdict }); reset(); update();
           })}>{verdict === 'confirmed' ? 'Confirm classification' : 'Reject classification'}</Button>)}
@@ -67,9 +70,9 @@ export function DirectoryCard({ ventureId, evidenceRevision }: { ventureId: stri
       </details>)}
       {data && VIEWS.map((choice) => {
         const entries = data.companies.flatMap((company) => company.proposals.filter((p) => p.view === choice && p.state !== 'rejected').map((p) => ({ company, p })));
-        entries.sort((a, b) => Number(b.p.state === 'confirmed') - Number(a.p.state === 'confirmed') || Number(b.p.confidence === 'medium') - Number(a.p.confidence === 'medium') || a.company.name.localeCompare(b.company.name));
+        entries.sort((a, b) => Number(b.p.state === 'confirmed') - Number(a.p.state === 'confirmed') || b.p.fit.score - a.p.fit.score || Number(b.p.confidence === 'medium') - Number(a.p.confidence === 'medium') || a.company.name.localeCompare(b.company.name));
         return <details key={choice}><summary>{choice === 'partners' ? 'Partner shortlist' : 'Competitor comparison'} · {entries.length}</summary>
-          <ul>{entries.map(({ company, p }) => <li key={p.digest}>{company.name} · {humanize(p.kind)} · {p.state}<br />{p.reason}</li>)}</ul>
+          <ul>{entries.map(({ company, p }) => <li key={p.digest}>{company.name} · {humanize(p.kind)} · {p.state} · fit {p.fit.score}/100<br />{p.reason}</li>)}</ul>
         </details>;
       })}
     </Card>
@@ -98,6 +101,7 @@ export function DirectoryCard({ ventureId, evidenceRevision }: { ventureId: stri
         <p>{preview.unchanged} unchanged · {preview.changes.length} proposed rows · {preview.held.length} held cells or rows · {preview.unplaced.length} unplaced companies</p>
         {preview.changes.map((change) => <details key={change.id}><summary>{change.kind} · {change.key}</summary><ul>{change.changes.map((cell) => <li key={cell.column}>{headersOf(view)[cell.column]} · {cell.before || '(empty)'} → {cell.after}</li>)}</ul></details>)}
         {preview.held.length > 0 && <details><summary>Held cells and rows</summary><ul>{preview.held.map((held, i) => <li key={`${held.key}-${i}`}>{held.key} · {humanize(held.kind)}{'column' in held && ` · ${headersOf(view)[held.column]}`}</li>)}</ul></details>}
+        {preview.unplaced.length > 0 && <details><summary>Companies to review</summary><ul>{preview.unplaced.map(({ recordId, reason }) => <li key={recordId}>{data?.companies.find(({ companyId }) => companyId === recordId)?.name ?? 'Company'} · {humanize(reason)}</li>)}</ul></details>}
         {preview.changes.length > 0 && <>
           <label className="check-inline"><input type="checkbox" checked={confirmed === preview.hash} onChange={(e) => setConfirmed(e.target.checked ? preview.hash : undefined)} /> Send these exact changes to this worksheet.</label>
           <Button disabled={busy || confirmed !== preview.hash} onClick={() => void run(async () => {

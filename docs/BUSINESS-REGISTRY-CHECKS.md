@@ -26,7 +26,7 @@ If a reply has no version or date, or names another register or jurisdiction, it
 
 ## Dates and versions
 
-Each `RegistryCheck` keeps the source version, the date the data describes (`asOf`), the time we asked (`retrievedAt`) and the ids of the observations it added. An observation gets the `asOf` date, so importing an old extract today does not make it current.
+Each `RegistryCheck` keeps the source version, the date the data describes (`asOf`), the time we asked (`retrievedAt`) and the ids of the observations it added. An observation keeps both the edition date and the local retrieval time. Importing an old edition today cannot make it current or insert it into a historical comparison from before today. An earlier edition remains visible after a newer edition replaces a field, while contradictory values with the same edition date stay in review.
 
 ## Official extracts
 

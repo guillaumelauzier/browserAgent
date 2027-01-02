@@ -202,7 +202,8 @@ function join(record: BusinessRecord, entry: RegistryEntry, reply: RegistryReply
   const add = <F extends BusinessField>(field: F, value: FieldValues[F]) => {
     const list = (next.fields[field] ??= []) as Observation<FieldValues[F]>[];
     const url = entry.url ?? adapter.source.publisherUrl;
-    if (list.some((obs) => obs.observedAt === reply.asOf && obs.locator === entry.locator && obs.url === url && registrationKey(obs.registryEntry) === registrationKey(entry.registration) && valuesAgree(field, obs.value, value))) return;
+    const previous = list.find((obs) => obs.observedAt === reply.asOf && obs.locator === entry.locator && obs.url === url && registrationKey(obs.registryEntry) === registrationKey(entry.registration) && valuesAgree(field, obs.value, value));
+    if (previous) { ids.push(previous.id); return; }
     const id = o.newId('obs');
     list.push({
       id,
@@ -212,6 +213,7 @@ function join(record: BusinessRecord, entry: RegistryEntry, reply: RegistryReply
       ...(url && { url }),
       locator: entry.locator,
       observedAt: reply.asOf,
+      retrievedAt: o.now,
       method: adapter.source.access === 'official_extract' ? 'official_extract' : 'registry_lookup',
       confidence: 'high',
     });
