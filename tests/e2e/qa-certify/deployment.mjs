@@ -9,10 +9,10 @@ export const buildOf = (revision) => `build-${revision}`;
 /** Where the site lives: `{origin}/app/{locale}/{page}`. */
 export const BASE = '/app';
 
-export async function startDeployment(siteId, port = 0) {
-  const site = QA_SITES.find((s) => s.id === siteId);
+export async function startDeployment(siteId, port = 0, suite = { sites: QA_SITES, startSites: startQaSites }) {
+  const site = suite.sites.find((s) => s.id === siteId);
   if (!site) throw new Error(`No benchmark site ${siteId}`);
-  const upstream = await startQaSites();
+  const upstream = await suite.startSites();
   let revision = site.revisions[0];
   let build = buildOf(revision);
   /** @type {{ method: string, path: string, revision: string }[]} */

@@ -10,6 +10,7 @@ export const RULES = {
   'a11y.label.association': { sc: '1.3.1', title: 'Labels point to a field', exceptions: 'A label for a custom widget is left to a person.' },
   'a11y.label.in-name': { sc: '2.5.3', title: 'The accessible name contains the visible label', exceptions: 'Symbols and single letters.' },
   'a11y.error.text': { sc: '3.3.1', title: 'Fields in error have an error text linked to them', exceptions: 'Error text that is visible but not linked is left to a person.' },
+  'a11y.status.exposure': { sc: '4.1.3', title: 'Visible status messages are exposed to assistive technology', exceptions: 'An equivalent exposed live region is accepted. Verify announcements with a screen reader.' },
   'a11y.landmark.bypass': { sc: '2.4.1', title: 'Repeated blocks can be skipped', exceptions: 'A main landmark or headings are enough; one page cannot show what is repeated.' },
   'a11y.landmark.unique': { sc: '1.3.1', title: 'Landmarks can be told apart', exceptions: 'Advice only.' },
   'a11y.heading.text': { sc: '2.4.6', title: 'Headings have text', exceptions: 'Whether the text describes the section is a manual task.' },

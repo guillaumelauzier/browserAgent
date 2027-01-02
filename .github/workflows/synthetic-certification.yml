@@ -17,6 +17,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
@@ -38,6 +39,35 @@ jobs:
           mkdir -p certification-report
           cp qa-certification/full-report.json certification-report/
           node scripts/privacy-scan.mjs --dist certification-report
+        timeout-minutes: 2
+      - name: Record verified aggregate evidence
+        if: always() && steps.scan.outcome == 'success'
+        run: |
+          node --input-type=module - <<'NODE'
+          import { readFileSync } from 'node:fs';
+          import { execFileSync } from 'node:child_process';
+          import { stages } from './scripts/certify-all.mjs';
+          const report = JSON.parse(readFileSync('certification-report/full-report.json', 'utf8'));
+          const commit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+          if (report.commit !== commit || report.dirty !== false) throw new Error('Certification was not recorded on the exact clean checkout.');
+          const accepted = new Set(stages.map(stage => stage.id));
+          const outcomes = new Set(['passed', 'failed', 'skipped', 'error']);
+          const result = {
+            commit, planned: stages.length, passed: report.stages.filter(s => s.status === 'passed').length,
+            stages: report.stages.filter(s => accepted.has(s.id) && outcomes.has(s.status)).map(s => [s.id, s.status]),
+            suites: report.stages.filter(s => ['qa-site-certification', 'qa-site-certification-2'].includes(s.id)).map(({ id, qaScore }) => ({
+              id, ...(qaScore ? {
+                completed: [qaScore.runs.ended, qaScore.runs.total],
+                critical: [qaScore.gates.blockers.hits, qaScore.gates.blockers.of],
+                precision: [qaScore.gates.precision.hits, qaScore.gates.precision.of],
+                recall: [qaScore.gates.recall.hits, qaScore.gates.recall.of],
+                leaks: qaScore.gates.leaks, unauthorized: qaScore.gates.unauthorized,
+                missed: qaScore.missedDefects.filter(id => /^QAT-(340|B)-[0-9]{2}$/.test(id)),
+              } : {}),
+            })),
+          };
+          console.log(`::notice title=Verified synthetic certification::${JSON.stringify(result)}`);
+          NODE
         timeout-minutes: 2
       - name: Upload synthetic report only
         if: always() && steps.scan.outcome == 'success'
