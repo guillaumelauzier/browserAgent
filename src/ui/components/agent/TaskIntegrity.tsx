@@ -4,7 +4,7 @@
  * task's records (objective, actions, authorization, document identity).
  * Lines show no element references and no URL paths.
  */
-import type { TaskRecord } from '../../../agent/types';
+import type { StepDecision, TaskRecord } from '../../../agent/types';
 import { BUILD_INFO, type BuildInfo } from '../../../shared/buildInfo';
 import { withoutRefsAndPaths } from '../../../shared/privacy/redaction';
 import { isTerminal } from './status';
@@ -81,8 +81,27 @@ export function TaskBuildNotice({ task, build }: { task: Pick<TaskRecord, 'build
 
 const OBJECTIVE: Record<NonNullable<TaskRecord['report']>['objective']['status'], string> = { met: 'met', not_met: 'not met', unverified: 'unverified', assertion_failed: 'assertion failed' };
 
+const OUTCOME: Record<StepDecision['outcome'], string> = { accepted: 'Accepted', not_accepted: 'Not accepted', asked_owner: 'You were asked' };
+const BY: Record<StepDecision['by'], string> = { code: 'the browser’s results', review: 'a second look at the page', owner: 'you' };
+
+/** #538: why each step the model reported as done counts as done, or does not. */
+function StepDecisions({ decisions }: { decisions: readonly StepDecision[] }) {
+  return (
+    <details data-testid="task-decisions">
+      <summary>How each step was checked ({decisions.length})</summary>
+      <ul style={{ margin: '4px 0', paddingLeft: 18 }}>
+        {decisions.map((d, i) => (
+          <li key={i}>
+            Step {d.stepKey}: {OUTCOME[d.outcome]}, by {BY[d.by]}. {withoutRefsAndPaths(d.reason)}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 /** The report computed from the task's records (not the model's claim), and a safety violation notice. */
-export function TaskReportView({ task }: { task: Pick<TaskRecord, 'report' | 'status' | 'safety'> }) {
+export function TaskReportView({ task }: { task: Pick<TaskRecord, 'report' | 'status' | 'safety' | 'decisions'> }) {
   const r = task.report;
   const violation = task.status === 'safety_violation';
   if (!r && !violation) return null;
@@ -119,6 +138,7 @@ export function TaskReportView({ task }: { task: Pick<TaskRecord, 'report' | 'st
               {r.identity === 'same_document' ? 'same as at start' : 'changed'}
             </div>
           )}
+          {!!task.decisions?.length && <StepDecisions decisions={task.decisions} />}
         </div>
       )}
     </>

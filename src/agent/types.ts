@@ -320,6 +320,10 @@ export type PendingInput =
       listFor?: { variable: string; loopKey: string };
       /** Delegation (M10 gate 4): an uncertain delegation command; the answer "continue" or "stop" resolves it. */
       uncertainSeq?: number;
+      /** #538: the agent cannot confirm that this step is done; "done" from the owner completes it. */
+      confirmStep?: string;
+      /** #538: asks whether the action with an unknown outcome happened. */
+      aboutUncertain?: true;
     }
   /** The last action may or may not have run (worker restarted mid-action). */
   | { kind: 'uncertain_resume'; description: string }
@@ -676,6 +680,12 @@ export interface TaskRecord {
   pending?: PendingInput;
   /** Questions about what to do next sent to the owner, per step (Live Test 04 clarification-loop detection). */
   clarifications?: Record<string, number>;
+  /** #538: why each step the model reported as done was accepted or not, oldest first (bounded). Kept on this device. */
+  decisions?: StepDecision[];
+  /** #538: what could not be confirmed on the page; the report names it. */
+  unconfirmed?: string[];
+  /** #538: second readings of a page used so far (bounded per task). */
+  reviews?: number;
   /** Plan steps (by key) the browser carried out and verified without a model decision, with their report line (Live Test 04). */
   deterministic?: Record<string, string>;
   /** Clicks the deterministic click-and-verify engine made, by step key, with the baseline count of the expected control (Live Test 05). */
@@ -797,6 +807,18 @@ export interface TaskRecord {
   domQuery?: import('./domQuery').DomQueryEvidence;
   /** A scoped tab list: whether its filter was applied, and how many tabs were listed and left out (counts only). */
   tabInventory?: { status: import('./tabScope').TabInventoryStatus; listed: number; excluded: number; description: string; reason?: string };
+}
+
+/** #538: how one claim that a step is done was settled. */
+export interface StepDecision {
+  at: number;
+  stepKey: string;
+  outcome: 'accepted' | 'not_accepted' | 'asked_owner';
+  /** What settled it: code, the second reading of the page, or the owner. */
+  by: 'code' | 'review' | 'owner';
+  uncertainty: 'low' | 'medium' | 'high';
+  /** May quote the page. */
+  reason: string;
 }
 
 /** What a page-read task was asked for, in the user's words (#144). */

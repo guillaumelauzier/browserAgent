@@ -179,7 +179,7 @@ export function computeReport(task: TaskRecord, now: number): TaskReport {
           ? 'Summary written from the verified action log (no model); every action was verified, but code does not judge the whole goal.'
           : task.summarySource === 'deterministic'
             ? 'Summary written by code from the step results checked on the page (no model); code does not judge the whole goal.'
-            : 'Reported by the model; the action results above are what was verified.',
+            : `Reported by the model; the action results above are what was verified.${task.unconfirmed?.length ? ` ${task.unconfirmed.length} point(s) could not be confirmed on the page: the summary names them.` : ''}`,
     };
   }
   const identity: TaskReport['identity'] = changed ? 'changed' : (task.evidence ?? []).length ? 'same_document' : 'not_checked';

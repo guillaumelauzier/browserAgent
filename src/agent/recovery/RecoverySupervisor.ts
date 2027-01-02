@@ -50,6 +50,8 @@ export interface UncertainAction {
 export interface RecoveryLedger {
   replans: number;
   uncertain?: UncertainAction;
+  /** The owner said that this action of unknown outcome did happen: it is not done again in its step (#538). */
+  happened?: UncertainAction;
 }
 
 export interface StepRecoveryState {

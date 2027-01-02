@@ -41,6 +41,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Architecture](ARCHITECTURE.md) | Developers | Implemented (source of truth for module boundaries) | Repository owner |
 | [Architecture decisions](ARCHITECTURE-DECISIONS.md) | Developers | Accepted ADRs and Proposed entries | Repository owner |
 | [AI architecture](AI-ARCHITECTURE.md) | Developers | Implemented; routing/learning Proposed | Repository owner |
+| [Agent evaluation](AGENT-EVALUATION.md) | Developers | Implemented; scripted models only | Repository owner |
 | [Business records](BUSINESS-RECORDS.md) | Developers, reviewers | Implemented as pure types and functions (#343, synthetic fixtures); not used by the extension yet | Repository owner |
 | [Registry checks and review queue](BUSINESS-REGISTRY-CHECKS.md) | Developers, reviewers | Implemented as functions (#368, synthetic fixtures); not used by the extension yet | Repository owner |
 | [Partner and competitor worksheets](BUSINESS-SHEETS.md) | Developers, reviewers | Implemented as functions (#369, synthetic fixtures); not used by the extension yet | Repository owner |

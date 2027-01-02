@@ -183,10 +183,11 @@ export async function interpretAndPlan(
  * planned in code: the spec and a one-step plan whose step is the user's own instruction. Only the decision loop
  * uses the model. Not read-only here: the orchestrator applies the scope floor to it as to any spec.
  */
+export const SINGLE_STEP_CRITERION = 'The one requested action is performed and verified on the page.';
 export function singleStepSpecAndPlan(instruction: string): { spec: TaskSpec; plan: Plan } {
   const text = instruction.trim();
   return {
-    spec: { goal: text, inputs: {}, constraints: [], successCriteria: ['The one requested action is performed and verified on the page.'] },
+    spec: { goal: text, inputs: {}, constraints: [], successCriteria: [SINGLE_STEP_CRITERION] },
     plan: { steps: [{ id: 's1', kind: 'subgoal', description: text.length > 500 ? `${text.slice(0, 499)}…` : text, idempotent: false }], revision: 1 },
   };
 }
