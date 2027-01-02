@@ -49,10 +49,13 @@ export function CrmMarketingCard({ source }: { source: CrmView }) {
         <h3>{project.name}</h3>
         {project.reason && <p>{project.reason}</p>}
         {project.sample > 0 && <>
-          <p>Sample {project.sample} · Unknown fit {project.unknownFitRate}% · Rule version {project.ruleVersion}</p>
+          <p>Sample {project.sample} · Rule version {project.ruleVersion}
+            {project.unknownFitRate !== undefined && ` · Unknown fit ${project.unknownFitRate}%`}
+            {project.staleRate !== undefined && ` · Older evidence ${project.staleRate}%`}
+          </p>
           {project.sourceMonths && <p className="muted">Sources from {project.sourceMonths.from} to {project.sourceMonths.to}</p>}
           {project.distributions.filter((d) => d.groups.length).map((d) => <p key={d.dimension}>{d.dimension} · {d.groups.map((g) => `${g.value} (${g.count})`).join(', ')}</p>)}
-          {!!project.excluded.some((x) => x.count !== undefined) && <p>Exclusions · {project.excluded.filter((x) => x.count !== undefined).map((x) => `${x.reason.replaceAll('_', ' ')} (${x.count})`).join(', ')}</p>}
+          {project.excluded.length > 0 && <p>Exclusions · {project.excluded.map((x) => `${x.reason.replaceAll('_', ' ')} (${x.count})`).join(', ')}</p>}
           {!!project.overlap.some((x) => x.count) && <p>Other strong fits · {project.overlap.filter((x) => x.count).map((x) => `${result.report.projects.find((p) => p.projectId === x.projectId)?.name} (${x.count})`).join(', ')}</p>}
         </>}
         {issues.length > 0 && <>
@@ -60,7 +63,9 @@ export function CrmMarketingCard({ source }: { source: CrmView }) {
           <ul>{issues.map((f) => <li key={f.fingerprint}>{f.label} {f.retest} <span className="muted">{f.observedOn} · {f.state} · QA run {f.runId}</span></li>)}</ul>
         </>}
         {result.comparisons[project.projectId]?.map((c) => <p key={c.from}>
-          Prior owner review vs current rules · {c.sample} contacts · {c.stricter}% stricter, {c.same}% unchanged, {c.looser}% looser.
+          Prior owner review vs current rules · {c.sample} contacts
+          {c.same === undefined ? ' · Breakdown withheld at this cohort minimum.' :
+            ` · ${c.stricter}% stricter, ${c.same}% unchanged, ${c.looser}% looser.`}
         </p>)}
         {ideas.map((idea) => {
           const finding = project.findings.find((f) => f.id === idea.findingId)!;
