@@ -107,7 +107,12 @@ test('every project gets its own issues once, and a fixed build and a regression
         expect(await posts()).toBe(before + 1);
         const { created } = await github();
         expect(created.at(-1)).toMatchObject({ repo: repoOf(m.id), kind: 'issue', title: p.title, body: p.body });
-        for (const other of members) if (other !== m) expect(p.body).not.toContain(new URL(other.deployment.origin).port);
+        // A random fixture port can occur inside the expected finding ID.
+        const findingIdLine = `Finding ID: \`${finding.fingerprint}\``;
+        const draftLines = p.body.split('\n');
+        expect(draftLines.filter((line) => line === findingIdLine)).toHaveLength(1);
+        const draftDetails = draftLines.filter((line) => line !== findingIdLine).join('\n');
+        for (const other of members) if (other !== m) expect(draftDetails).not.toContain(new URL(other.deployment.origin).port);
         // Reported again: a comment is offered, a second issue is not.
         const again = await must<IssueCheck>(send, { type: 'qaIssueCheck', runId: report.runId, fingerprint: finding.fingerprint });
         expect(offers(again, []).map((o) => o.action)).toEqual(['comment']);
