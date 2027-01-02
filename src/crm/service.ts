@@ -750,7 +750,7 @@ export class CrmService {
     return this.tracked(jobId, async () => {
       const { s, t } = await this.transport(true, jobId);
       await this.assertNoOtherIntent(s, jobId);
-      return this.engine(s, t).run(jobId);
+      return this.adoptWritten(await this.engine(s, t).run(jobId));
     });
   }
 
@@ -769,6 +769,26 @@ export class CrmService {
         throw e;
       }
     });
+  }
+
+  /**
+   * The professional evidence kept from the last import follows cells this
+   * sync wrote and read back. Otherwise the next preview would take our own
+   * write for a change in the worksheet and hold the contact back.
+   */
+  private async adoptWritten(job: SyncJob): Promise<SyncJob> {
+    const verified = new Set(job.results.filter((r) => r.result === 'verified').map((r) => r.contactId));
+    const evidence = new Set<string>(['role', 'company', 'location', ...ICP_INPUT_FIELDS]);
+    const written = job.intents.filter((i) => i.kind !== 'format' && ['verified', 'partial', 'reconciled'].includes(i.status))
+      .flatMap((i) => i.rows).filter((r) => verified.has(r.contactId))
+      .flatMap((r) => r.cells.filter((c) => evidence.has(c.key)).map((c) => ({ contactId: r.contactId, key: c.key as keyof ContactInputs, value: c.after.trim().slice(0, 200) })));
+    if (written.length) {
+      await this.d.store.update((st) => {
+        const queued = new Set(st.queue.map((q) => q.id));
+        for (const { contactId, key, value } of written) if (queued.has(contactId)) st.inputs[contactId] = { ...st.inputs[contactId], [key]: value };
+      });
+    }
+    return job;
   }
 
   private async assertNoOtherIntent(s: CrmState, jobId: string): Promise<void> {
@@ -803,14 +823,14 @@ export class CrmService {
     return this.tracked(jobId, async () => {
       const { s, t } = await this.transport(true, jobId);
       await this.assertNoOtherIntent(s, jobId);
-      return this.engine(s, t).resume(jobId);
+      return this.adoptWritten(await this.engine(s, t).resume(jobId));
     });
   }
 
   async reconcile(jobId: string): Promise<SyncJob> {
     return this.exclusive(jobId, 'check the sheet', async () => {
       const { s, t } = await this.transport();
-      return this.engine(s, t).reconcile(jobId);
+      return this.adoptWritten(await this.engine(s, t).reconcile(jobId));
     });
   }
 
