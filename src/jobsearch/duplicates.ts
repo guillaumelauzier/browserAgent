@@ -4,7 +4,7 @@
  * page. Similar titles alone never merge; they are offered to the owner.
  */
 import { fold } from './locale';
-import { employerKey, requisitionKey, type JobListing, type Provenance } from './listing';
+import { canonicalUrl, employerKey, requisitionKey, type JobListing, type Provenance } from './listing';
 
 export type MatchReason = 'same_source_id' | 'same_requisition' | 'same_url' | 'owner';
 
@@ -50,6 +50,31 @@ function contradict(a: JobListing, b: JobListing): boolean {
   const [x, y] = [requisitionKey(a.requisitionId), requisitionKey(b.requisitionId)];
   if (x && y) return x !== y;
   return sameSource(a, b) && !!a.sourceJobId && !!b.sourceJobId && a.sourceJobId !== b.sourceJobId;
+}
+
+/** An updated source entry can replace a preview only while its application identity agrees. */
+export function mergeImportedListings(previous: readonly JobListing[], incoming: readonly JobListing[]): JobListing[] {
+  const entries = new Map(previous.map((listing) => [listing.id, listing]));
+  for (const listing of incoming) {
+    const before = entries.get(listing.id);
+    if (!before) {
+      entries.set(listing.id, listing);
+      continue;
+    }
+    if (before.warnings.some((warning) => warning.code === 'identity_conflict')) continue;
+    const expected = canonicalUrl(before.applyUrl);
+    const offered = canonicalUrl(listing.applyUrl);
+    const requisition = requisitionKey(before.requisitionId);
+    const sameRequisition = requisition && requisition === requisitionKey(listing.requisitionId);
+    const specific = specificJobUrl(expected);
+    const uncorroboratedTitle = fold(before.title) !== fold(listing.title) && !sameRequisition && !(specific && specific === offered);
+    if (contradict(before, listing) || uncorroboratedTitle || (expected && offered && expected !== offered)) {
+      entries.set(listing.id, { ...before, warnings: [...before.warnings, { code: 'identity_conflict', evidence: 'The source entry was reused with different job identity or application details.' }] });
+    } else {
+      entries.set(listing.id, listing);
+    }
+  }
+  return [...entries.values()];
 }
 
 function specificJobUrl(value: string | undefined): string | undefined {

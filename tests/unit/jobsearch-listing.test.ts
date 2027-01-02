@@ -1,6 +1,6 @@
 /** Listing normalisation, duplicates and matching (#362). All employers, people and links are invented. */
 import { describe, expect, it } from 'vitest';
-import { groupListings } from '../../src/jobsearch/duplicates';
+import { groupListings, mergeImportedListings } from '../../src/jobsearch/duplicates';
 import { canonicalUrl, normalizeListing, type RawListing } from '../../src/jobsearch/listing';
 import { parseDate, parseSalary, yearly } from '../../src/jobsearch/locale';
 import type { MatchFact, JobPreferences } from '../../src/jobsearch/match';
@@ -107,6 +107,18 @@ describe('normalisation', () => {
 });
 
 describe('duplicates', () => {
+  it('holds a reused source key for review instead of replacing its employer or destination', () => {
+    const a = listing({ jobId: 'claimed', applyUrl: 'https://careers.example.test/engineering/12' });
+    const update = listing({ jobId: 'claimed', applyUrl: 'https://careers.example.test/engineering/12?utm_source=copy', salary: 'EUR 50000 annual' });
+    const renamed = listing({ jobId: 'claimed', employer: 'Sample Logistics', applyUrl: 'https://ats.example.test/other/34' });
+    const moved = listing({ jobId: 'claimed', applyUrl: 'https://ats.example.test/engineering/99' });
+    for (const conflict of [renamed, moved]) {
+      const merged = mergeImportedListings([a], [update, conflict, a]);
+      expect(merged).toHaveLength(1);
+      expect(merged[0]).toMatchObject({ applyUrl: update.applyUrl, employer: a.employer, warnings: [{ code: 'identity_conflict' }] });
+      expect(shortlist(merged).review[0]?.review).toContain('This source entry has conflicting application details. Verify it before using the listing.');
+    }
+  });
   it('does not merge different employers through a shared ATS landing page', () => {
     const first = listing({ employer: 'Example Research', title: 'Engineer', applyUrl: 'https://ats.example.test/careers' }, { sourceId: 'example-a' });
     const second = listing({ employer: 'Sample Studio', title: 'Engineer', applyUrl: 'https://ats.example.test/careers' }, { sourceId: 'example-b' });
@@ -150,6 +162,34 @@ describe('duplicates', () => {
   it('shows conflicting facts of merged entries', () => {
     const [g] = groupListings([listing({ requisitionId: 'R1', deadline: '2027-02-01' }), listing({ requisitionId: 'R1', deadline: '2027-03-01' }, b)]).groups;
     expect(g!.conflicts).toEqual([{ field: 'deadline', values: ['2027-02-01', '2027-03-01'] }]);
+  });
+});
+
+describe('shortlist evidence filters', () => {
+  it.each([
+    ['europe', 'de-DE', 'Berlin, Germany', 'Berlin', 'Deutsch', 'de'],
+    ['switzerland', 'it-CH', 'Lugano', 'TI', 'Italiano', 'it'],
+    ['canada', 'fr-CA', 'Montréal', 'Montreal', 'Français', 'fr'],
+    ['uae', 'ar-AE', 'الشارقة', 'الشارقة', 'العربية', 'ar'],
+  ] as const)('checks the published %s location, work arrangement, language and sponsorship separately', (market, locale, location, filterLocation, language, code) => {
+    const source = { market, locale, description: 'Requirements:\n- Python required' };
+    const matching = listing({ location, remote: 'Hybrid', language, sponsorship: 'Yes' }, source);
+    const unknown = listing({ location, remote: 'Hybrid', language }, source);
+    const rejected = listing({ location, remote: 'Hybrid', language, sponsorship: 'No' }, source);
+    const out = shortlist([matching, unknown, rejected], {}, { filters: { location: filterLocation, remote: ['hybrid'], language: code, requireSponsorship: true } });
+    expect(out.jobs.map((job) => job.group.id)).toEqual([matching.id]);
+    expect(out.review.map((job) => job.group.id)).toEqual([unknown.id]);
+    expect(out.suppressed.map(({ group, detail }) => [group.id, detail])).toEqual([[rejected.id, 'Does not match the visa sponsorship filter.']]);
+  });
+
+  it('keeps contradictory reposts and ambiguous durations visible without claiming a match', () => {
+    const a = listing({ requisitionId: 'E-42', remote: 'Remote', sponsorship: 'Yes' }, { description: 'Required: 5 years of Python and SQL' });
+    const b = listing({ requisitionId: 'E-42', remote: 'On site', sponsorship: 'No' }, { sourceId: 'another-board' });
+    const { review, suppressed } = shortlist([a, b], {}, { filters: { remote: ['remote'], requireSponsorship: true } });
+    expect(suppressed).toEqual([]);
+    expect(review[0]?.review).toEqual(expect.arrayContaining([expect.stringContaining('work arrangement'), expect.stringContaining('visa sponsorship')]));
+    expect(review[0]?.match.requirements[0]?.status).toBe('uncertain');
+    expect(listing({}, { description: 'Visa sponsorship is available. Visa sponsorship is not offered for this intake.' }).sponsorship).toBe('unknown');
   });
 });
 
