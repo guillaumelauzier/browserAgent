@@ -57,6 +57,7 @@ function row(scenario: string, s: PerformanceSummary) {
     planningS: sec(t.planningMs),
     inferenceS: sec(t.inferenceMs + t.answerMs),
     browserS: sec(t.browserMs),
+    retryRequestS: t.retryRequestMs !== undefined ? sec(t.retryRequestMs) : null,
     otherS: sec(t.unattributedMs),
     generationS: s.generation ? sec(s.generation.ms) : null,
     promptProcessingS: s.promptEvalMs !== undefined ? sec(s.promptEvalMs) : null,
@@ -117,7 +118,7 @@ describe('#245 telemetry consistency benchmark (synthetic)', () => {
     expect(s.attempts).toEqual({ requests: 4, completed: 3, failed: 1, aborted: 0, inFlight: 0, retried: 1, providerResends: 1, sent: 5, recordsListed: 4 });
     expect(s.modelCalls).toBe(s.attempts.requests);
     expect(s.retries).toBe(2);
-    expect(s.timing).toMatchObject({ wallMs: 25_000, activeMs: 25_000, modelCumulativeMs: 28_000, modelSettledMs: 28_000, modelWindowMs: 24_000, peakConcurrency: 2, planningMs: 8_000, inferenceMs: 12_000, answerMs: 8_000, browserMs: 500, unattributedMs: 500 });
+    expect(s.timing).toMatchObject({ wallMs: 25_000, activeMs: 25_000, modelCumulativeMs: 28_000, modelSettledMs: 28_000, modelWindowMs: 24_000, peakConcurrency: 2, planningMs: 8_000, inferenceMs: 12_000, answerMs: 8_000, retryRequestMs: 6_000, browserMs: 500, unattributedMs: 500 });
     expect(s.timing.meanConcurrency).toBeCloseTo(28_000 / 24_000, 6);
     expect(s.timing.modelCumulativeMs).toBeGreaterThan(s.timing.wallMs);
     // Server time stays inside the requests it belongs to.
@@ -312,8 +313,10 @@ describe('#245 telemetry consistency benchmark (synthetic)', () => {
     expect(s.attempts.requests).toBe(0);
     expect(s.timing).toMatchObject({ modelCumulativeMs: 0, modelWindowMs: 0, peakConcurrency: 0, planningMs: 0, inferenceMs: 0, answerMs: 0 });
     expect(s.timing.meanConcurrency).toBeUndefined();
-    expect(s.timing.browserMs).toBeGreaterThan(0);
-    expect(s.timing.browserMs).toBeLessThanOrEqual(s.timing.activeMs);
+    expect(s.browserActions).toBe(1);
+    // All virtual time in this task was spent on the click or its snapshot evidence.
+    expect(s.timing.browserMs).toBeGreaterThan(120);
+    expect(s.timing.browserMs).toBe(s.timing.activeMs);
     expect(s.retries).toBe(0);
     rows.push(row('C deterministic (0 model calls)', s));
   });

@@ -2,6 +2,7 @@ import type { ToolDiagnosticReport } from '../../agent/providers/toolCallDiagnos
 import { useEffect, useState } from 'react';
 import type { ProviderConfigView } from '../../agent/types';
 import type { LocalModelInfo, LocalModelList } from '../../agent/providers/localProviders';
+import type { ProviderTestResult } from '../../agent/providers/providerFactory';
 import { request } from '../api/client';
 import { Button, Card, Field, Input, Select, Toggle } from './primitives';
 import { ProviderStatus } from './ProviderStatus';
@@ -39,6 +40,13 @@ export function providerOriginPattern(baseUrl: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** What "Test connection" shows. A check that stopped before the request is never called connected. */
+export function connectionResult({ latencyMs, probe: p }: Pick<ProviderTestResult, 'latencyMs' | 'probe'>): { tone: 'ok' | 'error'; text: string } {
+  if (p && p.status !== 'ready') return { tone: 'error', text: p.problems.join(' ') || 'The local model server is not ready.' };
+  const facts = p ? [p.supportsTools === true ? 'tool calling supported' : 'tool support unknown', ...(p.contextLength ? [`context ${p.contextLength} tokens`] : [])] : [];
+  return { tone: p?.problems.length ? 'error' : 'ok', text: `Connected in ${latencyMs} ms.${facts.length ? ` ${facts.join(', ')}.` : ''}${p?.problems.length ? ` ${p.problems.join(' ')}` : ''}` };
 }
 
 export function ProviderSettings() {
@@ -114,14 +122,7 @@ export function ProviderSettings() {
     setStatus(null);
     setBusy(true);
     try {
-      const r = await request({ type: 'testProvider' });
-      const p = r.probe;
-      if (p && (!p.reachable || p.modelAvailable === false)) {
-        setStatus({ tone: 'error', text: p.problems.join(' ') });
-        return;
-      }
-      const facts = p ? [p.supportsTools === true ? 'tool calling supported' : p.supportsTools === false ? 'NO tool calling' : 'tool support unknown', ...(p.contextLength ? [`context ${p.contextLength} tokens`] : [])] : [];
-      setStatus({ tone: p?.problems.length ? 'error' : 'ok', text: `Connected in ${r.latencyMs} ms.${facts.length ? ` ${facts.join(', ')}.` : ''}${p?.problems.length ? ` ${p.problems.join(' ')}` : ''}` });
+      setStatus(connectionResult(await request({ type: 'testProvider' })));
     } catch (e) {
       setStatus({ tone: 'error', text: e instanceof Error ? e.message : String(e) });
     } finally {

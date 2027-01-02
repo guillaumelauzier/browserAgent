@@ -85,7 +85,7 @@ export async function testProvider(provider: ModelProvider, config?: Pick<ModelP
   let probe: ProviderProbe | undefined;
   if (config && detectLocalProvider(config.baseUrl)) {
     probe = await probeProvider(config, fetchFn);
-    if (!probe.reachable || probe.modelAvailable === false) return { latencyMs: 0, reply: '(not sent)', probe };
+    if (probe.status !== 'ready') return { latencyMs: 0, reply: '(not sent)', probe };
   }
   const t = Date.now();
   const res = await provider.complete({ messages: [{ role: 'user', content: 'Reply with the single word OK.' }], maxTokens: 10 });

@@ -235,7 +235,7 @@ export interface ModelRoutingOptions {
   installed: () => Promise<ReadonlySet<string> | undefined>;
 }
 
-/** Models that failed to load, per origin, for the life of the worker (spec §5 "marked unavailable for the session"). */
+/** Models that failed to load, per origin, until the worker ends or the owner successfully reconnects. */
 const unavailableByOrigin = new Map<string, Set<string>>();
 
 /** Tests only. */
@@ -250,6 +250,11 @@ const originOf = (baseUrl: string) => {
     return baseUrl;
   }
 };
+
+/** Release only this server’s failed routing choices after an explicit successful reconnect. */
+export function clearRoutingUnavailable(baseUrl: string): void {
+  unavailableByOrigin.delete(originOf(baseUrl));
+}
 
 /**
  * A model that could not be loaded: HTTP 500 or a 404 naming the model (removed since `/api/tags` was read). Never a
