@@ -356,6 +356,16 @@ Run this on the same dedicated synthetic workbook before disconnecting. Use the 
 4. Add a second local match but leave its destination rows empty. Preview, then rename a mapped header in one destination. Approve the preview. Confirm that the project batch stops and report which source edits had already been verified. Restore the header, re-import and preview. If a Google request outcome was uncertain, run **Check the sheet (reconcile)** first and confirm from version history that the check creates no edit.
 5. Record whether both overlaps were verified, whether a repeat proposed duplicates, whether the schema change blocked the project batch and whether reconciliation was read-only. Report only counts and yes/no results on #76. If the uncertain path could not be reproduced, record it as unexecuted.
 
+### S20B. Conflicting imports and concurrent edits
+
+Use the same dedicated synthetic workbook. Keep workbook identifiers and individual records local.
+
+1. In a separate synthetic CSV, give two rows the same new CRM ID and two different synthetic profile links. Add a third row with an unrelated CRM ID. In **Connections export import**, approve the file for processing and preview it. Expect two questions and one new row. Approve the new rows and check the workbook history. Only the unrelated contact should be written. Correct the conflicting lines in the file and preview again to resolve them.
+2. With the two destinations configured in S20A, preview a contact whose matching email already exists on one project tab. Clear that destination cell directly in Sheets. Approve the preview. Expect the cleared cell to stay blank and the project batch to ask for a fresh preview. If approved source edits already landed, verify that the source reports them separately.
+3. Keep the approved destinations configured. Try the test with an authorized account that can read the workbook and whose test destination is protected from editing. Expect no write to the protected destination. If the job asks to check the sheet, reconcile before previewing again. Compare the workbook's version history before and after the reconciliation. Restore the test workbook permissions when finished.
+4. Repeat the overlapping import after reloading the extension. When the original outcome is uncertain, use **Check the sheet (reconcile)** before creating another preview. Verify each destination and confirm there is exactly one row per contact. If a lost receipt cannot be reproduced on the live service, record that case as unexecuted. The synthetic tests exercise lost acknowledgements and partly completed batches.
+5. Record dispositions, the number of placements verified per destination, the status shown for denied or uncertain writes, and whether reconciliation was read-only.
+
 ### S21. Disconnect and revoke
 
 1. **Settings → Google account → Connect Google (step by step)** → **Disconnect**.
