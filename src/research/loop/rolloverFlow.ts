@@ -5,6 +5,9 @@
  * and the single compare-and-set activation, is ../orchestration/rollover.ts.
  */
 import { TERMINAL_ROLLOVER, type PendingWork, type RolloverIntent, type RolloverState, type RolloverTrigger } from '../orchestration/rollover';
+import type { ChatInspection } from '../../shared/types/messages';
+import { normalizePostedText, postedFingerprint, sealIntent } from './dispatch';
+import { sameConversation } from './identity';
 import { resolvedForBarrier } from './orchestrationLink';
 import type { ChatTurn, LoopAssignment, LoopRound } from './types';
 
@@ -36,8 +39,32 @@ export const COORDINATOR_IN_FLIGHT: readonly ChatTurn['state'][] = ['submitting'
  * activation it may go to the new coordinator instead of the old one.
  */
 export function neverTyped(t: ChatTurn): boolean {
-  if (t.submittedAt || (t.state !== 'pending' && t.state !== 'blocked')) return false;
-  return !(t.attemptLog ?? []).some((a) => a.outcome === 'sent' || a.outcome === 'unclear' || a.outcome === 'interrupted' || a.outcome === 'found_in_history');
+  if (t.submittedAt !== undefined || t.ack || !['pending', 'blocked', 'failed'].includes(t.state)) return false;
+  const attempts = t.attemptLog ?? [];
+  if (t.state === 'failed' && !attempts.length) return false;
+  return (!t.attempts || !!attempts.length) && attempts.every(a => ['not_sent', 'cancelled', 'refused_intent'].includes(a.outcome));
+}
+
+/** Old DOM evidence cannot be used to retry a proven-unsent message in a new generation. */
+export function readdressUnsent(t: ChatTurn, url: string): boolean {
+  if (!neverTyped(t) || sameConversation(t.url, url)) return false;
+  t.url = url;
+  t.state = 'pending';
+  t.attempts = 0;
+  delete t.baseline;
+  delete t.poll;
+  delete t.error;
+  delete t.blockKind;
+  sealIntent(t);
+  return true;
+}
+
+/** A marker quoted elsewhere in the successor transcript cannot confirm a handoff. */
+export function latestHandoffPosted(ins: Pick<ChatInspection, 'lastUserText' | 'lastUserFingerprint'> | undefined, text: string): boolean {
+  if (!ins || !text.trim()) return false;
+  if (ins.lastUserFingerprint !== undefined) return ins.lastUserFingerprint === postedFingerprint(text);
+  const expected = normalizePostedText(text);
+  return ins.lastUserText.length < 500 && expected.length < 500 && normalizePostedText(ins.lastUserText) === expected;
 }
 
 export const ROLLOVER_STATE_LABEL: Record<RolloverState, string> = {

@@ -110,7 +110,7 @@ describe('M03 delivery: free-text Drive references', () => {
     const [a1, a2] = await assignments(s);
     expect(a1!.status).not.toBe('completed');
     expect(a1!.artifact).toBeUndefined();
-    expect(a1!.verification.lastMessage).toMatch(/does not exist in Google Drive/);
+    expect(a1!.verification.lastMessage).toMatch(/was not found or is inaccessible to this account/);
     expect(a2!.status).toBe('completed');
     await nextHeld(s);
   });

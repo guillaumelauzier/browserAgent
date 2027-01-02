@@ -849,6 +849,15 @@ blocks that message and records `orchestration.rolloverProposal` (linked)
 or `coordinatorProposal` (unlinked, once initialized). It never starts a
 rollover.
 
+A browser-verified handoff must be the newest user message in the captured
+successor conversation. The automatic path checks the approved origin,
+the new chat and the pending intent again immediately before Send. It
+persists each attempt, so a definitively unsuccessful attempt allows one
+retry across restarts. A send with uncertain outcome is reconciled from
+history. Activation checks the old generation and conversation binding
+before the registry write. Recovery finishes an already committed switch,
+or abandons an intent whose predecessor was replaced elsewhere.
+
 **Loops without a researcher pool** go through the same `LoopRollover`
 steps. `localRolloverManager` (`localRollover.ts`) runs `RolloverManager`
 over the loop itself. The intent is `LoopProject.coordinatorRollover`. The

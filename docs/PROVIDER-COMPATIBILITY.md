@@ -163,6 +163,8 @@ An acknowledged prompt, a streaming reply, background research, a plan awaiting 
 
 The synthetic checks cover the provider adapters, mixed history, a hidden challenge marker versus a visible challenge, DOM replacement, background progress, worker restart and several concurrent sessions per provider. The signed-in layouts, real browser redirects, provider quotas and live publication still require the owner-supervised [Gemini](GEMINI-LIVE-CERTIFICATION.md) and [Perplexity](PERPLEXITY-LIVE-CERTIFICATION.md) checks.
 
+For joint provider, Google Connect and Drive verification, follow the [owner-assisted eight-researcher acceptance procedure](REAL-SERVICE-CERTIFICATION.md#owner-assisted-eight-researcher-acceptance). Use `PROVIDER_SEND_UNVERIFIED` or `PROVIDER_SEND_DISABLED` to identify a composer that could not safely send. `PROVIDER_SEND_TIMEOUT` or `PROVIDER_SEND_UNCONFIRMED` needs a check of the existing conversation before another attempt. The Google Connect diagnostics distinguish window creation (`oauth_window_create`), page load (`oauth_window`), native client configuration (`oauth_chrome_client`), Web redirect mismatch (`oauth_redirect`), consent and policy. Report only fixed diagnostic codes and outcomes.
+
 ## Job sources
 
 Status: **registry only (#341). No adapter exists, no job site is contacted, and no automated job action is enabled.** The data is in [`src/integrations/jobs/registry.ts`](../src/integrations/jobs/registry.ts); [`decide.ts`](../src/integrations/jobs/decide.ts) answers whether an action may run.

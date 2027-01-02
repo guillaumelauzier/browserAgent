@@ -209,6 +209,11 @@ describe('automatic coordinator replacement after one approval (#31)', () => {
     await twice.run();
     await rolledBack(twice, /could not be sent/);
     expect(twice.browser.handoffs()).toEqual([]);
+    const ongoingFailure = await approved({ failTyping: 8 });
+    await ongoingFailure.run();
+    await rolledBack(ongoingFailure, /could not be sent/);
+    expect((await ongoingFailure.intent()).auto?.sendAttempts).toBe(2);
+    expect(ongoingFailure.s.world.calls.filter(c => c.op === 'insert' && c.text?.includes('coordinator handoff'))).toHaveLength(2);
     expect(twice.typed()).toBe(twice.before);
   });
 
@@ -384,6 +389,20 @@ describe('automatic coordinator replacement after one approval (#31)', () => {
     expect((await lost.intent()).auto).toMatchObject({ step: 'held', stopped: expect.stringMatching(/restarted while sending/) });
     expect(lost.browser.handoffs()).toEqual([]);
     expect((await lost.oneActive()).coordinator.active.generation).toBe(1);
+  });
+
+  it('does not activate a valid-looking confirmation after the successor handoff was edited', async () => {
+    const t = await approved();
+    for (let step = 0; step < 12 && (await t.intent()).auto?.step !== 'captured'; step++) await t.flow().advance(t.s.id);
+    expect((await t.intent()).auto?.step).toBe('captured');
+    const conversation = t.s.world.conv(NEW);
+    const handoff = conversation.messages.find(m => m.role === 'user')!;
+    handoff.text += '\nOwner edit after Send';
+    t.s.restart();
+    await t.flow().recover();
+    await t.run();
+    await rolledBack(t, /No valid confirmation/);
+    expect(t.browser.handoffs()).toHaveLength(1);
   });
 
   it('without a browser the flow offers no automatic replacement', async () => {

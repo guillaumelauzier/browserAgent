@@ -1,5 +1,6 @@
 import { AgentError } from '../shared/types/results';
-import { normalizeName, registrationKey } from './compare';
+import { normalizeName, registrationKey, valuesAgree } from './compare';
+import { isFull, joinRepeats, makeRoom, supersede } from './history';
 import { compareIdentity } from './identity';
 import { checkRegistries, emptyLedger, type CheckLedger } from './registry/check';
 import { EXTRACT_LIMITS, openExtract, type ExtractColumns } from './registry/extract';
@@ -69,6 +70,23 @@ export interface BusinessPorts {
   newId(prefix: string): string;
   /** Build-time synthetic fixture mapping. A production workbench uses the actual page address. */
   fixtureAddress?(url: string): string;
+}
+
+/**
+ * Evidence that a person's decision rests on, which is never dropped. A
+ * decision names every reading it showed: one per value is enough for it to
+ * stay answered, or a few decisions would fill a field for good.
+ */
+function citedIds({ record, ledger }: CompanyFile): Set<string> {
+  const ids = new Set(record.kyb.status === 'complete' ? record.kyb.review.basis.observationIds : []);
+  for (const d of ledger.decisions) {
+    if (d.acceptedId) ids.add(d.acceptedId);
+    for (const field of BUSINESS_FIELDS) {
+      const shown = ((record.fields[field] ?? []) as Observation<never>[]).filter((o) => d.shownIds.includes(o.id));
+      shown.filter((o, i) => shown.findIndex((x) => valuesAgree(field, x.value, o.value)) === i).forEach((o) => ids.add(o.id));
+    }
+  }
+  return ids;
 }
 
 const invalid = (message: string): never => { throw new AgentError('INVALID_STATE', message, false); };
@@ -223,24 +241,25 @@ export class BusinessWorkbench {
       const knownName = ownObservations(file.record, 'legalName', now).some((x) => x.sourceType === 'company_website' && x.url !== address.href && x.confidence === 'high' && now - x.observedAt <= DEFAULT_BUDGET.freshForMs && !file.pages.find((entry) => entry.url === x.url)?.identityReasons?.length);
       const reasons = identity.reasons.filter((r) => r !== 'no_registered_name' || !knownName);
       const pageIdentity = { reasons, status: reasons.length ? 'needs_review' : 'consistent' } as const;
-      const mapped = addWebsiteFacts(file.record, profile, { companyId, identity: pageIdentity, fields: summarize(extraction.facts), pages: [], records: [], withheld: extraction.withheld, stopped: 'page_budget', notOpened: [], requests: 1, ms: 0 }, { now, newId });
+      const fields = summarize(extraction.facts);
+      const cited = citedIds(file);
+      makeRoom(file.record, Math.max(0, ...fields.map((f) => f.facts.length)), cited);
+      const mapped = addWebsiteFacts(file.record, profile, { companyId, identity: pageIdentity, fields, pages: [], records: [], withheld: extraction.withheld, stopped: 'page_budget', notOpened: [], requests: 1, ms: 0 }, { now, newId });
       if (!mapped.ok) return invalid('The company evidence could not be saved.');
-      if (prior && !reasons.length && !mapped.leftOut.some(({ reason }) => reason === 'not_accepted')) {
-        // A complete, attributable recapture replaces claims from this exact address.
-        for (const field of BUSINESS_FIELDS) {
-          const observations = (mapped.record.fields[field] ?? []) as Observation[];
-          for (const observation of observations) {
-            if (observation.sourceType === 'company_website' && observation.url === address.href &&
-                observation.supersededAt === undefined && observation.observedAt < now) observation.supersededAt = now;
-          }
-        }
-      }
+      const refused = mapped.leftOut.some(({ reason }) => reason === 'not_accepted');
+      if (refused && isFull(mapped.record)) return invalid('This company has reached the evidence limit for one field. Nothing from this page was saved, and the earlier evidence is unchanged.');
+      // A complete, attributable recapture replaces every claim from this exact address, any other one only what it repeats.
+      supersede(mapped.record, address.href, now, !!prior && !reasons.length && !refused);
+      joinRepeats(mapped.record, cited);
       file.record = mapped.record;
       const key = contentKey(page);
       const changed = prior ? prior.key !== key : undefined;
       const captured = { url: address.href, observedAt: now, key, identityReasons: reasons };
       if (prior) Object.assign(prior, captured);
       else file.pages.push(captured);
+      // The order of reading does not matter: a name found later also covers the pages before it.
+      const named = ownObservations(file.record, 'legalName', now).some((x) => x.sourceType === 'company_website' && x.confidence === 'high' && now - x.observedAt <= DEFAULT_BUDGET.freshForMs && !file.pages.find((entry) => entry.url === x.url)?.identityReasons?.length);
+      if (named) for (const entry of file.pages) entry.identityReasons = (entry.identityReasons ?? []).filter((r) => r !== 'no_registered_name');
       const identityReasons = [...new Set(file.pages.flatMap((entry) => entry.identityReasons ?? []))];
       file.identity = { reasons: identityReasons, status: identityReasons.length ? 'needs_review' : 'consistent' };
       const links = page.links.map((link) => ({ ...link, href: toAddress(link.href) }));

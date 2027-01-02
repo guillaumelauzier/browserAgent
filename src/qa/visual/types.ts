@@ -35,8 +35,8 @@ export interface MaskRegion {
   reason: string;
 }
 
-/** `expandable`: a control on the page opens the rest. `ellipsis`, `moving` and `maybe-expandable` are often meant; `page` is cut by a page that cannot scroll there. */
-export type ClipHint = 'ellipsis' | 'moving' | 'expandable' | 'maybe-expandable' | 'page';
+/** `visible-details`: part of a description list remains readable while another row is cut off. */
+export type ClipHint = 'ellipsis' | 'moving' | 'expandable' | 'maybe-expandable' | 'page' | 'visible-details';
 
 export interface ElementFact {
   selector: string;

@@ -7,7 +7,7 @@ import { pollUntil, sleep, withTimeout } from '../../shared/util/timeout';
 import { collapse } from '../dom/accessibility';
 import { applicationGuardCheck, inspectNativeApplications } from '../dom/nativeApplication';
 import { accountText } from '../dom/accountText';
-import { DOMInspector, FRAME_TOKEN_KEY, RefRegistry, isVisible } from '../dom/DOMInspector';
+import { checkedState, DOMInspector, FRAME_TOKEN_KEY, RefRegistry, isVisible } from '../dom/DOMInspector';
 import { ElementLocator } from '../dom/ElementLocator';
 import { ClickController } from '../interaction/ClickController';
 import { FormController } from '../interaction/FormController';
@@ -271,11 +271,25 @@ export class PageController {
       }
       case 'check': {
         const { element, description } = this.locator.locate(action.target);
+        const control = (element as HTMLLabelElement).control ?? element;
         const watch = this.watchSubmits();
-        const out = this.forms.setChecked(element, action.checked);
-        if (out.clicked) await sleep(50);
-        const implicit = watch.stop();
-        return { target: description, result: implicit ? { ...out, formSubmitted: true } : out, verification: withImplicitSubmit(verifyState('checked', action.checked, out.checked), implicit, 'the change') };
+        let out: ReturnType<FormController['setChecked']>;
+        let implicit: boolean;
+        try {
+          out = this.forms.setChecked(element, action.checked);
+          if (out.clicked) await this.untilUnload(sleep(50));
+        } finally {
+          implicit = watch.stop();
+        }
+        // A controlled input can revert or be replaced during the wait. Read
+        // the original control again without repeating the click or guessing
+        // which newly rendered control represents the same action.
+        const checked = !this.unloading && control.isConnected ? checkedState(control) : undefined;
+        const verification = checked === undefined
+          ? { status: 'no_observable_change' as const, evidence: ['the original checked state is no longer observable'] }
+          : verifyState('checked', action.checked, checked);
+        const result = { clicked: out.clicked, checked, ...(implicit && { formSubmitted: true }) };
+        return { target: description, result, verification: withImplicitSubmit(verification, implicit, 'the change') };
       }
     }
   }

@@ -111,4 +111,101 @@ test.describe('controls a page hides from a simple reader', () => {
     expect((await exec({ type: 'click', tabId, target: { role: 'radio', name, exact: true } })).success).toBe(true);
     await expect(radio).toBeChecked();
   });
+
+  test('Chromium names drive exact actions across hidden text, referenced labels and asynchronous replacement', async ({ context, exec, openFixture }) => {
+    const path = '/native-names.html';
+    await context.route(`${FIXTURE}${path}`, (route) => route.fulfill({ contentType: 'text/html', body: `<!doctype html>
+      <style>.detail{display:block}.hidden{display:none}.transparent{opacity:0;width:20px;height:20px}.tag::before{content:'New '}</style>
+      <label for="seat"><strong>Week</strong><em>day</em><small class="detail">Balcony</small><span class="hidden">Unavailable</span><span aria-hidden="true">icon</span></label>
+      <input id="seat" type="radio" name="seat">
+      <label for="guest"><span class="tag">guest</span><wbr><img alt="ticket"></label><input id="guest" type="checkbox">
+      <span id="caption" hidden>Contact<br>email</span><input id="email" aria-labelledby="caption" autocomplete="off">
+      <button id="queue"><span>Check</span><small class="detail">availability</small><strong class="hidden">old</strong></button>
+      <section id="options"><label for="late">Late <em>slot</em></label><input id="late" type="radio" name="slot" disabled></section>
+      <input id="gone" hidden type="checkbox" aria-label="Hidden option">
+      <script>
+        document.getElementById('queue').onclick = () => setTimeout(() => {
+          document.getElementById('options').innerHTML = '<label for="late">Late <em>slot</em></label><input id="late" type="radio" name="slot" data-ready>';
+        }, 120);
+      </script>` }));
+    const { page, tabId } = await openFixture(path);
+    const session = await context.newCDPSession(page);
+    const { root } = await session.send('DOM.getDocument');
+    const oracleName = async (id: string) => {
+      const { nodeId } = await session.send('DOM.querySelector', { nodeId: root.nodeId, selector: `#${id}` });
+      const { node } = await session.send('DOM.describeNode', { nodeId });
+      const { nodes } = await session.send('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
+      return String(nodes.find((ax) => ax.backendDOMNodeId === node.backendNodeId)?.name?.value ?? '').replace(/\s+/g, ' ').trim();
+    };
+    const snapshot = async () => {
+      const action = await exec({ type: 'snapshot', tabId });
+      expect(action.success).toBe(true);
+      return (action.result as PageSnapshot).elements;
+    };
+    const names = new Map<string, string>();
+    const initial = await snapshot();
+    for (const [id, name, role] of [
+      ['seat', 'Weekday Balcony', 'radio'], ['guest', 'New guest ticket', 'checkbox'],
+      ['email', 'Contact email', 'textbox'], ['queue', 'Check availability', 'button'], ['late', 'Late slot', 'radio'],
+    ]) {
+      const browserName = await oracleName(id!);
+      expect(browserName).toBe(name);
+      expect(initial.find((control) => control.role === role && control.name === browserName)).toBeDefined();
+      names.set(id!, browserName);
+    }
+    expect(initial.some((control) => control.name === 'Hidden option')).toBe(false);
+    expect((await exec({ type: 'click', tabId, target: { role: 'radio', name: names.get('seat'), exact: true } })).success).toBe(true);
+    await expect(page.locator('#seat')).toBeChecked();
+    expect((await exec({ type: 'check', tabId, target: { role: 'checkbox', name: names.get('guest'), exact: true }, checked: true })).success).toBe(true);
+    await expect(page.locator('#guest')).toBeChecked();
+    expect((await exec({ type: 'type', tabId, target: { role: 'textbox', name: names.get('email'), exact: true }, text: 'reviewer@example.test' })).success).toBe(true);
+    await expect(page.locator('#email')).toHaveValue('reviewer@example.test');
+    const old = initial.find((control) => control.name === 'Late slot')!;
+    expect(old.disabled).toBe(true);
+    const refused = await exec({ type: 'click', tabId, target: { role: 'radio', name: names.get('late'), exact: true } });
+    expect(refused.error?.code).toBe('TARGET_NOT_INTERACTABLE');
+    expect((await exec({ type: 'click', tabId, target: { role: 'button', name: names.get('queue'), exact: true } })).success).toBe(true);
+    expect((await exec({ type: 'waitFor', tabId, condition: { kind: 'selector', selector: '#late[data-ready]' } })).success).toBe(true);
+    expect((await exec({ type: 'click', tabId, target: { ref: old.ref, noRebind: true } })).error?.code).toBe('STALE_REF');
+    expect((await snapshot()).find((control) => control.name === 'Late slot')).toMatchObject({ disabled: false, name: await oracleName('late') });
+    expect((await exec({ type: 'click', tabId, target: { role: 'radio', name: names.get('late'), exact: true } })).success).toBe(true);
+    await expect(page.locator('#late')).toBeChecked();
+    await expect(page.locator('#gone')).not.toBeChecked();
+  });
+
+  test('native and inherited disabled states agree with actionability and checked readback', async ({ context, exec, openFixture }) => {
+    const path = '/native-disabled-state.html';
+    await context.route(`${FIXTURE}${path}`, (route) => route.fulfill({ contentType: 'text/html', body: `<!doctype html>
+      <fieldset disabled style="padding:16px">
+        <div><legend><input id="nested-legend" aria-label="Nested legend field"></legend></div>
+        <legend><input id="first-legend" aria-label="First direct legend field"></legend>
+        <legend><input id="second-legend" aria-label="Second direct legend field"></legend>
+        <a id="fieldset-info" href="#details">Fieldset information</a>
+      </fieldset>
+      <div aria-disabled="true"><button>Temporarily unavailable</button><button aria-disabled="false" onclick="document.title='override clicked'">Available override</button></div>
+      <div aria-disabled="true"><input id="aria-check" type="checkbox"></div><label id="aria-label" for="aria-check">Unavailable filter</label>
+      <label><input id="reverts" type="checkbox" onchange="queueMicrotask(() => { this.checked = false; })">Reverting choice</label>
+      <label><input id="replaced" type="checkbox" onchange="queueMicrotask(() => { this.replaceWith(this.cloneNode()); })">Re-rendered choice</label>
+      <div id="details">Explanation</div>` }));
+    const { page, tabId } = await openFixture(path);
+    const initial = await exec({ type: 'snapshot', tabId });
+    expect(initial.success).toBe(true);
+    const byName = (name: string) => (initial.result as PageSnapshot).elements.find((el) => el.name === name);
+    for (const [name, disabled] of [
+      ['Nested legend field', true], ['First direct legend field', false], ['Second direct legend field', true],
+      ['Fieldset information', false], ['Temporarily unavailable', true], ['Available override', false],
+    ] as const) expect(byName(name), name).toMatchObject({ disabled });
+    for (const target of [
+      { role: 'button', name: 'Temporarily unavailable', exact: true }, { selector: '#aria-label' },
+    ]) expect((await exec({ type: 'click', tabId, target })).error?.code).toBe('TARGET_NOT_INTERACTABLE');
+    await expect(page.locator('#aria-check')).not.toBeChecked();
+    expect((await exec({ type: 'click', tabId, target: { role: 'link', name: 'Fieldset information', exact: true } })).success).toBe(true);
+    await expect(page).toHaveURL(/#details$/);
+    expect((await exec({ type: 'click', tabId, target: { role: 'button', name: 'Available override', exact: true } })).success).toBe(true);
+    await expect(page).toHaveTitle('override clicked');
+    const reverted = await exec({ type: 'check', tabId, target: { role: 'checkbox', name: 'Reverting choice', exact: true }, checked: true });
+    expect(reverted).toMatchObject({ success: true, verification: { status: 'failed' }, result: { checked: false, clicked: true } });
+    const replaced = await exec({ type: 'check', tabId, target: { role: 'checkbox', name: 'Re-rendered choice', exact: true }, checked: true });
+    expect(replaced).toMatchObject({ success: true, verification: { status: 'no_observable_change' }, result: { clicked: true } });
+  });
 });

@@ -18,7 +18,8 @@ export function DirectoryCard({ ventureId, evidenceRevision }: { ventureId: stri
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [refresh, setRefresh] = useState(0);
-  const reset = () => { setPreview(undefined); setConfirmed(undefined); };
+  const [giveUp, setGiveUp] = useState(false);
+  const reset = () => { setGiveUp(false); setPreview(undefined); setConfirmed(undefined); };
   const update = () => setRefresh((x) => x + 1);
   const target = data?.targets[view];
 
@@ -87,14 +88,23 @@ export function DirectoryCard({ ventureId, evidenceRevision }: { ventureId: stri
       </>}
       {target && <>
         <p>Linked worksheet · {target.sheetId}</p>
-        {target.pending ? <Button disabled={busy} onClick={() => void run(async () => {
+        {target.pending ? <><Button disabled={busy} onClick={() => void run(async () => {
           const result = await request({ type: 'businessReconcileDirectory', ventureId, view });
           setMessage(result?.ok ? describe(result.results) : result ? humanize(result.error) : 'There is no pending write.'); update();
-        })}>Reconcile by readback</Button> : <>
+        })}>Reconcile by readback</Button>
+          <details><summary>The worksheet can no longer be read</summary>
+            <p>Use this when the worksheet or the Google account is gone. The worksheet is read once more. If that fails, it is unlinked and the result of the last write stays unknown. Nothing is written.</p>
+            <label className="check-inline"><input type="checkbox" checked={giveUp} onChange={(e) => setGiveUp(e.target.checked)} /> The result of this write may stay unknown.</label>
+            <Button variant="danger" disabled={busy || !giveUp} onClick={() => void run(async () => {
+              const { results } = await request({ type: 'businessGiveUpDirectory', ventureId, view, accepted: giveUp });
+              setMessage(results ? describe(results) : 'Worksheet unlinked. The result of its last write is unknown.'); reset(); update();
+            })}>Give up and unlink</Button>
+          </details></> : <>
           <Button disabled={busy} onClick={() => void run(async () => { reset(); setPreview(await request({ type: 'businessPreviewDirectory', ventureId, view })); })}>Preview worksheet changes</Button>
           <Button variant="ghost" disabled={busy} onClick={() => void run(async () => { await request({ type: 'businessDisconnectDirectory', ventureId, view }); reset(); update(); })}>Unlink worksheet</Button>
         </>}
       </>}
+      {data?.givenUp.filter((w) => w.view === view).map((w) => <p key={w.at}>Result unknown · {w.rows} {w.rows === 1 ? 'row' : 'rows'} sent to worksheet {w.sheetId}, given up {new Date(w.at).toLocaleDateString()}. Check that worksheet yourself if you can.</p>)}
       {preview && <section data-testid="directory-preview">
         <h3>Proposed changes · {preview.destination.worksheet}</h3>
         <p style={{ overflowWrap: 'anywhere' }}>{preview.destination.spreadsheetUrl}</p>

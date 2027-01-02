@@ -36,6 +36,7 @@ No version has been published, tagged or submitted to the Chrome Web Store. Entr
 - Business research (#367): a deterministic reader for the public pages of an approved company website, with evidence for every fact and contradictions kept. Not connected to the browser yet; `npm run eval:business` scores it on 100 synthetic sites ([docs/BUSINESS-WEBSITE-FACTS.md](docs/BUSINESS-WEBSITE-FACTS.md)).
 
 ### Fixed
+- Business research keeps working over years of use (#367, #369): a company can be read again without limit, a write to a worksheet that no longer exists can be given up as unknown, confirmed classifications survive unrelated changes of the brief, pages can be read in any order, and deleting a company also deletes the cells kept about it.
 - A forbidden text such as "NaN" is no longer found inside a longer word written in other capitals, such as "retournant" (#371).
 - A form with a field named `children` was invisible to the extension: none of its fields or buttons could be read or used (#371).
 - Radio buttons and checkboxes that a site hides and draws in their label counted as not visible and could not be used. They can now, when the label is visible and nothing covers it (#371).

@@ -24,7 +24,8 @@ export type BusinessRequest =
   | { type: 'businessDisconnectDirectory'; ventureId: string; view: View }
   | { type: 'businessPreviewDirectory'; ventureId: string; view: View }
   | { type: 'businessApplyDirectory'; ventureId: string; view: View; hash: string }
-  | { type: 'businessReconcileDirectory'; ventureId: string; view: View };
+  | { type: 'businessReconcileDirectory'; ventureId: string; view: View }
+  | { type: 'businessGiveUpDirectory'; ventureId: string; view: View; accepted: boolean };
 
 type Returns<K extends keyof BusinessWorkbench> = Awaited<ReturnType<BusinessWorkbench[K]>>;
 type DirectoryReturns<K extends keyof BusinessDirectory> = Awaited<ReturnType<BusinessDirectory[K]>>;
@@ -47,4 +48,5 @@ export interface BusinessResponseMap {
   businessPreviewDirectory: DirectoryReturns<'preview'>;
   businessApplyDirectory: DirectoryReturns<'apply'>;
   businessReconcileDirectory: DirectoryReturns<'reconcile'>;
+  businessGiveUpDirectory: DirectoryReturns<'giveUp'>;
 }

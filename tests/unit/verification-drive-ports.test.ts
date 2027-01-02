@@ -130,6 +130,17 @@ async function caught(p: Promise<unknown>): Promise<unknown> {
 }
 
 describe('DriveClient Drive rate limits (item 21)', () => {
+  it('holds mismatched metadata and dismisses a successful HTTP response containing a Google sign-in page', async () => {
+    const g = new FakeGoogle();
+    const id = g.doc('Synthetic note', FOLDER, 'text');
+    g.script.push({ match: /\/files\/SyntheticDoc0001\?/, status: 200, body: { id: 'OtherDocument0123', name: 'Other document' } });
+    await expect(driveClient(g).fileMeta(id)).rejects.toMatchObject({ details: { kind: 'drive_file_identity' } });
+    const html = new DriveClient(auth, async () => new Response('<html><title>Sign in</title></html>', {
+      status: 200, headers: { 'content-type': 'text/html; charset=UTF-8' },
+    }), { drive: DRIVE, upload: DRIVE });
+    await expect(html.readText({ id, mimeType: 'application/vnd.google-apps.document' })).rejects.toMatchObject({ details: { kind: 'drive_export_html' } });
+  });
+
   it('retries a read after a 403 rateLimitExceeded, honouring Retry-After, then succeeds', async () => {
     const g = new FakeGoogle();
     const id = g.doc('Synthetic note', FOLDER, 'text');

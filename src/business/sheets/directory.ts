@@ -6,12 +6,13 @@ import type { BusinessPorts, BusinessWorkbench } from '../workbench';
 import { applyPlan, mergeWritten, planHash, readSheet, reconcile, SHEET_LIMITS, type ApplyPorts, type WriteIntent } from './apply';
 import { EMPTY_BRIEF, marketCompany, normalizeBrief, proposeMarketRoles, type MarketBrief, type MarketDecision } from './market';
 import { planSheet, type SheetBinding, type SheetPlan, type Written } from './plan';
-import { buildRows, VIEWS, type View } from './views';
+import { buildRows, companyKeys, VIEWS, type View } from './views';
 
 const STORE = 'businessDirectories';
 const HEADER = 1;
 const LAST_COL = 26;
 const MAX_DECISIONS = 500;
+const MAX_GIVEN_UP = 20;
 const HISTORY_WINDOW = 30 * 86_400_000;
 
 interface Target {
@@ -20,10 +21,14 @@ interface Target {
   pending?: WriteIntent;
 }
 
+export interface GivenUpWrite { view: View; sheetId: number; at: number; rows: number; }
+
 interface Directory {
   brief: MarketBrief;
   decisions: MarketDecision[];
   targets: Partial<Record<View, Target>>;
+  /** Writes whose result nobody will know: the owner gave up reading them back. Numbers only. */
+  givenUp?: GivenUpWrite[];
 }
 
 interface Directories { version: 1; ventures: Record<string, Directory>; }
@@ -85,7 +90,7 @@ export class BusinessDirectory {
       const evidence = Object.values(c.record.fields).flat().filter((o) => citedIds.has(o.id));
       return { companyId: c.profile.id, name: c.profile.name, identity: c.identity, proposals: report.proposals, evidence, changes: report.changes, refresh: report.refresh };
     }));
-    return { brief: directory.brief, companies, targets: { partners: targetInfo(directory.targets.partners), competitors: targetInfo(directory.targets.competitors) } };
+    return { brief: directory.brief, companies, targets: { partners: targetInfo(directory.targets.partners), competitors: targetInfo(directory.targets.competitors) }, givenUp: directory.givenUp ?? [] };
   }
 
   brief(ventureId: string, input: MarketBrief) {
@@ -109,8 +114,14 @@ export class BusinessDirectory {
       const directory = this.directory(store, ventureId);
       const now = this.ports.now();
       if (file.identity.status !== 'consistent' || !(await proposeMarketRoles(file.record, directory.brief, now)).some((p) => p.digest === digest)) return refuse('The classification evidence changed. Review the current proposal.');
-      if (directory.decisions.length >= MAX_DECISIONS) return refuse('The classification history has reached its limit.');
-      directory.decisions.push({ digest, verdict, at: now });
+      directory.decisions = [...directory.decisions.filter((d) => d.digest !== digest), { digest, verdict, at: now }];
+      if (directory.decisions.length > MAX_DECISIONS) {
+        // Room is made by decisions about evidence or a brief that no longer exists. What applies now always stays.
+        const current = new Set((await Promise.all(venture.companies.map((c) => proposeMarketRoles(c.record, directory.brief, now)))).flat().map((p) => p.digest));
+        let over = directory.decisions.length - MAX_DECISIONS;
+        directory.decisions = directory.decisions.filter((d) => current.has(d.digest) || over-- <= 0);
+        if (directory.decisions.length > MAX_DECISIONS) return refuse('The classification history has reached its limit.');
+      }
       await this.save(store);
       return true as const;
     });
@@ -170,6 +181,48 @@ export class BusinessDirectory {
         await this.save(store);
       }
       return result;
+    });
+  }
+
+  /** Deletes a company together with the cells kept about it. */
+  removeCompany<T>(ventureId: string, companyId: string, remove: () => Promise<T>): Promise<T> {
+    return this.serial(async () => {
+      const record = (await this.ports.workbench.get(ventureId)).companies.find((c) => c.profile.id === companyId)?.record;
+      const store = await this.load();
+      const targets = Object.values(store.ventures[ventureId]?.targets ?? {});
+      if (targets.some((t) => t.pending?.changes.some((c) => c.recordId === companyId))) return refuse('Reconcile the directory write before deleting this company.');
+      const keys = record ? companyKeys(record) : new Set<string>();
+      for (const t of targets) t.written = Object.fromEntries(Object.entries(t.written).filter(([key]) => !keys.has(key)));
+      // The cells first: if the browser stops in between, the company is still there to delete.
+      if (targets.length) await this.save(store);
+      return remove();
+    });
+  }
+
+  /**
+   * The owner's way out when a write can never be read back, because the
+   * worksheet or the account is gone. It reads once more; only when that fails
+   * it forgets the worksheet and notes the result as unknown. Nothing is sent,
+   * and nothing counts as written.
+   */
+  giveUp(ventureId: string, view: View, accepted: boolean) {
+    return this.serial(async () => {
+      await this.ports.workbench.get(ventureId);
+      const store = await this.load();
+      const directory = this.directory(store, ventureId);
+      const target = this.target(directory, view);
+      const { pending } = target;
+      if (!pending || accepted !== true) return refuse('Confirm that the result of the pending write may stay unknown.');
+      if (this.ports.now() - pending.createdAt < SHEET_LIMITS.lateWriteMs) return refuse('The write may still arrive. Wait five minutes, then reconcile it.');
+      try {
+        const { transport } = await this.destination(target.binding);
+        const read = await reconcile(LAST_COL, this.portsFor(store, target, transport));
+        if (read?.ok) return { results: read.results };
+      } catch { /* Not readable: that is the case this is for. */ }
+      delete directory.targets[view];
+      directory.givenUp = [...(directory.givenUp ?? []), { view, sheetId: target.binding.sheetId, at: this.ports.now(), rows: pending.changes.length }].slice(-MAX_GIVEN_UP);
+      await this.save(store);
+      return { results: null };
     });
   }
 

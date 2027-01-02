@@ -118,53 +118,93 @@ function rootOf(el: Element): Document | ShadowRoot {
 
 function textOfIds(el: Element, ids: string): string {
   const root = rootOf(el);
-  return collapse(
-    ids
-      .split(/\s+/)
-      .map((id) => (root as Document).getElementById?.(id) ?? el.ownerDocument.getElementById(id))
-      .filter((n): n is HTMLElement => !!n)
-      .map((n) => n.textContent)
-      .join(' '),
-  );
+  return collapse([...new Set(ids.split(/\s+/))].map((id) => {
+    const reference = root.getElementById(id);
+    // A directly referenced hidden node can name a control. Hidden descendants
+    // of a visible reference do not contribute.
+    return reference ? renderedName(reference, el, hiddenInTree(reference)) : '';
+  }).join(' '));
+}
+
+function associatedLabels(el: Element): HTMLLabelElement[] {
+  const labels = (el as HTMLInputElement).labels;
+  if (labels) return Array.from(labels);
+  // Retain the label locator fallback for custom controls. Native associations
+  // come from the browser, including multiple explicit labels in document order.
+  const id = el.getAttribute('id');
+  const explicit = id ? Array.from(rootOf(el).querySelectorAll<HTMLLabelElement>(`label[for="${cssEscape(id)}"]`)) : [];
+  const wrapped = el.closest('label');
+  return wrapped && !explicit.includes(wrapped) ? [...explicit, wrapped] : explicit;
 }
 
 /** Labels associated with a form control (explicit `for` and wrapping). */
 export function labelText(el: Element): string {
-  const parts: string[] = [];
-  const labels = (el as HTMLInputElement).labels;
-  if (labels && labels.length) {
-    for (const l of Array.from(labels)) parts.push(textWithoutControls(l));
-  } else {
-    const id = el.getAttribute('id');
-    if (id) {
-      const root = rootOf(el);
-      const l = root.querySelector?.(`label[for="${cssEscape(id)}"]`);
-      if (l) parts.push(textWithoutControls(l));
-    }
-    const wrap = el.closest('label');
-    if (wrap) parts.push(textWithoutControls(wrap));
-  }
-  return collapse(parts.join(' '));
+  return nativeLabelName(el) ?? '';
 }
 
-/** Text of a label, preserving rendered word boundaries and excluding nested controls. */
-function textWithoutControls(label: Element): string {
-  let out = '';
+function nativeLabelName(el: Element): string | undefined {
+  const labels = associatedLabels(el).filter((label) => !hiddenInTree(label));
+  return labels.length ? collapse(labels.map((label) => renderedName(label, el)).join(' ')) : undefined;
+}
+
+function hiddenFromName(el: Element, style: CSSStyleDeclaration | undefined, includeAria = true): boolean {
+  return el.hasAttribute('hidden') || (includeAria && el.getAttribute('aria-hidden') === 'true') || style?.display === 'none' ||
+    style?.visibility === 'hidden' || style?.visibility === 'collapse' || style?.contentVisibility === 'hidden';
+}
+
+export function composedParent(el: Element): Element | null {
+  const root = el.getRootNode();
+  return el.assignedSlot ?? el.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
+}
+
+function hiddenInTree(el: Element, includeAria = true): boolean {
+  for (let node: Element | null = el; node; node = composedParent(node)) {
+    if (hiddenFromName(node, node.ownerDocument.defaultView?.getComputedStyle(node), includeAria)) return true;
+  }
+  return false;
+}
+
+/** Chromium includes rendered CSS strings in a name. Ignore images and other nontext tokens. */
+function generatedName(el: Element, pseudo: '::before' | '::after'): string {
+  const view = el.ownerDocument.defaultView;
+  if (!view?.CSS?.supports('content', '"name"')) return '';
+  const content = view.getComputedStyle(el, pseudo).content;
+  return /^"((?:[^"\\]|\\.)*)"$/.exec(content)?.[1]?.replace(/\\(["\\])/g, '$1') ?? '';
+}
+
+/** Rendered name text, separate from generic DOM text matching. */
+function renderedName(root: Element, namedControl: Element, includeHidden = false): string {
+  const view = root.ownerDocument.defaultView;
+  const parts: string[] = [];
   const walk = (n: Node) => {
-    if (n.nodeType === Node.TEXT_NODE) out += n.textContent ?? '';
-    else if (n.nodeType === Node.ELEMENT_NODE) {
-      const e = n as Element;
-      const tag = e.tagName.toLowerCase();
-      if (tag === 'input' || tag === 'select' || tag === 'textarea' || tag === 'script' || tag === 'style') return;
-      const display = e.ownerDocument.defaultView?.getComputedStyle(e).display;
-      const separatesWords = display !== 'none' && (tag === 'br' || (display ? display !== 'inline' : isBlock(tag)));
-      if (separatesWords) out += ' ';
-      for (const c of Array.from(n.childNodes)) walk(c);
-      if (separatesWords) out += ' ';
+    if (n.nodeType === Node.TEXT_NODE) {
+      parts.push(n.nodeValue ?? '');
+      return;
     }
+    if (n.nodeType !== Node.ELEMENT_NODE) return;
+    const el = n as Element;
+    if (el !== root && el === namedControl) return;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'template') return;
+    const style = view?.getComputedStyle(el);
+    if (!includeHidden && hiddenFromName(el, style)) return;
+    if (tag === 'br' || tag === 'wbr') { parts.push(' '); return; }
+    const label = collapse(el.getAttribute('aria-label'));
+    const alt = tag === 'img' ? collapse(el.getAttribute('alt')) : '';
+    if (label || alt) { parts.push(' ', label || alt, ' '); return; }
+    // Do not turn another form field's live contents into a control name.
+    if (el !== root && (tag === 'input' || tag === 'select' || tag === 'textarea')) return;
+    const display = style?.display;
+    const separates = el !== root && (display && display !== 'none' ? display !== 'inline' : isBlock(tag));
+    if (separates) parts.push(' ');
+    parts.push(generatedName(el, '::before'));
+    const assigned = tag === 'slot' ? (el as HTMLSlotElement).assignedNodes({ flatten: true }) : [];
+    for (const child of assigned.length ? assigned : Array.from(el.shadowRoot?.childNodes ?? el.childNodes)) walk(child);
+    parts.push(generatedName(el, '::after'));
+    if (separates) parts.push(' ');
   };
-  for (const child of Array.from(label.childNodes)) walk(child);
-  return collapse(out);
+  walk(root);
+  return collapse(parts.join(''));
 }
 
 const NAME_FROM_CONTENT = new Set([
@@ -216,7 +256,9 @@ export function accessibleName(el: Element): string {
   if (ariaLabel) return ariaLabel;
 
   const tag = el.tagName.toLowerCase();
-  if (tag === 'input' || tag === 'select' || tag === 'textarea' || tag === 'meter' || tag === 'progress') {
+  if (tag === 'input' || tag === 'button' || tag === 'select' || tag === 'textarea' || tag === 'meter' || tag === 'progress' || tag === 'output') {
+    const nativeLabel = nativeLabelName(el);
+    if (nativeLabel !== undefined) return nativeLabel;
     const type = (el.getAttribute('type') ?? '').toLowerCase();
     if (tag === 'input' && (type === 'button' || type === 'submit' || type === 'reset')) {
       const v = collapse((el as HTMLInputElement).value);
@@ -226,16 +268,16 @@ export function accessibleName(el: Element): string {
     if (tag === 'input' && type === 'image') {
       return collapse(el.getAttribute('alt')) || collapse(el.getAttribute('title')) || 'Submit';
     }
-    const l = labelText(el);
-    if (l) return l;
-    return collapse(el.getAttribute('title')) || collapse(el.getAttribute('placeholder')) || '';
+    if (tag !== 'button') return collapse(el.getAttribute('title')) || collapse(el.getAttribute('placeholder')) || '';
   }
   if (tag === 'img' || tag === 'area') {
     return collapse(el.getAttribute('alt')) || collapse(el.getAttribute('title'));
   }
   const role = getRole(el);
   if (NAME_FROM_CONTENT.has(role) || tag === 'summary') {
-    const t = contentText(el, 200);
+    // Hidden snapshot entries keep their diagnostic text. They remain marked
+    // hidden and cannot be mistaken for a visible control by actionability.
+    const t = renderedName(el, el, hiddenInTree(el, false));
     if (t) return t;
   }
   return collapse(el.getAttribute('title'));
