@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import type { CapabilityRunView, FindingView, ItemViewState, RunViewStatus } from '../../../capabilities/types';
+import type { CapabilityRunView, FindingView, ItemViewState, RecordPanel, RunViewStatus } from '../../../capabilities/types';
 import { request } from '../../api/client';
+import type { PageId } from '../../hooks/useBackground';
 import { Badge, Button, type Tone } from '../primitives';
 import { SiteMapView } from './SiteMapView';
 
@@ -22,6 +23,15 @@ function duration(ms: number): string {
   return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
 }
 
+const OPEN: Record<RecordPanel, string> = { crm: 'Open the CRM review', applications: 'Open the jobs' };
+/** A run on records has one item, so there is no progress to count. */
+function preparedText({ status, items, prepared }: CapabilityRunView, done: boolean): string {
+  const where = `On ${prepared!.source}.`;
+  if (done) return `${where} Prepared for your review. Nothing was approved or written.`;
+  const problem = items.find((i) => i.state === 'failed' || i.state === 'blocked');
+  return `${where} ${problem ? `Nothing was prepared. ${problem.message ?? ''}` : status === 'stopped' ? 'Stopped before it was done.' : 'Preparing.'}`;
+}
+
 function Findings({ title, list, open }: { title: string; list: FindingView[]; open?: boolean }) {
   if (!list.length) return null;
   return (
@@ -41,7 +51,7 @@ function Findings({ title, list, open }: { title: string; list: FindingView[]; o
 }
 
 /** One run: progress, results as they arrive, and the controls that apply now. */
-export function RunView({ run, onChange, onError, onAgain, onReport }: { run: CapabilityRunView; onChange: (r: CapabilityRunView) => void; onError: (m: string) => void; onAgain: (r: CapabilityRunView) => void; onReport: () => void }) {
+export function RunView({ run, onChange, onError, onAgain, onOpen }: { run: CapabilityRunView; onChange: (r: CapabilityRunView) => void; onError: (m: string) => void; onAgain: (r: CapabilityRunView) => void; onOpen: (page: PageId) => void }) {
   const [busy, setBusy] = useState(false);
   const [, tick] = useState(0);
   const waiting = run.status === 'waiting';
@@ -59,6 +69,7 @@ export function RunView({ run, onChange, onError, onAgain, onReport }: { run: Ca
   const over = isOver(run);
   const [label, tone] = STATUS[run.status];
   const c = run.changes;
+  const { prepared } = run;
   const change = (text: string, list: string[]) => list.length > 0 && <li>{text}: {list.join('; ')}</li>;
   return (
     <section className="memory-record" data-testid="capability-run" aria-label={`${run.label}, ${run.projectName}`}>
@@ -67,11 +78,11 @@ export function RunView({ run, onChange, onError, onAgain, onReport }: { run: Ca
         <strong>{run.label}</strong>
         <span className="small muted">{run.projectName}: {run.environmentLabel}, {new Date(run.startedAt).toLocaleString()}</span>
       </div>
-      {!run.map && <div className="progress" role="progressbar" aria-label="Pages checked" aria-valuemin={0} aria-valuemax={total} aria-valuenow={done + blocked + failed}>
+      {!run.map && !prepared && <div className="progress" role="progressbar" aria-label="Pages checked" aria-valuemin={0} aria-valuemax={total} aria-valuenow={done + blocked + failed}>
         <div className="progress-bar" style={{ width: `${total ? (100 * (done + blocked + failed)) / total : 0}%` }} />
       </div>}
       <div className="small" role="status">
-        {run.map ? `${run.map.opened} pages opened, ${Object.values(run.map.totals).reduce((a, b) => a + b, 0)} known.` : `${done} of ${total} pages done, ${blocked} blocked, ${failed} failed, ${total - done - blocked - failed} ${run.status === 'stopped' ? 'not checked' : 'remaining'}.`}
+        {prepared ? preparedText(run, done > 0) : run.map ? `${run.map.opened} pages opened, ${Object.values(run.map.totals).reduce((a, b) => a + b, 0)} known.` : `${done} of ${total} pages done, ${blocked} blocked, ${failed} failed, ${total - done - blocked - failed} ${run.status === 'stopped' ? 'not checked' : 'remaining'}.`}
       </div>
       <div className="small muted">
         Working time {duration(run.activeMs)}.{run.remainingMs !== undefined && ` About ${duration(run.remainingMs)} of work left (estimate).`}
@@ -83,17 +94,24 @@ export function RunView({ run, onChange, onError, onAgain, onReport }: { run: Ca
         {(run.status === 'running' || waiting) && <Button size="sm" disabled={busy} onClick={() => send('capabilityPause')}>Pause</Button>}
         {(run.status === 'paused' || run.status === 'needs_you') && <Button size="sm" variant="primary" disabled={busy} onClick={() => send('capabilityResume')}>Resume</Button>}
         {!over && <Button size="sm" variant="ghost" disabled={busy} onClick={() => send('capabilityCancel')}>Stop run</Button>}
-        {over && openPages(run).length > 0 && <Button size="sm" onClick={() => onAgain(run)}>{run.map ? 'Review it again' : 'Review unfinished pages again'}</Button>}
-        {run.report?.saved && <Button size="sm" onClick={onReport}>Open the reports</Button>}
+        {prepared?.open && done > 0 && <Button size="sm" variant="primary" onClick={() => onOpen(prepared.open!)}>{OPEN[prepared.open]}</Button>}
+        {over && prepared && <Button size="sm" onClick={() => onAgain(run)}>Review it again</Button>}
+        {over && !prepared && openPages(run).length > 0 && <Button size="sm" onClick={() => onAgain(run)}>{run.map ? 'Review it again' : 'Review unfinished pages again'}</Button>}
+        {run.report?.saved && <Button size="sm" onClick={() => onOpen('qa')}>Open the reports</Button>}
       </div>
       {run.report?.saved === false && <div className="small" role="alert">No report was saved. {run.report.reason}</div>}
       {run.map && <SiteMapView map={run.map} />}
+      {prepared && prepared.counts.length > 0 && (
+        <ul className="small" data-testid="run-prepared">
+          {prepared.counts.map((x) => <li key={x.label}>{x.label}: <strong>{x.count}</strong>{x.before !== undefined && x.before !== x.count && <span className="muted"> (last time: {x.before})</span>}</li>)}
+        </ul>
+      )}
       <Findings title="Problems" list={run.defects} open />
       <Findings title="Possible problems, not proven" list={run.hypotheses} />
       <Findings title="Could not be checked" list={run.untested} />
-      {over && done > 0 && !run.defects.length && <div className="small">No problems found by this check. It covers only what the plan lists.</div>}
+      {over && !prepared && done > 0 && !run.defects.length && <div className="small">No problems found by this check. It covers only what the plan lists.</div>}
       {run.leftOut > 0 && <div className="small muted">{run.leftOut} results were left out because private data could not be removed safely.</div>}
-      {c && (
+      {c && !prepared && (
         <div className="small" data-testid="run-changes">
           <strong>Since the run of {new Date(c.comparedWith).toLocaleString()}</strong>
           {c.added.length + c.remaining.length + c.gone.length + c.notChecked.length === 0 ? <div>No change.</div> : (
@@ -106,7 +124,7 @@ export function RunView({ run, onChange, onError, onAgain, onReport }: { run: Ca
           )}
         </div>
       )}
-      {!run.map && <details>
+      {!run.map && !prepared && <details>
         <summary>Pages ({total})</summary>
         <ul className="memory-list">
           {run.items.map((i) => (

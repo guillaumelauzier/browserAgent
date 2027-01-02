@@ -85,7 +85,42 @@ export interface Capability<S = unknown> {
   forget?(planId: string): Promise<void>;
   /** Set: a run that ends with at least one result is saved as a QA report (#355), with what this kind of run never covers. */
   report?: { notCovered: readonly (Pick<CoverageItem, 'area' | 'name'> & { reason: string })[] };
+  records?: undefined;
 }
+
+/* ---------------- Work on records ---------------- */
+
+/** Panels where the owner reviews and approves prepared records. */
+export type RecordPanel = 'crm' | 'applications';
+
+/** What the run works on, as the owner saw it in the plan. */
+export interface RecordSource {
+  /** Changes when it is another source. Names nothing. */
+  key: string;
+  label: string;
+}
+
+export interface RecordCount {
+  label: string;
+  count: number;
+}
+
+/**
+ * A feature that works on records instead of pages. Its run is one item, takes
+ * no tab and opens no page. It **only prepares**: approval, writing to a sheet,
+ * submitting and sending stay in the panel named in `open`, with their own rules.
+ */
+export interface RecordCapability<S = unknown> extends Omit<Capability<S>, 'runItem' | 'records' | 'oneItem' | 'background' | 'moreActions' | 'mapOf' | 'report'> {
+  records: {
+    open: RecordPanel;
+    /** Asked at the review, at the start and right before the work. Another key stops the run. */
+    source(settings: S): Promise<RecordSource>;
+    /** May be repeated after an interruption. Returns numbers only: no name, address or value of a record. */
+    prepare(settings: S, ctx: { signal: AbortSignal; /** Key that was reviewed. */ source: string }): Promise<{ counts: RecordCount[] }>;
+  };
+}
+
+export type AnyCapability = Capability | RecordCapability;
 
 /* ---------------- What the panel sees ---------------- */
 
@@ -94,6 +129,8 @@ export interface CapabilityInfo {
   label: string;
   description: string;
   availability: Availability;
+  /** Works on records: no pages, no tab. */
+  records?: true;
 }
 
 export interface SavedSetup {
@@ -110,6 +147,8 @@ export interface CapabilityReview {
   preview: RunPreview;
   capability: CapabilityId;
   plan: CapabilityPlan;
+  /** Set for work on records: what it works on. Such a run takes no tab. */
+  source?: string;
 }
 
 export type ItemViewState = 'waiting' | 'running' | 'retrying' | 'completed' | 'blocked' | 'failed';
@@ -174,6 +213,8 @@ export interface CapabilityRunView {
   report?: { saved: true } | { saved: false; reason: string };
   /** The pages found, for a site map. */
   map?: CoverageView;
+  /** Set for work on records: what was prepared, and where the owner goes on. */
+  prepared?: { source: string; open?: RecordPanel; counts: (RecordCount & { /** In the last finished run on the same source. */ before?: number })[] };
   startedAt: number;
   endedAt?: number;
 }
