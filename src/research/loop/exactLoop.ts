@@ -56,6 +56,7 @@
  * the `ExactHost` capabilities below.
  */
 import { driveAccessDiagnostic } from './driveAccessDiagnostic';
+import { nextReadOutage, temporaryReadFailure } from './readOutage';
 import type { ChatDriver } from './ChatDriver';
 import type { LoopRepository } from './LoopRepository';
 import { acknowledge, normalizePostedText, postedFingerprint, previousUserMatches, promptFingerprint, recordAttempt } from './dispatch';
@@ -107,6 +108,10 @@ export interface ExactHost {
   afterRound(p: LoopProject): Promise<void>;
   event(p: LoopProject, level: LoopEventLevel, message: string, extra?: { session?: LoopSessionKey; roundId?: string; assignmentId?: string }): Promise<void>;
   block(p: LoopProject, reason: string): Promise<void>;
+  /** Temporary Google read failures wait and are read again; anything else asks the owner (./readOutage.ts). */
+  waitOrBlock(p: LoopProject, reason: string, temporary: boolean): Promise<void>;
+  readWaiting(p: LoopProject): boolean;
+  readAnswered(p: LoopProject): Promise<void>;
   save(p: LoopProject): Promise<void>;
   notify?(p: LoopProject, message: string): void;
   /** The linked researcher pool, when there is one. */
@@ -446,10 +451,13 @@ export class ExactLoop {
       if (hold) return this.h.block(p, hold);
       const previous = detail.rounds.filter((r) => r.exact && r.seq < round.seq).sort((a, b) => b.seq - a.seq)[0];
       if (previous?.exact) {
-        const problems = await this.deliveryProblems(p, detail, previous);
+        if (this.h.readWaiting(p)) return;
+        const unanswered = new Set<string>();
+        const problems = await this.deliveryProblems(p, detail, previous, unanswered);
         previous.exact.register = { at: this.h.now(), ok: !problems.length, problems };
         await this.h.repo.putRound(previous);
-        if (problems.length) return this.h.block(p, this.gateMessage(previous, problems));
+        if (problems.length) return this.h.waitOrBlock(p, this.gateMessage(previous, problems), problems.every((x) => unanswered.has(x)));
+        await this.h.readAnswered(p);
       }
     }
     await this.h.stepTurn(p, turn);
@@ -505,17 +513,19 @@ export class ExactLoop {
     if (!port) return this.h.block(p, 'Exact mode needs read-only Google Drive access to verify deliveries. Connect Google Drive, then resume. Nothing was dispatched.');
     const ex0 = round.exact ?? { source: 'next' as const };
     if (!ex0.baseline) {
+      if (this.h.readWaiting(p)) return;
       try {
         const problem = await exactFolderScopeProblem(port, scope);
         if (problem) return this.h.block(p, `Google Drive: ${problem} Nothing was dispatched.`);
       } catch (e) {
         const error = toActionError(e);
         const diagnostic = driveAccessDiagnostic(error.code, error.details, 'The Google Drive submission folder metadata');
-        return this.h.block(p, `Google Drive: ${diagnostic.message} Nothing was dispatched.`);
+        return this.h.waitOrBlock(p, `Google Drive: ${diagnostic.message} Nothing was dispatched.`, temporaryReadFailure(error));
       }
       const b = await baselineFolder(port, baselineFolders(scope), this.h.now(), { excludedFolders: scope.excludedFolders });
-      if (!b.ok) return this.h.block(p, `Google Drive: ${b.message} Nothing was dispatched.`);
+      if (!b.ok) return this.h.waitOrBlock(p, `Google Drive: ${b.message} Nothing was dispatched.`, !!b.temporary);
       if (b.baseline.truncated) return this.h.block(p, 'Google Drive: the pre-dispatch folder listing is incomplete. Nothing was dispatched.');
+      await this.h.readAnswered(p);
       ex0.baseline = b.baseline;
     }
     round.exact = { ...ex0, replyFingerprint: fp, format: ex.format, warnings: ex.warnings };
@@ -695,12 +705,15 @@ export class ExactLoop {
     const latest = (await this.h.repo.detail(p.id))!;
     const after = latest.assignments.filter((a) => a.roundId === round.id);
     if (!after.length || after.some((a) => !resolved(a))) return;
-    const problems = await this.deliveryProblems(p, latest, round);
+    if (this.h.readWaiting(p)) return;
+    const unanswered = new Set<string>();
+    const problems = await this.deliveryProblems(p, latest, round, unanswered);
     round.exact = { ...round.exact!, register: { at: this.h.now(), ok: !problems.length, problems } };
     if (problems.length) {
       await this.h.repo.putRound(round);
-      return this.h.block(p, this.gateMessage(round, problems));
+      return this.h.waitOrBlock(p, this.gateMessage(round, problems), problems.every((x) => unanswered.has(x)));
     }
+    await this.h.readAnswered(p);
     round.state = 'completed';
     round.finishedAt = this.h.now();
     await this.h.repo.putRound(round);
@@ -804,11 +817,13 @@ export class ExactLoop {
         return 'hold';
       }
     }
+    if (this.h.readWaiting(p)) return 'hold';
     const driveProblem = await this.researchDestinationProblem(p, x.researcherId);
     if (driveProblem) {
-      await this.h.block(p, `Google Drive: ${driveProblem} This prompt was not sent.`);
+      await this.h.waitOrBlock(p, `Google Drive: ${driveProblem.message} This prompt was not sent.`, !!driveProblem.temporary);
       return 'hold';
     }
+    await this.h.readAnswered(p);
     x.send = { state: 'intent', turnId: turn.id, fingerprint: fp, ...(x.researcherId && { researcherId: x.researcherId }), at: this.h.now(), count: (rec?.count ?? 0) + 1, ...(rec?.owner && { owner: rec.owner }) };
     a.updatedAt = this.h.now();
     await this.h.repo.putAssignment(a);
@@ -816,21 +831,22 @@ export class ExactLoop {
   }
 
   /** The queue can outlive a folder move, a permission change or a worker restart. */
-  private async researchDestinationProblem(p: LoopProject, researcherId: string | undefined): Promise<string | undefined> {
+  private async researchDestinationProblem(p: LoopProject, researcherId: string | undefined): Promise<{ message: string; temporary?: true } | undefined> {
     try {
       const scope = await this.scope(p);
       const port = this.h.drive(p);
-      if (!scope || !port) return 'Connect read-only Drive access to the authorized research destination.';
+      if (!scope || !port) return { message: 'Connect read-only Drive access to the authorized research destination.' };
       const folder = researcherId && scope.submissionFolders?.[researcherId];
       const otherFolders = Object.entries(scope.submissionFolders ?? {}).filter(([id]) => id !== researcherId).map(([, id]) => id);
-      return await exactFolderScopeProblem(port, {
+      const problem = await exactFolderScopeProblem(port, {
         rootFolderId: scope.rootFolderId,
         submissionFolders: folder ? { [researcherId!]: folder } : undefined,
         excludedFolders: new Set([...(scope.excludedFolders ?? []), ...otherFolders]),
       });
+      return problem ? { message: problem } : undefined;
     } catch (e) {
       const error = toActionError(e);
-      return driveAccessDiagnostic(error.code, error.details, 'The authorized research destination').message;
+      return { message: driveAccessDiagnostic(error.code, error.details, 'The authorized research destination').message, ...(temporaryReadFailure(error) && { temporary: true as const }) };
     }
   }
 
@@ -1060,9 +1076,21 @@ export class ExactLoop {
           a.artifact = { fileId: f.id, name: f.name, mimeType: f.mimeType ?? '', webViewLink: f.webViewLink ?? `https://drive.google.com/file/d/${f.id}/view`, modifiedTime: f.modifiedTime ?? '', method: 'drive_api', content: res.contentChars !== undefined ? 'checked' : 'metadata_only', ...(res.contentChars !== undefined && { contentChars: res.contentChars }), verifiedAt: now, ...(f.parents && { parents: f.parents }) };
           a.exact!.attribution = res.via;
           a.exact!.deliveryFingerprint = res.contentFingerprint;
+          delete a.verification.readOutage;
           this.complete(a);
           await this.h.repo.putAssignment(a);
           await this.h.event(p, 'success', `${who}: document "${f.name}" found and verified in Google Drive (${res.via === 'researcher_folder' ? 'its submission folder' : res.via === 'delivery_marker' ? 'its exact delivery ID' : 'the research folder, by time window'}).`, { session: a.agent, assignmentId: a.id, roundId: a.roundId });
+          continue;
+        }
+        const outage = res.status === 'inaccessible' && res.temporary ? nextReadOutage(a.verification.readOutage, now) : undefined;
+        if (outage) a.verification.readOutage = outage;
+        else delete a.verification.readOutage;
+        if (res.status === 'inaccessible' && outage) {
+          // Google did not answer: nothing is known about the document. Checked again shortly.
+          a.verification.lastMessage = res.message;
+          a.verification.nextAt = Math.min(outage.nextAt, now + this.h.verifyMaxIntervalMs);
+          await this.h.repo.putAssignment(a);
+          if (outage.attempts === 1) await this.h.event(p, 'info', `${who}: ${res.message} Google may be unreachable for a moment; checking again automatically.`, { session: a.agent, assignmentId: a.id, roundId: a.roundId });
           continue;
         }
         if (res.status === 'inaccessible') {
@@ -1128,7 +1156,8 @@ export class ExactLoop {
     return `"${NEXT_MESSAGE}" was not sent: wave ${round.seq} did not pass delivery verification. ${problems.slice(0, 3).join(' ')}${problems.length > 3 ? ` (+${problems.length - 3} more)` : ''} Resume to check again.`;
   }
 
-  private async deliveryProblems(p: LoopProject, detail: LoopProjectDetail, round: LoopRound): Promise<string[]> {
+  /** `unanswered` collects the problems that are only a read Google did not answer. */
+  private async deliveryProblems(p: LoopProject, detail: LoopProjectDetail, round: LoopRound, unanswered: Set<string>): Promise<string[]> {
     const current = detail.assignments.filter((a) => a.roundId === round.id && !a.exact?.skipped);
     const history = detail.assignments.filter((a) => a.exact && a.roundId !== round.id && a.artifact && detail.rounds.some((r) => r.id === a.roundId && r.seq < round.seq && r.state === 'completed'));
     const claimed = await this.h.claimed(p, round.id);
@@ -1155,6 +1184,7 @@ export class ExactLoop {
         const found = markedResults.get(a.id);
         if (!found || found.status !== 'verified' || found.file.id !== a.artifact?.fileId) {
           problems.push(found && found.status !== 'verified' ? found.message : 'The marked delivery has no matching current receipt.');
+          if (found?.status === 'inaccessible' && found.temporary) unanswered.add(found.message);
         }
       }
     }
@@ -1170,6 +1200,7 @@ export class ExactLoop {
       // A read that failed says nothing about the document: what was recorded about it stays.
       if (!c.ok && c.failure) {
         problems.push(c.message);
+        if (c.failure.temporary) unanswered.add(c.message);
         continue;
       }
       const changed = c.ok && !!a.exact.deliveryFingerprint && c.contentFingerprint !== a.exact.deliveryFingerprint;
@@ -1178,11 +1209,11 @@ export class ExactLoop {
       await this.noteDocument(a, reason ? { fileId: file.fileId, reason, ...(changed && { changed: true as const }) } : undefined);
     }
     if (problems.length) return problems;
-    return this.registerProblems(p, registered);
+    return this.registerProblems(p, registered, unanswered);
   }
 
   /** Verify current and historical file IDs in the configured read-only register range. */
-  private async registerProblems(p: LoopProject, expected: ReadonlySet<string>): Promise<string[]> {
+  private async registerProblems(p: LoopProject, expected: ReadonlySet<string>, unanswered: Set<string>): Promise<string[]> {
     const rp = p.orchestration ? await this.h.pool(p) : undefined;
     const reg = rp?.drive.registerSpreadsheetId && rp.drive.registerRange ? { spreadsheetId: rp.drive.registerSpreadsheetId, range: rp.drive.registerRange } : p.config.deliveryGate?.register;
     if (!reg) return [];
@@ -1192,7 +1223,9 @@ export class ExactLoop {
     try {
       rows = await sheets.getValues(reg.spreadsheetId, reg.range);
     } catch (e) {
-      return [`The Master Register could not be read: ${e instanceof Error ? e.message : String(e)}`];
+      const message = `The Master Register could not be read: ${e instanceof Error ? e.message : String(e)}`;
+      if (temporaryReadFailure(toActionError(e))) unanswered.add(message);
+      return [message];
     }
     const [header = [], ...records] = rows.filter((row) => row.some((cell) => cell.trim()));
     if (records.length > REGISTER_MAX_ROWS) return ['The Master Register range exceeds its row limit.'];

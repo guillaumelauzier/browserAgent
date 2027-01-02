@@ -27,6 +27,7 @@ import type { DriveFileMeta, FolderListing } from '../../integrations/google-dri
 import { FOLDER_MIME } from '../../integrations/google-drive/DriveClient';
 import { AgentError, toActionError } from '../../shared/types/results';
 import { driveAccessDiagnostic } from '../loop/driveAccessDiagnostic';
+import { temporaryReadFailure } from '../loop/readOutage';
 import type { AssignmentV2, DeliveryReportV2 } from './assignmentProtocol';
 
 /** Read-only Drive access. `DriveClient` satisfies it. */
@@ -120,7 +121,7 @@ export interface FolderBaseline {
   truncated: boolean;
 }
 
-export type BaselineResult = { ok: true; baseline: FolderBaseline } | { ok: false; reason: InaccessibleReason; message: string };
+export type BaselineResult = { ok: true; baseline: FolderBaseline } | { ok: false; reason: InaccessibleReason; message: string; temporary?: true };
 
 export type InaccessibleReason = 'auth' | 'denied' | 'not_found' | 'error';
 
@@ -144,7 +145,8 @@ export type DeliveryCheck =
   /** Several documents qualify: the owner picks, nothing is guessed. */
   | { status: 'ambiguous'; message: string; candidates: { id: string; name: string }[] }
   | { status: 'rejected'; reason: RejectReason; message: string; fileId?: string }
-  | { status: 'inaccessible'; reason: InaccessibleReason; message: string };
+  /** `temporary`: Google did not answer; the same read may work again by itself (../loop/readOutage.ts). */
+  | { status: 'inaccessible'; reason: InaccessibleReason; message: string; temporary?: true };
 
 export interface VerifyDeliveryInput {
   projectId: string;
@@ -247,22 +249,23 @@ function nameMatches(name: string, a: VerifyDeliveryInput['assignment']): boolea
   return n === normName(a.expectedFile) || new RegExp(`(?<![a-z0-9])${escapeRe(a.assignmentId.toLowerCase())}(?![a-z0-9])`).test(n);
 }
 
-function classify(e: unknown, what: string): { reason: InaccessibleReason; message: string } {
+function classify(e: unknown, what: string): { reason: InaccessibleReason; message: string; temporary?: true } {
   const err = e instanceof AgentError ? e : toActionError(e);
   const { kind, reason } = err.details ?? {};
   // #253/#278: our own fixed, e-mail-free text for a project bound to another account.
   if (err.code === 'AUTH_REQUIRED' && kind === 'account_mismatch') return { reason: 'auth', message: err.message };
   if (err.code === 'AUTH_REQUIRED' && kind === undefined && reason === undefined) return { reason: 'auth', message: 'Connect Google Drive so deliveries can be checked.' };
   const diagnostic = driveAccessDiagnostic(err.code, err.details, what);
-  return { reason: diagnostic.reason === 'missing' ? 'not_found' : diagnostic.reason, message: diagnostic.message };
+  return { reason: diagnostic.reason === 'missing' ? 'not_found' : diagnostic.reason, message: diagnostic.message, ...(temporaryReadFailure(err) && { temporary: true }) };
 }
 
-type Ancestry = { ok: true; chain: string[]; root: string } | { ok: false; trashed?: boolean; inaccessible?: { reason: InaccessibleReason; message: string } };
+type Ancestry = { ok: true; chain: string[]; root: string } | { ok: false; trashed?: boolean; inaccessible?: { reason: InaccessibleReason; message: string; temporary?: true } };
 
 /**
  * Walks a single verified parent chain from `file` until one of `roots` is reached. An
  * ancestor that cannot be read means the ancestry is not proven; an auth
- * failure is reported as inaccessible.
+ * failure and a temporary read failure are reported as inaccessible, so a
+ * document in its place is not taken for a misplaced one.
  */
 export async function walkAncestry(port: Pick<DriveReadPort, 'fileMeta'>, file: Pick<DriveFileMeta, 'parents'>, roots: ReadonlySet<string>, maxDepth: number): Promise<Ancestry> {
   const chain: string[] = [];
@@ -276,7 +279,7 @@ export async function walkAncestry(port: Pick<DriveReadPort, 'fileMeta'>, file: 
       meta = await port.fileMeta(parent);
     } catch (e) {
       const c = classify(e, 'A parent folder');
-      return c.reason === 'auth' ? { ok: false, inaccessible: c } : { ok: false };
+      return c.reason === 'auth' || c.temporary ? { ok: false, inaccessible: c } : { ok: false };
     }
     if (meta.trashed) return { ok: false, trashed: true };
     if (meta.id !== parent || meta.mimeType !== FOLDER_MIME || meta.parents?.length !== 1) return { ok: false };
@@ -529,7 +532,8 @@ export type RecheckResult =
   | { status: 'moved'; message: string }
   | { status: 'changed'; message: string }
   | { status: 'trashed'; message: string }
-  | { status: 'inaccessible'; reason: InaccessibleReason; message: string };
+  /** `temporary`: Google did not answer; the same read may work again by itself (../loop/readOutage.ts). */
+  | { status: 'inaccessible'; reason: InaccessibleReason; message: string; temporary?: true };
 
 /**
  * Re-reads a receipt's file before "Next": it must still be in the same

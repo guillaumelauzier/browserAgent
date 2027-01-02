@@ -221,7 +221,7 @@ export function asVerifyResult(c: DeliveryCheck): VerifyResult & { receipt?: Del
     case 'rejected':
       return { status: 'rejected', message: c.message };
     case 'inaccessible':
-      return { status: 'error', message: c.message, auth: c.reason === 'auth' || c.reason === 'denied' };
+      return { status: 'error', message: c.message, auth: c.reason === 'auth' || c.reason === 'denied', ...(c.temporary && { temporary: true }) };
   }
 }
 

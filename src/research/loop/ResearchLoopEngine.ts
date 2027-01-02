@@ -16,6 +16,7 @@ import { coordinatorReplyCutOff, noteReplyPage, readWaveReply } from './coordina
 import { captureConversationUrl } from '../orchestration/adapters/chatgpt';
 import type { FolderCheck, PublicationVerifier } from './DriveVerifier';
 import { driveAccessDiagnostic } from './driveAccessDiagnostic';
+import { nextReadOutage, temporaryReadFailure } from './readOutage';
 import { baselineFolders, exactFolderScopeProblem } from './exactDelivery';
 import { adaptLegacyRegister, assignmentLabel, deliveryGateProblem, freezeLegacyWave, fromEnvelope, lastFrozenWave, legacyEnvelopeContext, legacyReceipt, legacyRegistry, legacyRoster, legacyWaveInput, receiptOf, requiredLegacyAgents, waveBinding, type LegacyCoordinatorReply } from './legacyPool';
 import { claimedFiles, conversationConflict, redactConversationUrls, redactedConversationUrl } from './isolation';
@@ -1707,13 +1708,15 @@ export class ResearchLoopEngine {
       const open = (await this.blocking(p)).filter((a) => a.roundId !== round.id);
       if (open.length) return this.block(p, `"${NEXT_MESSAGE}" was not sent: ${open.length} earlier assignment(s) have no verified document.`);
       // Delivery gate: the pool's own register gate for linked loops (#38), the #8 gate otherwise. Checked before anything is typed.
+      if (this.readWaiting(p)) return;
       const gate = p.orchestration
         ? await this.waveHold(p, round)
         : localRolloverHolds(p)
           ? `"${NEXT_MESSAGE}" was not sent: a coordinator rollover is in progress. It is sent once the new coordinator is active or the rollover is cancelled.`
           : await this.deliveryGate(p, round.id);
       if (p.orchestration && gate === 'busy') return;
-      if (gate) return this.block(p, gate);
+      if (gate) return typeof gate === 'string' ? this.block(p, gate) : this.waitOrBlock(p, gate.message, true);
+      await this.readAnswered(p);
     }
     await this.stepTurn(p, turn);
     if (turn.state === 'blocked' || turn.state === 'uncertain' || turn.state === 'failed' || turn.state === 'timed_out') return this.coordinatorProblem(p, turn);
@@ -2131,6 +2134,10 @@ export class ResearchLoopEngine {
       }
       a.verification.attempts += 1;
       a.verification.lastAt = this.now();
+      const outage = res.status === 'error' && res.temporary ? nextReadOutage(a.verification.readOutage, this.now()) : undefined;
+      const outageStarts = outage?.attempts === 1;
+      if (outage) a.verification.readOutage = outage;
+      else delete a.verification.readOutage;
       const who = `${SESSION_LABEL[a.agent]} (${a.researchId})`;
       // M03: duplicates, package parts and misplaced files hold the assignment for the owner.
       const prevHold = a.deliveryHold;
@@ -2172,6 +2179,13 @@ export class ResearchLoopEngine {
         continue;
       }
       a.verification.lastMessage = res.message;
+      if (res.status === 'error' && outage) {
+        // Google did not answer: nothing is known about the document. Checked again shortly; the other assignments go on.
+        a.verification.nextAt = Math.min(outage.nextAt, this.now() + this.t.verifyMaxIntervalMs);
+        await this.d.repo.putAssignment(a);
+        if (outageStarts) await this.event(p, 'info', `${who}: ${res.message} Google may be unreachable for a moment; checking again automatically.`, { session: a.agent, assignmentId: a.id });
+        return false;
+      }
       if (res.status === 'error') {
         a.verification.nextAt = this.now() + this.t.verifyMaxIntervalMs;
         await this.d.repo.putAssignment(a);
@@ -3013,6 +3027,9 @@ export class ResearchLoopEngine {
       afterRound: (p) => this.afterRound(p),
       event: (p, level, message, extra) => this.event(p, level, message, extra),
       block: (p, reason) => this.block(p, reason),
+      waitOrBlock: (p, reason, temporary) => this.waitOrBlock(p, reason, temporary),
+      readWaiting: (p) => this.readWaiting(p),
+      readAnswered: (p) => this.readAnswered(p),
       save: (p) => this.save(p),
       notify: (p, message) => this.d.notify?.(p, message),
       pool: async (p) => (p.orchestration ? this.pool(p) : undefined),
@@ -3502,8 +3519,8 @@ export class ResearchLoopEngine {
     return `${nonceLine(nonce)}\n${briefing(await briefingPromptVersion(o, rp, this.now()), rp, roster, [])}\n\n${next}`;
   }
 
-  /** Why the v2 "Next" must wait, or undefined. */
-  private async waveHold(p: LoopProject, round: LoopRound): Promise<string | undefined> {
+  /** Why the v2 "Next" must wait, or undefined. `temporary`: only because Google did not answer a read. */
+  private async waveHold(p: LoopProject, round: LoopRound): Promise<string | { message: string; temporary: true } | undefined> {
     const rp = await this.pool(p);
     if (await this.d.orchestration?.rollover?.isFrozen(rp.id)) return `"${NEXT_MESSAGE}" was not sent: a coordinator rollover is in progress. It is sent once the new coordinator is activated or the rollover is rolled back.`;
     const detail = (await this.d.repo.detail(p.id, 0))!;
@@ -3521,8 +3538,9 @@ export class ResearchLoopEngine {
       const gate = await this.readPoolRegister(p, rp, wave.waveId, mine);
       wave.gate = { open: gate.open, at: this.now(), problems: gate.problems.map((problem) => problem.message) };
       await this.d.repo.putRound(previous);
-      if (!gate.open) return `"${NEXT_MESSAGE}" was not sent: wave ${wave.waveId} could not be reconciled in Drive and the register. ${wave.gate.problems.slice(0, 3).join(' ')} Restore the verified delivery or correct the register, then select Resume.`;
-      return undefined;
+      if (gate.open) return undefined;
+      const message = `"${NEXT_MESSAGE}" was not sent: wave ${wave.waveId} could not be reconciled in Drive and the register. ${wave.gate.problems.slice(0, 3).join(' ')} Restore the verified delivery or correct the register, then select Resume.`;
+      return onlyTemporary(gate) ? { message, temporary: true } : message;
     } finally {
       pass?.end();
     }
@@ -3567,6 +3585,7 @@ export class ResearchLoopEngine {
     }
     // Drive before dispatch (#37): a document that already existed never counts as delivered.
     if (!wave.baseline) {
+      if (this.readWaiting(p)) return;
       // Linked loops: the project's account binding is checked first, so nothing is read under another account.
       const held = await this.accountHold(p, rp.id);
       if (held === 'busy') return; // the hub's queue is full: the reply is read again on the next step
@@ -3577,11 +3596,12 @@ export class ResearchLoopEngine {
       } catch (e) {
         const error = toActionError(e);
         const diagnostic = driveAccessDiagnostic(error.code, error.details, 'The Google Drive project folder');
-        return this.block(p, `Google Drive: ${diagnostic.message} Nothing was dispatched.`);
+        return this.waitOrBlock(p, `Google Drive: ${diagnostic.message} Nothing was dispatched.`, temporaryReadFailure(error));
       }
       const b = await baselineFolder(o.drive, [rp.drive.folderId!], this.now());
-      if (!b.ok) return this.block(p, `Google Drive: ${b.message} Nothing was dispatched.`);
+      if (!b.ok) return this.waitOrBlock(p, `Google Drive: ${b.message} Nothing was dispatched.`, !!b.temporary);
       if (b.baseline.truncated) return this.block(p, 'Google Drive: the pre-dispatch folder listing is incomplete. Nothing was dispatched.');
+      await this.readAnswered(p);
       wave.baseline = b.baseline;
     }
     wave.waveId = env.waveId;
@@ -3949,6 +3969,7 @@ export class ResearchLoopEngine {
 
   /** The master register gate (#38), read-only. Open: the round is complete. Closed: "Next" waits for the owner. */
   private async runGate(p: LoopProject, round: LoopRound): Promise<void> {
+    if (this.readWaiting(p)) return;
     const rp = await this.pool(p);
     // Linked loops: the gate's reads share one verification pass (#174), dropped when the gate ends.
     const pass = p.orchestration ? this.d.verification?.beginPass?.(rp.id) : undefined;
@@ -3985,8 +4006,9 @@ export class ResearchLoopEngine {
     if (!g.open) {
       await this.d.repo.putRound(round);
       const first = wave.gate.problems.slice(0, 3).join(' ');
-      return this.block(p, `The master register does not record wave ${wave.waveId} yet: ${first}${wave.gate.problems.length > 3 ? ` (+${wave.gate.problems.length - 3} more)` : ''} "${NEXT_MESSAGE}" stays blocked. Fix the register or ask the coordinator, then resume to check again.`);
+      return this.waitOrBlock(p, `The master register does not record wave ${wave.waveId} yet: ${first}${wave.gate.problems.length > 3 ? ` (+${wave.gate.problems.length - 3} more)` : ''} "${NEXT_MESSAGE}" stays blocked. Fix the register or ask the coordinator, then resume to check again.`, onlyTemporary(g));
     }
+    delete p.readOutage;
     p.orchestration!.registerSnapshot = g.snapshot;
     round.state = 'completed';
     round.finishedAt = this.now();
@@ -4149,7 +4171,28 @@ export class ResearchLoopEngine {
     });
   }
 
+  /** Whether a gate's Google reads failed a moment ago and the next attempt is not due yet. */
+  private readWaiting(p: LoopProject): boolean {
+    return !!p.readOutage && this.now() < p.readOutage.nextAt;
+  }
+
+  private async readAnswered(p: LoopProject): Promise<void> {
+    if (!p.readOutage) return;
+    delete p.readOutage;
+    await this.save(p);
+  }
+
+  /** A temporary Google read failure waits and is read again (./readOutage.ts); anything else, or one that lasts, asks the owner. Nothing advances either way. */
+  private async waitOrBlock(p: LoopProject, reason: string, temporary: boolean): Promise<void> {
+    const outage = temporary ? nextReadOutage(p.readOutage, this.now()) : undefined;
+    if (!outage) return this.block(p, reason);
+    p.readOutage = outage;
+    await this.save(p);
+    if (outage.attempts === 1) await this.event(p, 'info', `Google did not answer a check. Nothing is sent meanwhile; it is checked again automatically.`);
+  }
+
   private async block(p: LoopProject, reason: string): Promise<void> {
+    delete p.readOutage;
     const changed = p.blockedReason !== reason || p.status !== 'awaiting_user';
     p.status = 'awaiting_user';
     p.blockedReason = reason;
@@ -4377,12 +4420,18 @@ function describeBrowserError(e: unknown): string {
   }
 }
 
+/** A closed gate whose every problem is a read Google did not answer. */
+function onlyTemporary(g: GateResult): boolean {
+  return !g.open && g.problems.length > 0 && g.problems.every((x) => x.temporary);
+}
+
 function nextAction(d: LoopProjectDetail): string {
   const p = d.project;
   if (p.status === 'completed') return 'Research completed.';
   if (p.status === 'stopped') return 'Stopped.';
   if (p.status === 'paused') return p.blockedReason ? `Paused: ${p.blockedReason}` : 'Paused.';
   if (p.blockedReason) return p.blockedReason;
+  if (p.readOutage) return 'Waiting for Google to answer a check. It is repeated automatically.';
   switch (p.phase) {
     case 'configured':
       return 'Initialize the project.';

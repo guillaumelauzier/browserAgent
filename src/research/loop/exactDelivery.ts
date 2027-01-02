@@ -31,6 +31,7 @@
 import { FOLDER_MIME, type DriveFileMeta } from '../../integrations/google-drive/DriveClient';
 import { RECEIPT_LIMITS, findSections, fingerprint, listFolderComplete, revisionKey, walkAncestry, type DriveReadPort, type FolderBaseline } from '../orchestration/deliveryReceipt';
 import { driveAccessDiagnostic } from './driveAccessDiagnostic';
+import { temporaryReadFailure } from './readOutage';
 import { AgentError, toActionError } from '../../shared/types/results';
 import type { DeliveryVerificationPolicy } from '../verification/projectProfile';
 
@@ -118,7 +119,7 @@ export type ExactAttribution =
   | { status: 'verified'; file: DriveFileMeta; via: 'researcher_folder' | 'root_time_window' | 'delivery_marker'; folderId: string; contentChars?: number; contentFingerprint?: string; notes: string[] }
   | { status: 'missing'; message: string }
   | { status: 'ambiguous'; message: string; candidates: { id: string; name: string; link?: string }[] }
-  | { status: 'inaccessible'; message: string; auth: boolean };
+  | { status: 'inaccessible'; message: string; auth: boolean; temporary?: true };
 
 export const EXACT_DELIVERY_LIMITS = {
   /** Drive writes can land a little after the research reply finished. */
@@ -168,7 +169,7 @@ async function listTree(port: DriveReadPort, scope: ExactDeliveryScope, folderId
 function accessError(e: unknown): Extract<ExactAttribution, { status: 'inaccessible' }> {
   const err = toActionError(e);
   const diagnostic = driveAccessDiagnostic(err.code, err.details, 'The Google Drive document');
-  return { status: 'inaccessible', message: `Google Drive could not be read. ${diagnostic.message}`, auth: diagnostic.reason === 'auth' || err.code === 'PERMISSION_REQUIRED' };
+  return { status: 'inaccessible', message: `Google Drive could not be read. ${diagnostic.message}`, auth: diagnostic.reason === 'auth' || err.code === 'PERMISSION_REQUIRED', ...(temporaryReadFailure(err) && { temporary: true }) };
 }
 
 /**
@@ -280,7 +281,7 @@ export async function attributeDeliveries(
       if (overlap?.ok) {
         out.set(o.assignmentId, { status: 'ambiguous', message: 'A new document is inside more than one outstanding researcher\'s submission scope. Confirm its assignment or use distinct submission folders or exact delivery IDs.', candidates: candidatesOf(files) });
       } else if (overlap && !overlap.ok && overlap.inaccessible) {
-        out.set(o.assignmentId, { status: 'inaccessible', message: 'Google Drive could not verify the competing submission folder.', auth: overlap.inaccessible.reason === 'auth' });
+        out.set(o.assignmentId, { status: 'inaccessible', message: 'Google Drive could not verify the competing submission folder.', auth: overlap.inaccessible.reason === 'auth', ...(overlap.inaccessible.temporary && { temporary: true }) });
       } else out.set(o.assignmentId, await verify(file, o, 'researcher_folder'));
     }
   }
