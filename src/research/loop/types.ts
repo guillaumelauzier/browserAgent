@@ -382,6 +382,8 @@ export interface ChatTurn {
   baseline?: TurnBaseline;
   /** Completion detection: hash of the last reply text seen, and since when it is unchanged. */
   poll?: { hash: string; since: number; length: number };
+  /** Researchers: when the page last showed something new, and whether the owner was told it stopped (./stall.ts). */
+  watch?: import('./stall').ReplyWatch;
   reply?: string;
   /**
    * M03: Google Docs/Drive anchors of the latest response, when the page

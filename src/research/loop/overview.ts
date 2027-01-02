@@ -33,6 +33,8 @@ export interface ResearcherOverview {
   leaseExpiresAt?: number;
   /** Why it is blocked, when it is (bounded, links removed). */
   problem?: string;
+  /** It is writing, but its page has shown nothing new since then (./stall.ts). A warning, not a block. */
+  quietSince?: number;
 }
 
 export type ApprovalKind = 'awaiting_user' | 'session_attention' | 'uncertain_turn' | 'proposed_config' | 'rollover_approval' | 'plan_approval' | 'provider_confirmation';
@@ -165,6 +167,7 @@ export function deriveResearchers(d: LoopProjectDetail, now: number, pool?: Regi
         out.status = 'blocked';
         if (turn.error) out.problem = safeText(turn.error)!;
       } else if (out.status === 'blocked' && a?.error) out.problem = safeText(a.error)!;
+      if (out.status === 'writing' && turn?.watch?.stalledAt !== undefined) out.quietSince = turn.watch.at;
       const key = r.conversationKey || a?.v2?.conversationKey || conversationKeyOf(turn?.url);
       const cd = key && ctx.scheduler ? activeCooldown(ctx.scheduler, key, r.provider, now) : undefined;
       if (cd) {
@@ -185,6 +188,7 @@ export function deriveResearchers(d: LoopProjectDetail, now: number, pool?: Regi
       out.status = 'blocked';
       if (turn.error) out.problem = safeText(turn.error)!;
     } else if (out.status === 'blocked' && a?.error) out.problem = safeText(a.error)!;
+    if (out.status === 'writing' && turn?.watch?.stalledAt !== undefined && (!a || a.turnIds.includes(turn.id))) out.quietSince = turn.watch.at;
     const quota = capability(p, k, 'quota');
     if (quota.state === 'blocked' && quota.until && quota.until > now) {
       out.cooldownUntil = quota.until;

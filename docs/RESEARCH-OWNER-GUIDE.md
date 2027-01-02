@@ -178,6 +178,8 @@ The loop **holds** and waits for you, with the reason on the dashboard and a "!"
 - **Gemini shows a deep-research plan**: approve it yourself in the tab. The loop never clicks it;
 - **the coordinator's conversation is full**: the loop proposes a rollover (section 10).
 
+**A researcher that stops writing.** When a researcher's page shows no new text for 15 minutes (30 during deep research), the timeline warns you once and the Control centre shows "no new text since". The loop keeps waiting, sends nothing again, and lets the other researchers finish. Look at the conversation: if it is stuck, deal with it there yourself. The response time limit still decides when the loop stops waiting.
+
 **Pause**, **Stop** and **Emergency stop** (every loop) are always available. Stopping gives leases and scheduler slots back. Work already running on a site continues there.
 
 #### Provider confirmations (Perplexity, Milestone 03)
