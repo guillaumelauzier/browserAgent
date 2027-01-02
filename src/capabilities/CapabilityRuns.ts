@@ -6,7 +6,7 @@
  * what was stored at the review. A plan is started at most once, so a second
  * click, a second panel or a repeated message gets the run that exists.
  */
-import type { ActiveProject, ProjectService } from '../projects/ProjectService';
+import { scopeError, type ActiveProject, type ProjectService } from '../projects/ProjectService';
 import type { ProjectRunRef, RunPlan } from '../projects/types';
 import { ItemRun, type ItemContext as RecoveryContext, type ItemRecord, type RecoveryItem, type RecoveryPlan, type RecoveryRepository } from '../recovery';
 import { buildSnapshot, type FindingSnapshot } from '../qa/findings/group';
@@ -18,14 +18,14 @@ import { promptFingerprint } from '../research/loop/dispatch';
 import { AgentError } from '../shared/types/results';
 import { MAX_GOAL, parseGoal } from './goal';
 import type { CapabilityStore, RunMeta } from './store';
-import { CAPABILITY_IDS, CAPABILITY_LABELS, isCapabilityId, type Availability, type Capability, type CapabilityId, type CapabilityItem, type CapabilityOverview, type CapabilityReview, type CapabilityRunView, type GoalReading } from './types';
+import { CAPABILITY_IDS, CAPABILITY_LABELS, isCapabilityId, type AnyCapability, type Availability, type Capability, type CapabilityId, type CapabilityItem, type CapabilityOverview, type CapabilityReview, type CapabilityRunView, type GoalReading, type RecordCapability } from './types';
 import { reportFacts } from './report';
-import { observationsOf, runView, type ItemResult } from './view';
+import { observationsOf, preparedView, runView, type ItemResult } from './view';
 
 export interface CapabilityRunsDeps {
   projects: Pick<ProjectService, 'list' | 'resolveActive' | 'preview' | 'approve' | 'start' | 'end' | 'plans' | 'covers'>;
   /** Features with a working adapter. Any other id is shown as unavailable. */
-  capabilities: readonly Capability[];
+  capabilities: readonly AnyCapability[];
   store: CapabilityStore;
   repo: RecoveryRepository;
   /** Unique per worker instance. */
@@ -81,6 +81,12 @@ const state = (message: string) => new AgentError('INVALID_STATE', message, fals
 const ownerOf = (m: RunMeta): MapOwner => ({ projectId: m.projectId, environmentId: m.environmentId, ...(m.roleId !== undefined && { roleId: m.roleId }) });
 /** Tabs and results stay inside one run: the project guard ties a tab to it. */
 const accessOf = (m: RunMeta): RunAccess<CapabilityItem> => ({ scope: { projectId: m.projectId, environmentId: m.environmentId, account: m.roleId ?? '', run: m.planId }, grant: m.planId });
+
+const SOURCE_CHANGED = 'The records this run works on were changed after the review. Review the run again.';
+/** The parts that only features for pages have. */
+const pages = (c: AnyCapability | undefined): Capability | undefined => (c && !c.records ? c : undefined);
+/** The run needs the tab the owner chose. */
+const ownersTab = (m: RunMeta): boolean => !m.background && !m.source;
 
 interface Live {
   run: ItemRun<CapabilityItem>;
@@ -152,7 +158,7 @@ export class CapabilityRuns {
       await this.d.repo.delete(id, this.now()).catch(() => false);
       for (const c of this.d.capabilities) await c.forget?.(id).catch(() => undefined);
     }
-    const [s, capabilities] = await Promise.all([this.d.store.read(), Promise.all(CAPABILITY_IDS.map(async (id) => ({ id, label: CAPABILITY_LABELS[id], description: this.find(id)?.description ?? '', availability: await this.availability(id) })))]);
+    const [s, capabilities] = await Promise.all([this.d.store.read(), Promise.all(CAPABILITY_IDS.map(async (id) => ({ id, label: CAPABILITY_LABELS[id], description: this.find(id)?.description ?? '', availability: await this.availability(id), ...(this.find(id)?.records && { records: true as const }) })))]);
     return {
       capabilities,
       saved: projects.flatMap((p) => s.saved[p.id] ?? []),
@@ -182,37 +188,40 @@ export class CapabilityRuns {
   async review(input: ReviewInput): Promise<CapabilityReview> {
     const c = await this.usable(input.capability);
     const settings = this.settings(c, input.settings);
-    const background = c.background?.(settings) === true;
+    const background = pages(c)?.background?.(settings) === true;
     if (background && !this.scheduler) throw state('Background tabs are not available.');
-    const preview = await this.d.projects.preview({ projectId: input.projectId, environmentId: input.environmentId, ...(input.roleId !== undefined && { roleId: input.roleId }), startUrls: input.startUrls, actions: [...c.actions, ...(c.moreActions?.(settings) ?? [])], useModel: false });
+    const preview = await this.d.projects.preview({ projectId: input.projectId, environmentId: input.environmentId, ...(input.roleId !== undefined && { roleId: input.roleId }), startUrls: input.startUrls, actions: [...c.actions, ...(pages(c)?.moreActions?.(settings) ?? [])], useModel: false });
+    const source = await c.records?.source(settings);
     const { plan } = preview;
     const projectKey = await this.d.store.projectKey(plan.projectId);
     await this.d.store.update((s) => {
       s.runs.push({
         planId: plan.id, digest: plan.digest, projectId: plan.projectId, projectName: preview.projectName, environmentId: plan.environmentId, environmentLabel: preview.environment.label, ...(plan.roleId !== undefined && { roleId: plan.roleId }),
-        capability: c.id, settings, startUrls: plan.startUrls, evidenceRunId: crypto.randomUUID(), projectKey, createdAt: this.now(), activeMs: 0, ...(background && { background }),
+        capability: c.id, settings, startUrls: plan.startUrls, evidenceRunId: crypto.randomUUID(), projectKey, createdAt: this.now(), activeMs: 0, ...(background && { background }), ...(source && { source }),
       });
       s.saved[plan.projectId] = [...(s.saved[plan.projectId] ?? []).filter((x) => x.capability !== c.id), { projectId: plan.projectId, capability: c.id, environmentId: plan.environmentId, ...(plan.roleId !== undefined && { roleId: plan.roleId }), startUrls: input.startUrls as string[], settings }];
     });
-    return { preview, capability: c.id, plan: c.plan(settings) };
+    return { preview, capability: c.id, plan: c.plan(settings), ...(source && { source: source.label }) };
   }
 
-  /** Approves and starts what was reviewed, on this tab; a background run leaves that tab alone. Returns as soon as the run is recorded. */
-  start(ref: ProjectRunRef, tabId: number): Promise<CapabilityRunView> {
+  /** Approves and starts what was reviewed, on this tab; a background run and work on records take no tab. Returns as soon as the run is recorded. */
+  start(ref: ProjectRunRef, tabId?: number): Promise<CapabilityRunView> {
     return this.exclusive(async () => {
       const meta = (await this.d.store.read()).runs.find((r) => r.planId === ref.planId);
       if (!meta) throw new AgentError('NOT_FOUND', 'This run was not reviewed here. Review it again.', false);
       if (meta.digest !== ref.digest) throw new AgentError('APPROVAL_STALE', 'This is not the plan that was reviewed. Review it again.', false);
       if (meta.startedAt !== undefined) return this.view(meta);
       const c = await this.usable(meta.capability);
-      this.settings(c, meta.settings);
+      const settings = this.settings(c, meta.settings);
+      if (meta.source && (await c.records?.source(settings))?.key !== meta.source.key) throw new AgentError('APPROVAL_STALE', SOURCE_CHANGED, false);
+      if (ownersTab(meta) && tabId === undefined) throw invalid('Choose the tab to run in.');
       return this.take(async () => {
         const plan = (await this.d.projects.plans(meta.projectId)).find((p) => p.id === ref.planId);
         let running = plan;
         if (running?.status !== 'running') {
           // Approved but not started: an earlier try on a wrong tab.
           if (plan?.status !== 'approved') await this.d.projects.approve(ref, false);
-          running = await this.d.projects.start(ref, meta.background ? undefined : tabId);
+          running = await this.d.projects.start(ref, ownersTab(meta) ? tabId : undefined);
         }
         const started = await this.recordStarted(meta, running);
         if (!started) throw state('The starting tab or browser session is gone. Review the run again.');
@@ -344,11 +353,11 @@ export class CapabilityRuns {
     const session = await this.d.browserSession();
     const tabId = plan.tabIds[0];
     if (plan.digest !== meta.digest || plan.browserSession !== undefined && plan.browserSession !== session ||
-        !meta.background && (tabId === undefined || plan.tabIds.length !== 1)) {
+        ownersTab(meta) && (tabId === undefined || plan.tabIds.length !== 1)) {
       await this.d.projects.end(plan.id, 'cancelled');
       return undefined;
     }
-    const where = meta.background ? { browserSession: session } : { tabId: tabId! };
+    const where = ownersTab(meta) ? { tabId: tabId! } : { browserSession: session };
     return this.d.store.patch(meta.planId, (m) => Object.assign(m, { startedAt: plan.startedAt ?? this.now(), ...where }));
   }
 
@@ -400,19 +409,31 @@ export class CapabilityRuns {
     return opened.run;
   }
 
-  private async item(c: Capability, settings: unknown, meta: RunMeta, run: ProjectRunRef, item: RecoveryItem<CapabilityItem>, ctx: RecoveryContext, tab: () => Promise<number>): Promise<ItemResult> {
+  private async item(c: AnyCapability, settings: unknown, meta: RunMeta, run: ProjectRunRef, item: RecoveryItem<CapabilityItem>, ctx: RecoveryContext, tab: () => Promise<number>): Promise<ItemResult> {
     try {
+      if (c.records) return await this.prepare(c, settings, meta, run, ctx.signal);
       const tabId = await tab();
       return await c.runItem(item.payload, settings, { run, evidence: { projectKey: meta.projectKey, runId: meta.evidenceRunId }, tabId, background: meta.background === true, signal: ctx.signal, owner: ownerOf(meta), progress: () => this.show(meta.planId) });
     } catch (e) {
       // A background tab that was closed costs only its own page, which is tried again in another one.
       if (meta.background && e instanceof AgentError && e.details?.['scopeCode'] === 'TAB_NOT_IN_RUN') throw new AgentError('TAB_NOT_FOUND', 'The background tab was closed.', true);
-      const tabGone = !meta.background && e instanceof AgentError && e.code === 'TAB_NOT_FOUND';
-      const over = e instanceof AgentError && (tabGone || RUN_IS_OVER.has(String(e.details?.['scopeCode'])));
+      const tabGone = ownersTab(meta) && e instanceof AgentError && e.code === 'TAB_NOT_FOUND';
+      const over = e instanceof AgentError && (tabGone || (meta.source !== undefined && e.code === 'APPROVAL_STALE') || RUN_IS_OVER.has(String(e.details?.['scopeCode'])));
       // Not awaited: stopping waits for this item to end.
       if (over) void this.stop(meta.planId, tabGone ? 'The tab of this run was closed.' : e.message).catch(() => undefined);
       throw e;
     }
+  }
+
+  /** Work on records. No page guard sees it, so the approved plan is checked here. */
+  private async prepare(c: RecordCapability, settings: unknown, meta: RunMeta, run: ProjectRunRef, signal: AbortSignal): Promise<ItemResult> {
+    const may = await this.d.projects.covers(run, meta.startUrls[0]!);
+    if (!may.ok) throw scopeError(may);
+    const reviewed = meta.source?.key;
+    if (reviewed === undefined || (await c.records.source(settings)).key !== reviewed) throw new AgentError('APPROVAL_STALE', SOURCE_CHANGED, false);
+    signal.throwIfAborted();
+    const { counts } = await c.records.prepare(settings, { signal, source: reviewed });
+    return { observations: [], leftOut: 0, counts };
   }
 
   /** Never rejects. */
@@ -476,7 +497,7 @@ export class CapabilityRuns {
   /** Before the end is noted, so that a worker stopped in between does it again. */
   private async saveReport(planId: string): Promise<void> {
     const meta = await this.meta(planId, false);
-    const kind = this.find(meta.capability)?.report;
+    const kind = pages(this.find(meta.capability))?.report;
     if (!kind || !this.d.saveReport || meta.report) return;
     const stored = await this.d.repo.load(planId);
     if (!stored?.items.some((i) => i.state === 'confirmed')) return;
@@ -507,8 +528,8 @@ export class CapabilityRuns {
 
   private plan(meta: RunMeta, settings: unknown): RecoveryPlan<CapabilityItem> {
     const item = (payload: CapabilityItem): RecoveryItem<CapabilityItem> => ({ id: payload.id, kind: 'read', destination: payload.url, contentDigest: promptFingerprint(JSON.stringify([meta.capability, settings, ...(payload.urls ?? [payload.url])])), payload });
-    const items = this.find(meta.capability)?.oneItem
-      ? [item({ id: 'site-1', url: meta.startUrls[0]!, urls: meta.startUrls })]
+    const items = meta.source ? [item({ id: 'records-1', url: meta.startUrls[0]! })]
+      : pages(this.find(meta.capability))?.oneItem ? [item({ id: 'site-1', url: meta.startUrls[0]!, urls: meta.startUrls })]
       : meta.startUrls.map((url, i) => item({ id: `page-${i + 1}`, url }));
     return { runId: meta.planId, projectId: meta.projectId, revision: meta.digest, account: ACCOUNT, items };
   }
@@ -538,7 +559,7 @@ export class CapabilityRuns {
   private async view(meta: RunMeta, all?: readonly RunMeta[]): Promise<CapabilityRunView> {
     const runs = all ?? (await this.d.store.read()).runs;
     const before = runs
-      .filter((r) => r.planId !== meta.planId && r.projectId === meta.projectId && r.environmentId === meta.environmentId && r.roleId === meta.roleId && r.background === meta.background && r.capability === meta.capability && r.endedAt !== undefined && r.startedAt! < meta.startedAt!)
+      .filter((r) => r.planId !== meta.planId && r.projectId === meta.projectId && r.environmentId === meta.environmentId && r.roleId === meta.roleId && r.background === meta.background && r.capability === meta.capability && r.source?.key === meta.source?.key && r.endedAt !== undefined && r.startedAt! < meta.startedAt!)
       .sort((a, b) => b.startedAt! - a.startedAt!);
     let previous: { meta: RunMeta; items: readonly ItemRecord[] } | undefined;
     for (const m of before) {
@@ -549,8 +570,11 @@ export class CapabilityRuns {
     }
     const c = this.find(meta.capability);
     const parsed = c?.parseSettings(meta.settings);
-    const v = await runView(meta, await this.d.repo.load(meta.planId), c && parsed?.ok ? c.itemMs(parsed.settings) : 0, this.now(), previous);
-    const map = c?.mapOf && parsed?.ok ? await c.mapOf(meta.planId, parsed.settings, ownerOf(meta)) : undefined;
+    const stored = await this.d.repo.load(meta.planId);
+    const v = await runView(meta, stored, c && parsed?.ok ? c.itemMs(parsed.settings) : 0, this.now(), previous);
+    if (meta.source) v.prepared = { ...preparedView(meta.source.label, stored?.items ?? [], previous?.items), ...(c?.records && { open: c.records.open }) };
+    const mapper = pages(c);
+    const map = mapper?.mapOf && parsed?.ok ? await mapper.mapOf(meta.planId, parsed.settings, ownerOf(meta)) : undefined;
     if (map) v.map = map;
     const busy = this.yielding.get(meta.planId);
     return busy ? { ...v, status: 'waiting', message: busy, nextAttemptAt: this.wakes.get(meta.planId)! } : v;
@@ -573,7 +597,7 @@ export class CapabilityRuns {
     return m;
   }
 
-  private find(id: CapabilityId): Capability | undefined {
+  private find(id: CapabilityId): AnyCapability | undefined {
     return this.d.capabilities.find((c) => c.id === id);
   }
 
@@ -581,14 +605,14 @@ export class CapabilityRuns {
     return (await this.find(id)?.availability()) ?? NOT_INSTALLED;
   }
 
-  private async usable(id: unknown): Promise<Capability> {
+  private async usable(id: unknown): Promise<AnyCapability> {
     if (!isCapabilityId(id)) throw invalid('Unknown kind of run.');
     const a = await this.availability(id);
     if (!a.ok) throw state(`${CAPABILITY_LABELS[id]}: ${a.message}`);
     return this.find(id)!;
   }
 
-  private settings(c: Capability, input: unknown): unknown {
+  private settings(c: AnyCapability, input: unknown): unknown {
     const r = c.parseSettings(input);
     if (!r.ok) throw invalid(r.errors.join(' '));
     return r.settings;

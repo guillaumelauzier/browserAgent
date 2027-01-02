@@ -5,7 +5,7 @@
  */
 import { newProjectKey } from '../qa/findings/contract';
 import type { KeyValueArea } from '../storage/settings/SettingsStore';
-import { isCapabilityId, type CapabilityId, type SavedSetup } from './types';
+import { isCapabilityId, type CapabilityId, type RecordSource, type SavedSetup } from './types';
 
 export interface RunMeta {
   planId: string;
@@ -28,7 +28,9 @@ export interface RunMeta {
   /** Absent when the run opens its own background tabs. */
   tabId?: number;
   background?: true;
-  /** Browser session a background run was started in. */
+  /** Work on records: what was reviewed. It has no tab. */
+  source?: RecordSource;
+  /** Browser session a run without the owner's tab was started in. */
   browserSession?: string;
   endedAt?: number;
   /** Why it was stopped, when the run itself does not say. */
