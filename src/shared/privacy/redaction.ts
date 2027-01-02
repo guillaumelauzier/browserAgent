@@ -40,10 +40,22 @@ export type PrivateKind =
   | 'configured-url';
 
 const HOST_RE = String.raw`(?:chatgpt\.com|chat\.openai\.com|perplexity\.ai|gemini\.google\.com|grok\.com|x\.com|deepseek\.com|claude\.ai|drive\.google\.com|docs\.google\.com|linkedin\.com|sheets\.googleapis\.com|googleapis\.com)`;
+/**
+ * A separator as it is written in an address, or as it looks once the address was put inside another
+ * one or inside JSON text: `/`, `\/`, `%2F`, `%252F`. A link in a redirect parameter or in a logged
+ * request body is the same private link.
+ */
+const SLASH = String.raw`(?:\\*\/|%(?:25)*2F)`;
+const COLON = String.raw`(?::|%(?:25)*3A)`;
 /** A private-host URL, with or without scheme/subdomain; the path is optional (a bare origin is not private). */
-const PRIVATE_URL_RE = new RegExp(String.raw`(?:https?:\/\/)?(?:[a-z0-9-]+\.)*${HOST_RE}(?::\d+)?(\/[^\s"'<>\`)\]]*)?`, 'gi');
-/** A Drive-like id after a folder/file/spreadsheet key: `folderId=1AbC…`, `"registerSpreadsheetId": "…"`. */
-const DRIVE_ID_RE = /\b((?:drive[_-]?)?(?:folder|file|spreadsheet|sheet|document|doc|register[_-]?spreadsheet|library[_-]?folder)[_-]?ids?)("?\s*[:=]\s*["']?)([A-Za-z0-9_-]{10,200})/gi;
+const PRIVATE_URL_RE = new RegExp(String.raw`(?:https?${COLON}${SLASH}{2})?(?:[a-z0-9-]+\.)*${HOST_RE}\.?(?:${COLON}\d+)?(${SLASH}[^\s"'<>\`)\]]*)?`, 'gi');
+/** Sentence punctuation, or the backslash of an escaped quote, after a link: not part of it. */
+const TAIL_RE = /[.,;:!?\\]+$/;
+/** An address as `classifyPrivateUrl` reads it: escaped and percent-encoded separators written plainly. */
+const plainUrl = (url: string) =>
+  url.replace(/\\+\//g, '/').replace(/%(?:25)*(2F|3A|3F|3D|26|23)/gi, (_m: string, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+/** A Drive-like id after a folder/file/spreadsheet key: `folderId=1AbC…`, `"registerSpreadsheetId": "…"`, also in escaped or encoded text. */
+const DRIVE_ID_RE = /\b((?:drive[_-]?)?(?:folder|file|spreadsheet|sheet|document|doc|register[_-]?spreadsheet|library[_-]?folder)[_-]?ids?)((?:\\*["'])?\s*(?:[:=]|%(?:25)*3[AD])\s*(?:\\*["'])?)([A-Za-z0-9_-]{10,200})/gi;
 
 /**
  * Conversation addresses the owner configured on a `custom` platform (#44 C1).
@@ -68,9 +80,17 @@ export function rememberConfiguredUrl(url: string | undefined): void {
   const rest = path || (u.search || u.hash ? `/${u.search}${u.hash}` : '');
   if (!u.host || !rest || configuredUrls.has(u.host + rest)) return;
   configuredUrls.add(u.host + rest);
-  const alternatives = [...configuredUrls].sort((a, b) => b.length - a.length).map((s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'));
+  const encoded = (c: string) => `(?:${c === '/' ? String.raw`\\*\/` : `\\${c}`}|%(?:25)*${c.charCodeAt(0).toString(16)})`;
+  const alternatives = [...configuredUrls]
+    .sort((a, b) => b.length - a.length)
+    .map((s) => {
+      const host = s.slice(0, s.indexOf('/'));
+      const escape = (t: string) => t.replace(/[.*+^${}()|[\]\\]/g, '\\$&').replace(/[/?#=&:]/g, encoded);
+      const [, name, port] = /^(.*?)(:\d+)?$/.exec(host)!; // the optional dot of "chat.example.:8443" is before the port
+      return `${escape(name!)}\\.?${escape((port ?? '') + s.slice(host.length))}`;
+    });
   // A whole address: not a longer host before it, nor a longer path segment after it.
-  configuredRe = new RegExp(String.raw`(?:https?:\/\/)?(?<![A-Za-z0-9.-])(?:${alternatives.join('|')})(?![A-Za-z0-9_~%-])(?:[/?#&][^\s"'<>\`)\]]*)?`, 'gi');
+  configuredRe = new RegExp(String.raw`(?:https?${COLON}${SLASH}{2})?(?:(?<=%(?:25)*2F)|(?<![A-Za-z0-9.-]))(?:${alternatives.join('|')})(?![A-Za-z0-9_~-]|%(?!(?:25)*(?:2F|3F|23|26)))(?:(?:[/?#&%]|\\+\/)[^\s"'<>\`)\]]*)?`, 'gi');
 }
 
 /** Forgets every configured address (tests). */
@@ -85,9 +105,11 @@ function hostOf(match: string): string {
 }
 
 /** The kind of private URL, or undefined when the URL carries no private identifier (a bare origin). */
-export function classifyPrivateUrl(url: string): PrivateKind | undefined {
-  const host = hostOf(url);
-  const path = url.replace(/^https?:\/\//i, '').slice(host.length).replace(/^:\d+/, '');
+export function classifyPrivateUrl(written: string): PrivateKind | undefined {
+  const url = plainUrl(written);
+  const authority = hostOf(url);
+  const host = authority.replace(/\.$/, ''); // "chatgpt.com." is the same host
+  const path = url.replace(/^https?:\/\//i, '').slice(authority.length).replace(/^:\d+/, '');
   if (!path || path === '/' || /^\/?[?#]?$/.test(path)) return undefined;
   const has = (re: RegExp) => re.test(path);
   if (host.endsWith('chatgpt.com') || host.endsWith('chat.openai.com')) {
@@ -127,10 +149,9 @@ export function classifyPrivateUrl(url: string): PrivateKind | undefined {
 /** Replaces private URLs and Drive-like ids in free text with `[private:<kind>]`. Other text is kept. */
 export function redactPrivate(text: string): string {
   if (!text) return text;
-  const known = configuredRe ? text.replace(configuredRe, (m) => `[private:configured-url]${/[.,;:!?]+$/.exec(m)?.[0] ?? ''}`) : text;
+  const known = configuredRe ? text.replace(configuredRe, (m) => `[private:configured-url]${TAIL_RE.exec(m)?.[0] ?? ''}`) : text;
   const out = known.replace(PRIVATE_URL_RE, (match: string) => {
-    // Sentence punctuation after a link is not part of it.
-    const tail = /[.,;:!?]+$/.exec(match)?.[0] ?? '';
+    const tail = TAIL_RE.exec(match)?.[0] ?? '';
     const url = match.slice(0, match.length - tail.length);
     const kind = classifyPrivateUrl(url);
     return kind ? `[private:${kind}]${tail}` : match;
@@ -232,7 +253,7 @@ export interface PrivateLeak {
 export function findPrivateLeaks(text: string, canaries: readonly string[] = []): PrivateLeak[] {
   const out: PrivateLeak[] = [];
   for (const m of text.matchAll(PRIVATE_URL_RE)) {
-    const kind = classifyPrivateUrl(m[0].replace(/[.,;:!?]+$/, ''));
+    const kind = classifyPrivateUrl(m[0].replace(TAIL_RE, ''));
     if (kind) out.push({ kind, index: m.index ?? 0, preview: `[private:${kind}]` });
   }
   if (configuredRe) for (const m of text.matchAll(configuredRe)) out.push({ kind: 'configured-url', index: m.index ?? 0, preview: '[private:configured-url]' });

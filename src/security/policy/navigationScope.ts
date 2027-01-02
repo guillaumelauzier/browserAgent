@@ -9,7 +9,8 @@
  *    named in the owner's instruction or in a plan the owner approved, and a
  *    workflow's allowed domains; or
  *  - its URL is shaped like an exfiltration channel: a long query or fragment,
- *    or one long parameter value, even on a known site (the injecting page
+ *    one long parameter value, a long path or host name, or a sign-in name or
+ *    password in the address, even on a known site (the injecting page
  *    itself is a known site once the agent has read it).
  *
  * Pure and dependency-free apart from URL helpers, so it is unit-testable and
@@ -21,6 +22,11 @@ import { domainMatches } from '../../shared/util/url';
 export const MAX_QUIET_QUERY = 200;
 /** Longest single query or fragment parameter value without approval. */
 export const MAX_QUIET_PARAM = 100;
+/** Longest path, and longest single part of it, without approval: data fits in a path as well as in a parameter. */
+export const MAX_QUIET_PATH = 300;
+export const MAX_QUIET_SEGMENT = 150;
+/** Longest host name without approval: a wildcard domain receives whatever is written in front of it. */
+export const MAX_QUIET_HOST = 100;
 /** Most hosts kept per task. */
 export const MAX_KNOWN_HOSTS = 64;
 
@@ -83,7 +89,7 @@ export function isKnownHost(host: string, scope: NavigationScope): boolean {
   return false;
 }
 
-/** Why a URL looks like it carries data out (long query/fragment or parameter value), or undefined. */
+/** Why a URL looks like it carries data out (in its parameters, path, host name or sign-in part), or undefined. */
 export function exfiltrationShape(url: string): string | undefined {
   let u: URL;
   try {
@@ -100,6 +106,10 @@ export function exfiltrationShape(url: string): string | undefined {
       if (value.length > MAX_QUIET_PARAM) return `one of its address parameters is ${value.length} characters long`;
     }
   }
+  if (u.username || u.password) return 'its address carries a sign-in name or password';
+  if (u.hostname.length > MAX_QUIET_HOST) return `its host name is ${u.hostname.length} characters long`;
+  const longest = Math.max(...u.pathname.split('/').map((part) => part.length));
+  if (u.pathname.length > MAX_QUIET_PATH || longest > MAX_QUIET_SEGMENT) return `its address path is ${u.pathname.length} characters long`;
   return undefined;
 }
 

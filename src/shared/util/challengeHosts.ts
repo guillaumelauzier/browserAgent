@@ -13,7 +13,7 @@ export function isChallengeFrameUrl(url: string | undefined): boolean {
   } catch {
     return false;
   }
-  const host = u.hostname.toLowerCase();
+  const host = u.hostname.toLowerCase().replace(/\.$/, '');
   if (host === 'challenges.cloudflare.com' || host === 'hcaptcha.com' || host.endsWith('.hcaptcha.com') || host === 'recaptcha.net' || host.endsWith('.recaptcha.net')) return true;
   return /(^|\.)google\.com$|(^|\.)gstatic\.com$/.test(host) && /^\/recaptcha\//.test(u.pathname);
 }

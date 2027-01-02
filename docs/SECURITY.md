@@ -93,7 +93,8 @@ optional permission (M4).
     when it is the same, a subdomain or a parent of it, ignoring one leading
     `www.`; a sibling subdomain (`api.example.com` after
     `docs.example.com`) is a new site. No public-suffix list is used. An
-    address with a long query or fragment needs approval even on a known
+    address that could carry data (a long query, fragment, path or host name,
+    or a sign-in name or password) needs approval even on a known
     site. The approval is the usual card, with the same expiry and
     revalidation; a rejection navigates nothing and the step is not marked
     done. Blocked domains, the allowlist, browser-internal pages and

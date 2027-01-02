@@ -36,6 +36,8 @@ No version has been published, tagged or submitted to the Chrome Web Store. Entr
 - Business research (#367): a deterministic reader for the public pages of an approved company website, with evidence for every fact and contradictions kept. Not connected to the browser yet; `npm run eval:business` scores it on 100 synthetic sites ([docs/BUSINESS-WEBSITE-FACTS.md](docs/BUSINESS-WEBSITE-FACTS.md)).
 
 ### Fixed
+- The agent asks before it opens an address that carries a long path, a very long host name or a sign-in name or password (#46). Before, only long parameters were asked about, so in autonomous mode page text could have data sent in the path.
+- Private links are also removed from logs and diagnostics when they are percent-encoded, written with escaped slashes or have a dot after the host name (#44). The same dot no longer hides the Chrome Web Store or a verification frame from the rules.
 - A forbidden text such as "NaN" is no longer found inside a longer word written in other capitals, such as "retournant" (#371).
 - A form with a field named `children` was invisible to the extension: none of its fields or buttons could be read or used (#371).
 - Radio buttons and checkboxes that a site hides and draws in their label counted as not visible and could not be used. They can now, when the label is visible and nothing covers it (#371).
