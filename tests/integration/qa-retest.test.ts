@@ -5,7 +5,7 @@ import { RETEST_LABELS } from '../../src/qa/report/view';
 import { compareRuns } from '../../src/qa/retest/compare';
 import type { PinName } from '../../src/qa/retest/pins';
 import type { OwnerResult } from '../../src/qa/retest/RetestService';
-import type { ReplayResult } from '../../src/qa/retest/runner';
+import { PROBLEMS, type ReplayResult } from '../../src/qa/retest/runner';
 import { PROJECT } from '../fixtures/qa/observations';
 import { CONDITIONS, FOUND, ORIGIN, SETUP, START, retestHarness, savedRun, type RetestHarness } from '../fixtures/qa/retestHarness';
 
@@ -435,7 +435,8 @@ describe('two saved runs', () => {
     ['a pass carried from a different run despite a fresh timestamp', [{ runId: 'other-run' }], {}, 'not-verified'],
     ['a pass timestamped after the end', [{ observedAt: FOUND + HOUR + 70_000 }], {}, 'not-verified'],
     ['a failure carried from another run is not a new regression', [{}, { runId: 'other-run', failures: 3 }], {}, 'fixed'],
-    ['a pass, and a failure with a wrong time', [{}, { failures: 3, observedAt: FOUND + 5000 }], {}, 'flaky'],
+    ['a pass, and a failure with a wrong time', [{}, { failures: 3, observedAt: FOUND + 5000 }], {}, 'not-verified'],
+    ['only a failure timestamped after the end', [{ failures: 3, observedAt: FOUND + HOUR + 70_000 }], {}, 'not-verified'],
     ['same build', [{ build: 'build-41' }], {}, 'unable-to-reproduce'],
     ['a mix', [{ failures: 1 }], {}, 'flaky'],
     ['one pass', [{ attempts: 1 }], {}, 'not-verified'],
@@ -448,6 +449,45 @@ describe('two saved runs', () => {
     const [before, after] = [await savedRun('run-1', FOUND, [{}]), await savedRun('run-2', FOUND + HOUR, [{ build: 'build-42', failures: 0 }])];
     const outcome = (leftOut: number) => compareRuns({ run: before, conditions: CONDITIONS }, { run: { ...after, leftOut }, conditions: CONDITIONS }, []).rows[0]!.outcome;
     expect([outcome(0), outcome(1)]).toEqual(['fixed', 'not-verified']);
+  });
+
+  it('cannot fix a journey from another step, or a stale failure from another run', async () => {
+    const journey = { id: 'delivery', version: 1, digest: 'abc123ef'.repeat(4), step: 'receipt' };
+    const before = await savedRun('run-1', FOUND, [{ journey }]);
+    const after = await savedRun('run-2', FOUND + HOUR, [{ journey: { ...journey, step: 'navigation' }, build: 'build-42', failures: 0 },
+      { journey, build: 'build-42', failures: 3, runId: 'other-run', failureCondition: 'A new defect' }]);
+    const result = compareRuns({ run: before, conditions: CONDITIONS }, { run: after, conditions: CONDITIONS }, []);
+    expect(result.rows).toMatchObject([{ outcome: 'not-verified', conditions: [{ passes: 0, failures: 0, evidence: [] }] }]);
+    expect(result.added).toEqual([]);
+  });
+
+  it.each<[string, Partial<RawObservation>]>([
+    ['before the run', { observedAt: FOUND - 5000 }],
+    ['after the end of the run', { observedAt: FOUND + 70_000 }],
+    ['in another run', { runId: 'run-0' }],
+  ])('keeps a finding that failed %s, undecided, and does not list it as new', async (_name, over) => {
+    const before = await savedRun('run-1', FOUND, [over]);
+    for (const failures of [0, 3]) {
+      const after = await savedRun('run-2', FOUND + HOUR, [{ build: 'build-42', failures }]);
+      const result = compareRuns({ run: before, conditions: CONDITIONS }, { run: after, conditions: CONDITIONS }, []);
+      expect(result.rows).toMatchObject([{ outcome: 'not-verified', reason: PROBLEMS.misattributed }]);
+      expect(result.added).toEqual([]);
+    }
+  });
+
+  it('a misdated failure does not hide one seen in the run', async () => {
+    const before = await savedRun('run-1', FOUND, [{}]);
+    const after = await savedRun('run-2', FOUND + HOUR, [{ build: 'build-42' }, { build: 'build-42', observedAt: FOUND + 5000 }]);
+    const result = compareRuns({ run: before, conditions: CONDITIONS }, { run: after, conditions: CONDITIONS }, []);
+    expect(result.rows[0]).toMatchObject({ outcome: 'still-failing', conditions: [{ failures: 3 }] });
+  });
+
+  it('does not use a newer same-build failure to classify an older saved comparison', async () => {
+    const h = await retestHarness();
+    await second(h, [{}]);
+    await second(h, [{ failures: 3 }], { id: 'run-3', startedAt: FOUND + 2 * HOUR });
+    expect(await h.service.saveComparison('run-1', 'run-3')).toBe(1);
+    expect((await h.service.compare('run-1', 'run-2')).rows[0]?.outcome).toBe('fixed');
   });
 
   it('refuses an earlier run, and one of another project', async () => {

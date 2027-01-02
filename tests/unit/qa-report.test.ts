@@ -79,7 +79,7 @@ describe('a mixed run in every format', () => {
     const md = renderMarkdown(v);
     expect(md).toContain('| Journeys | 3 | 1 of 3 | 1 | 1 | 0 |');
     expect(md).toContain('| Journeys | Return an item | Blocked | The sign-in page asked for a code |');
-    expect(md).toContain('| Devices | Watch | Not supported | This size cannot be emulated |');
+    expect(md).toContain('### Not supported\n\n| Area | Item | Reason |\n| --- | --- | --- |\n| Devices | Watch | This size cannot be emulated |');
     expect(md).toContain('- **Duration:** 12 min 34 s');
   });
 
@@ -99,6 +99,22 @@ describe('a mixed run in every format', () => {
     expect(buildReport(await makeRun({ status: 'completed', coverage: tested }, observations)).complete).toBe(true);
     expect(buildReport(await makeRun({ status: 'completed', coverage: [] }, observations)).incompleteBecause).toEqual(['No plan was recorded, so it is unknown what was left out.']);
     expect(buildReport(await makeRun({ status: 'completed', coverage: tested })).incompleteBecause).toEqual(['1 check did not run.']);
+    const coverage = facts().coverage.filter((c) => c.outcome === 'tested' || c.outcome === 'unsupported');
+    // All supported work is done: complete. What is not supported stays visible everywhere and is never tested.
+    const finished = await makeRun({ status: 'completed', coverage }, observations);
+    const view = buildReport(finished);
+    expect(view).toMatchObject({ complete: true, incompleteBecause: [], gaps: [], notSupported: [{ name: 'Watch' }] });
+    expect(view.coverage.find((c) => c.area === 'device')!.counts).toMatchObject({ tested: coverage.filter((c) => c.area === 'device' && c.outcome === 'tested').length, unsupported: 1 });
+    for (const text of [renderMarkdown(view), htmlOf(renderHtml(view)).body.textContent!]) {
+      expect(text).toContain('Not supported');
+      expect(text).toContain('This size cannot be emulated');
+      expect(text).not.toContain('Incomplete');
+    }
+    const [head, first] = parseCsv(renderCsv(view));
+    expect([first![head!.indexOf('run_state')], first![head!.indexOf('not_supported')]]).toEqual(['Complete', 'Devices: Watch']);
+    expect(JSON.parse(renderJson(finished))).toMatchObject({ runState: 'Complete', run: { facts: { coverage: expect.arrayContaining([expect.objectContaining({ name: 'Watch', outcome: 'unsupported' })]) } } });
+    // The same work, stopped early.
+    expect(buildReport(await makeRun({ status: 'partial', coverage }, observations))).toMatchObject({ complete: false, incompleteBecause: ['The run stopped before its end.'], notSupported: [{ name: 'Watch' }] });
   });
 
   it('keeps observed and suggested apart, and resolves every link inside the page', async () => {
@@ -137,6 +153,21 @@ describe('a mixed run in every format', () => {
     const run = await makeRun();
     expect(buildReport(run, [], { audience: 'staff', device: '1280x800' }).shown.findings).toBe(1);
     expect(buildReport(run, [], { audience: 'staff', device: '390x844' }).shown.findings).toBe(0);
+  });
+
+  it('uses the filtered condition for reproduction steps and exported evidence', async () => {
+    const run = await makeRun(facts(), [
+      kept({ actual: 'Mobile receipt missing', steps: ['Open the mobile form'], evidence: [{ kind: 'text', ref: 'mobile', text: 'Mobile receipt missing' }] }),
+      kept({ id: 'obs-2', viewport: { width: 1280, height: 800 }, actual: 'Desktop receipt missing', steps: ['Open the desktop form'], evidence: [{ kind: 'text', ref: 'desktop', text: 'Desktop receipt missing' }] }),
+      kept({ id: 'obs-3', viewport: { width: 1280, height: 800 }, failures: 0 }),
+    ]);
+    const view = buildReport(run, [], { device: '1280x800' });
+    expect(view.passedObservations).toBe(1);
+    // The check of that pass failed elsewhere, so the sentence is about the observation and not about the check.
+    expect(renderMarkdown(view)).toContain('1 observation that found no problem.');
+    expect(view.findings[0]).toMatchObject({ actual: 'Desktop receipt missing', steps: ['Open the desktop form'], devices: ['1280x800'] });
+    expect(view.findings[0]!.occurrences.map((o) => o.device)).toEqual(['1280x800', '1280x800']);
+    expect(renderMarkdown(view)).not.toContain('Mobile receipt missing');
   });
 });
 

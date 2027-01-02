@@ -74,6 +74,20 @@ describe('grouping (#354)', () => {
     expect(byDevice.defects[0]).toMatchObject({ state: 'confirmed', viewports: ['390x844'], frequency: { failures: 3, attempts: 6 } });
   });
 
+  it('does not make a finding flaky using a pass from another audience or journey step', async () => {
+    const journey = { id: 'delivery', version: 1, digest: 'abc123ef'.repeat(4), step: 'receipt' };
+    const before = kept({ journey });
+    for (const other of [
+      { audience: { label: 'staff', reach: 'few' as const } },
+      { journey: { ...journey, step: 'navigation' } },
+      { journey: { ...journey, version: 2 } },
+    ]) {
+      const after = kept({ id: 'obs-2', journey, failures: 0, ...other });
+      const { defects } = await buildSnapshot([before, after]);
+      expect(defects).toMatchObject([{ state: 'confirmed', occurrences: [before, after] }]);
+    }
+  });
+
   it('a check that did not run is untested, not passed', async () => {
     const s = await buildSnapshot([kept({ attempts: 0, failures: 0 })]);
     expect(s.untested).toHaveLength(1);

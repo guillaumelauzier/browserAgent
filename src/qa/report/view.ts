@@ -4,7 +4,7 @@
  * The result is plain data and still holds untrusted text: escape it.
  */
 import { SEVERITIES, type Severity } from '../findings/contract';
-import { observationKey, type FindingState, type RedactedFinding } from '../findings/group';
+import { observationCondition, observationKey, type FindingState, type RedactedFinding } from '../findings/group';
 import { WITHHELD_REASONS, type ObservationData, type PriorityLevel, type WithheldReason } from '../findings/redact';
 import type { Annotation, RetestStatus } from './annotations';
 import { AREAS, type Area, type CoverageItem, type Outcome } from './contract';
@@ -101,9 +101,11 @@ export interface ReportView {
   startedAt: number;
   endedAt?: number;
   coverage: CoverageView[];
-  /** Planned and not tested. */
+  /** Planned, supported and not tested: each one makes the run incomplete. */
   gaps: CoverageItem[];
-  /** Observations of checks that ran and never failed. */
+  /** What this version cannot test. Never counted as tested, and no sign that the run stopped early. */
+  notSupported: CoverageItem[];
+  /** Passing observations in the run, including passes of checks that also failed. */
   passedObservations: number;
   /** Only the parts in use. */
   filter: ReportFilter;
@@ -135,8 +137,11 @@ function failing(f: RedactedFinding) {
 function matches(f: RedactedFinding, by: ReportFilter): boolean {
   if (by.state && f.state !== by.state) return false;
   if (by.severity && f.severity.level !== by.severity) return false;
-  return failing(f).some((o) => (!by.audience || o.audience.label === by.audience) && (!by.route || o.route === by.route) && (!by.device || sizeOf(o) === by.device));
+  return failing(f).some((o) => inLocation(o, by));
 }
+
+const inLocation = (o: ObservationData, by: ReportFilter): boolean =>
+  (!by.audience || o.audience.label === by.audience) && (!by.route || o.route === by.route) && (!by.device || sizeOf(o) === by.device);
 
 function retestOf(f: RedactedFinding, a: Annotation | undefined): FindingView['retest'] {
   if (!a?.retest) return { status: 'not-retested' };
@@ -169,21 +174,24 @@ function occurrence(o: ObservationData): OccurrenceView {
   };
 }
 
-function findingView(f: RedactedFinding, a: Annotation | undefined): FindingView {
-  const failed = failing(f);
+function findingView(f: RedactedFinding, a: Annotation | undefined, by: ReportFilter): FindingView {
+  const scoped = !!(by.audience || by.route || by.device);
+  const allFailed = failing(f);
+  const failed = scoped ? allFailed.filter((o) => inLocation(o, by)) : allFailed;
+  const occurrences = scoped ? f.occurrences.filter((o) => inLocation(o, by)) : f.occurrences;
+  const example = scoped ? failed[0] ?? f : f;
+  const deciding = scoped && isDefect(f) ? occurrences.filter((o) => o.basis === 'observed' && o.attempts > 0) : failed;
+  const frequency = scoped ? deciding.reduce((sum, o) => ({ failures: sum.failures + o.failures, attempts: sum.attempts + o.attempts }), { failures: 0, attempts: 0 }) : f.frequency;
   // Show one failure per tested condition before filling the evidence preview with repetitions.
-  const conditionOf = (o: ObservationData) => JSON.stringify([
-    o.build, o.route, o.viewport.width, o.viewport.height, o.locale, o.userState, o.audience.label, o.journey?.digest,
-  ]);
   const first = new Map<string, ObservationData>();
   const repeats: ObservationData[] = [];
   for (const o of [...failed].sort((a, b) => b.observedAt - a.observedAt)) {
-    const key = conditionOf(o);
+    const key = observationCondition(o);
     if (first.has(key)) repeats.push(o);
     else first.set(key, o);
   }
   const failedIds = new Set(failed);
-  const ordered = [...first.values(), ...repeats, ...f.occurrences.filter((o) => !failedIds.has(o))];
+  const ordered = [...first.values(), ...repeats, ...occurrences.filter((o) => !failedIds.has(o))];
   return {
     fingerprint: f.fingerprint,
     title: f.title,
@@ -192,24 +200,24 @@ function findingView(f: RedactedFinding, a: Annotation | undefined): FindingView
     component: f.component,
     rule: f.rule,
     failureCondition: f.failureCondition,
-    expected: f.expected,
-    actual: f.actual,
-    steps: f.steps,
-    ...(f.workaround ? { workaround: f.workaround } : {}),
+    expected: example.expected,
+    actual: example.actual,
+    steps: example.steps,
+    ...(example.workaround ? { workaround: example.workaround } : {}),
     severity: f.severity,
     impact: f.impact,
     reach: f.reach,
     confidence: f.confidence,
-    frequency: f.frequency,
-    builds: f.builds,
-    routes: f.routes,
-    userStates: f.userStates,
-    audiences: f.audiences,
+    frequency,
+    builds: scoped ? distinct(failed.map((o) => o.build)) : f.builds,
+    routes: scoped ? distinct(failed.map((o) => o.route)) : f.routes,
+    userStates: scoped ? distinct(failed.map((o) => o.userState)) : f.userStates,
+    audiences: scoped ? distinct(failed.map((o) => o.audience.label)) : f.audiences,
     priority: f.priority.level,
     priorityReason: f.priority.explanation + (f.priority.override ? ` Reason given by ${f.priority.override.reviewer}: ${f.priority.override.reason}` : ''),
     devices: distinct(failed.map(deviceOf)),
     ...(a?.owner ? { owner: a.owner } : {}),
-    criteria: a?.criteria.length ? a.criteria : [f.acceptanceTest],
+    criteria: a?.criteria.length ? a.criteria : [example.acceptanceTest],
     ...(a?.suggestion ? { suggestion: a.suggestion } : {}),
     retest: retestOf(f, a),
     occurrences: ordered.slice(0, MAX_OCCURRENCES).map(occurrence),
@@ -219,7 +227,7 @@ function findingView(f: RedactedFinding, a: Annotation | undefined): FindingView
 
 type Pair = readonly [RedactedFinding, FindingView];
 
-function count(pairs: readonly Pair[]): Counts {
+function count(pairs: readonly Pair[], by: ReportFilter = {}): Counts {
   const c = Object.fromEntries(Object.keys(COUNT_LABELS).map((k) => [k, 0])) as Counts;
   for (const [f, v] of pairs) {
     c.findings++;
@@ -227,7 +235,7 @@ function count(pairs: readonly Pair[]): Counts {
     c[f.severity.level]++;
     c[v.priority]++;
     c[v.retest.status]++;
-    c.repeats += Math.max(0, failing(f).length - 1);
+    c.repeats += Math.max(0, failing(f).filter((o) => inLocation(o, by)).length - 1);
     if (!isDefect(f)) continue;
     if (f.impact.blocksCriticalPath) c.blockers++;
     if (f.impact.accessibilityBarrier) c.barriers++;
@@ -253,8 +261,8 @@ export function buildReport(run: QaRun, annotations: readonly Annotation[] = [],
   if (!isRun(run) || !annotations.every(isSealed)) throw new Error('A report can only be made from a redacted run.');
   const notes = new Map(annotations.map((a) => [a.fingerprint, a]));
   const { defects, hypotheses, untested, observations } = run.snapshot;
-  const all: Pair[] = [...defects, ...hypotheses, ...untested].map((f) => [f, findingView(f, notes.get(f.fingerprint))]);
   const used = Object.fromEntries(Object.entries(filter).filter(([, v]) => v)) as ReportFilter;
+  const all: Pair[] = [...defects, ...hypotheses, ...untested].map((f) => [f, findingView(f, notes.get(f.fingerprint), used)]);
   const kept = all.filter(([f]) => matches(f, used));
   const failures = all.flatMap(([f]) => failing(f));
   const devices = new Map(failures.map((o) => [sizeOf(o), deviceOf(o)]));
@@ -272,11 +280,12 @@ export function buildReport(run: QaRun, annotations: readonly Annotation[] = [],
       const n = (o: Outcome) => items.filter((c) => c.outcome === o).length;
       return { area, planned: items.length, counts: { tested: n('tested'), 'not-run': n('not-run'), blocked: n('blocked'), unsupported: n('unsupported') } };
     }),
-    gaps: coverage.filter((c) => c.outcome !== 'tested'),
-    passedObservations: observations.length - all.reduce((n, [f]) => n + f.occurrences.length, 0),
+    gaps: coverage.filter((c) => c.outcome === 'not-run' || c.outcome === 'blocked'),
+    notSupported: coverage.filter((c) => c.outcome === 'unsupported'),
+    passedObservations: observations.filter((o) => o.basis === 'observed' && o.attempts > 0 && o.failures === 0).length,
     filter: used,
     totals: count(all),
-    shown: count(kept),
+    shown: count(kept, used),
     findings: kept.map(([, v]) => v),
     blockers: fingerprints(kept.filter(([f]) => isDefect(f) && f.impact.blocksCriticalPath)),
     topFixes: fingerprints(kept.filter(([f, v]) => isDefect(f) && v.retest.status !== 'passed')).slice(0, MAX_TOP_FIXES),
