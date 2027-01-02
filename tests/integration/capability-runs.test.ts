@@ -282,11 +282,15 @@ describe('worker restart', () => {
     // The first worker stops here: the end is never noted.
     w.service.end = () => new Promise(() => undefined);
     const { ref } = await w.review();
-    await w.runs.start(ref, 1);
-    expect(await w.until(ref.planId, over)).toMatchObject({ status: 'finished', activeMs: 4_000 });
-    w.service.end = end;
-    // As stored in the worst case: before the end was written at all.
-    await new CapabilityStore(w.area).patch(ref.planId, (m) => void delete m.endedAt);
+    try {
+      await w.runs.start(ref, 1);
+      const finalizing = await w.until(ref.planId, (v) => v.status === 'finalizing' && v.report?.saved === true);
+      expect(finalizing).toMatchObject({ activeMs: 4_000, items: [{ state: 'completed' }] });
+      expect(finalizing.endedAt).toBeUndefined();
+      expect(await codeOf(w.service.remove(w.ids.alpha))).toBe('INVALID_STATE');
+    } finally {
+      w.service.end = end;
+    }
     const next = w.create();
     await next.wake();
     expect(await w.get(ref.planId, next)).toMatchObject({ status: 'finished', activeMs: 4_000, endedAt: expect.any(Number) });

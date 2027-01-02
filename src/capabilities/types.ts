@@ -121,7 +121,7 @@ export interface ItemView {
 }
 
 /** waiting: nothing can start before `nextAttemptAt`. needs_you: a person has to act before it can resume. */
-export type RunViewStatus = 'running' | 'waiting' | 'paused' | 'needs_you' | 'finished' | 'stopped';
+export type RunViewStatus = 'running' | 'waiting' | 'paused' | 'needs_you' | 'finalizing' | 'finished' | 'stopped';
 
 export interface FindingView {
   fingerprint: string;
