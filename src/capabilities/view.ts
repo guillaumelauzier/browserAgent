@@ -66,13 +66,6 @@ export function compareRuns(now: FindingSnapshot, before: FindingSnapshot, compa
   };
 }
 
-/** What a run on records prepared, next to the numbers of the run before. */
-export function preparedView(source: string, items: readonly ItemRecord[], before: readonly ItemRecord[] = []): NonNullable<CapabilityRunView['prepared']> {
-  const of = (list: readonly ItemRecord[]) => list.flatMap((i) => (i.state === 'confirmed' ? ((i.result as ItemResult | undefined)?.counts ?? []) : []));
-  const old = new Map(of(before).map((c) => [c.label, c.count]));
-  return { source, counts: of(items).map((c) => ({ ...c, ...(old.has(c.label) && { before: old.get(c.label)! }) })) };
-}
-
 function statusOf(meta: RunMeta, run: RunRecord | undefined, nextAttemptAt: number | undefined): RunViewStatus {
   if (run?.status === 'completed' && meta.stopReason === undefined) return 'finished';
   if (meta.endedAt !== undefined || run?.status === 'cancelled') return 'stopped';
@@ -113,4 +106,11 @@ export async function runView(meta: RunMeta, stored: StoredRun | undefined, item
     leftOut, ...(changes && { changes }), ...(meta.report && { report: meta.report }),
     startedAt: meta.startedAt!, ...(meta.endedAt !== undefined && { endedAt: meta.endedAt }),
   };
+}
+
+/** What a run on records prepared, next to the numbers of the run before. */
+export function preparedView(source: string, items: readonly ItemRecord[], before: readonly ItemRecord[] = []): NonNullable<CapabilityRunView['prepared']> {
+  const of = (list: readonly ItemRecord[]) => list.flatMap((i) => (i.state === 'confirmed' ? ((i.result as ItemResult | undefined)?.counts ?? []) : []));
+  const old = new Map(of(before).map((c) => [c.label, c.count]));
+  return { source, counts: of(items).map((c) => ({ ...c, ...(old.has(c.label) && { before: old.get(c.label)! }) })) };
 }

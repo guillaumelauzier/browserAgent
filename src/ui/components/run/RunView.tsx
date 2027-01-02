@@ -55,6 +55,7 @@ export function RunView({ run, onChange, onError, onAgain, onOpen }: { run: Capa
   const [busy, setBusy] = useState(false);
   const [, tick] = useState(0);
   const waiting = run.status === 'waiting';
+  const { prepared } = run;
   useEffect(() => {
     if (!waiting) return undefined;
     const t = setInterval(() => tick((n) => n + 1), 1000);
@@ -69,7 +70,6 @@ export function RunView({ run, onChange, onError, onAgain, onOpen }: { run: Capa
   const over = isOver(run);
   const [label, tone] = STATUS[run.status];
   const c = run.changes;
-  const { prepared } = run;
   const change = (text: string, list: string[]) => list.length > 0 && <li>{text}: {list.join('; ')}</li>;
   return (
     <section className="memory-record" data-testid="capability-run" aria-label={`${run.label}, ${run.projectName}`}>
