@@ -108,6 +108,9 @@ function conflictingDetails(records: readonly ContactFields[]): boolean {
   if (records.length < 2) return false;
   const first: ContactFields = {};
   for (const fields of records) for (const field of CONTACT_FIELDS) {
+    // Display names commonly vary between exports. Stable keys establish
+    // identity, and a duplicate's name or complementary fields are not merged.
+    if (field === 'name') continue;
     const value = fields[field];
     if (!value) continue;
     const comparable = comparableField(field, value);
