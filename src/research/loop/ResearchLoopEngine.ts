@@ -1,4 +1,3 @@
-import { watchReply } from './stall';
 import { awaitingImportedDispatch, canRetryFirstExactRead, firstReplyImportProblem, previewReply, type ReplyImport } from './replyImport';
 import { poolLaunchProblem, requiredResearcherIds, proposalProblem, poolBriefing, launchIntentProblem, type PoolLaunchInput } from './poolLaunch';
 import { AgentError, toActionError } from '../../shared/types/results';
@@ -23,6 +22,7 @@ import { claimedFiles, conversationConflict, redactConversationUrls, redactedCon
 import { deriveOps } from './opsView';
 import { DEFAULT_QUOTA_COOLDOWN_MS, MAX_PUBLICATION_FOLLOWUPS, dispatchHold, observeInspection, observePublication, resetBlocked } from './capabilities';
 import { detectQuota, MAX_NOTICE_REPLY_CHARS, quietSince } from '../orchestration/adapters/common';
+import { watchReply } from './stall';
 import { findErrorNotice } from '../orchestration/adapters/notices';
 import { detectPerplexityQuota } from '../orchestration/adapters/perplexity';
 import { acknowledge, intentProblem, mayTypeWithoutConfirmation, previousUserMatches, recordAttempt, sealIntent } from './dispatch';
