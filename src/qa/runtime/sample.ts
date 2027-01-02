@@ -130,6 +130,7 @@ export function toSample(raw: PageCapture, pageErrors: PageErrorCapture | undefi
   };
 
   const resources = raw.resources.filter((r) => !isTabIcon(r, page)).map((r) => ({ ...r, kind: assetKind(r.initiator, parsed(r.url, page.href)?.pathname ?? '') }));
+  const filesSeen = resources.filter((resource) => resource.kind !== 'request');
   const contributors: Contributor[] = [];
 
   record('lcp', raw.lcp?.at, 'Nothing was painted in the window.');
@@ -188,11 +189,11 @@ export function toSample(raw: PageCapture, pageErrors: PageErrorCapture | undefi
     if (['request', 'font', 'captions', 'video', 'media', 'audio'].includes(kind) || (kind === 'image' && shown.has(url))) return;
     failed.set(url, assetRef(kind, url, page));
   };
-  for (const r of resources) if (r.status >= 400) fail(r.kind, r.url);
+  for (const r of filesSeen) if (r.status >= 400) fail(r.kind, r.url);
   for (const e of raw.elementErrors) if (e.url) fail(assetKind(e.tag, parsed(e.url, page.href)?.pathname ?? ''), e.url);
   const requestErrors = new Map<string, NonNullable<RuntimeSample['requestErrors']>[number]>();
   for (const r of resources) {
-    if (r.kind !== 'request' || r.status < 400 || r.status > 599) continue;
+    if (r.kind !== 'request' || !Number.isInteger(r.status) || r.status < 400 || r.status > 599) continue;
     const asset = assetRef(r.kind, r.url, page);
     requestErrors.set(`${assetName(asset)} ${r.status}`, { asset, status: r.status });
   }
@@ -212,7 +213,7 @@ export function toSample(raw: PageCapture, pageErrors: PageErrorCapture | undefi
     missing,
     steps,
     contributors,
-    assets: { seen: resources.length, cached: resources.filter((r) => r.cached).length, failed: [...failed.values()] },
+    assets: { seen: filesSeen.length, cached: filesSeen.filter((r) => r.cached).length, failed: [...failed.values()] },
     ...(requestErrors.size > 0 && { requestErrors: [...requestErrors.values()] }),
     errors: (pageErrors?.errors ?? []).map((e) => ({
       type: errorType(e.message),

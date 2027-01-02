@@ -85,11 +85,13 @@ describe('failed files', () => {
       resource(url, { initiator: 'fetch', status: 200 })];
     const sample = sampleOf({ resources });
     expect(sample.assets.failed).toEqual([]);
+    expect(sample.assets.seen).toBe(0);
     expect(sample.requestErrors?.map(({ asset, status }) => [asset.path, status])).toEqual([['/api/availability', 503], ['/api/optional', 404]]);
     const result = sampleObservations(sample, [], RUN).find(({ rule }) => rule === 'review-request-error')!;
     expect(result).toMatchObject({ basis: 'heuristic', confidence: 'low', failures: 1, impact: { blocksCriticalPath: false } });
     expect(JSON.stringify(await redactObservation(result))).not.toMatch(/fixture-private-value|shop\.example\.test/);
     const clean = sampleOf({ resources: resources.slice(-2) });
+    expect(sampleObservations(clean, [], RUN).find(({ rule }) => rule === 'files-load')?.attempts).toBe(0);
     expect(sampleObservations(clean, [], RUN).some(({ rule }) => rule === 'review-request-error')).toBe(false);
   });
 
