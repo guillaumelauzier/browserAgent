@@ -156,7 +156,8 @@ function includesWords(text: string, phrase: string | undefined): boolean {
 export function identifiesJob(page: Pick<FormPage, 'title' | 'text'>, target: Pick<ApplicationTarget, 'title' | 'requisitionId'>): boolean {
   const text = `${page.title}\n${page.text}`;
   if (!includesWords(text, target.title) && !includesWords(text, target.requisitionId)) return false;
-  const labels = /(?:requisition(?:[ \t]+(?:id|number|no\.?))?|job (?:id|reference)|stellen(?:nummer|[- \t]*nr\.?)|numero de reference|الرقم المرجعي)[ \t]*[:#]?[ \t]*([\p{L}\p{N}]+(?:[-_][\p{L}\p{N}]+)*(?:[ \t]+\p{N}+(?:[-_][\p{L}\p{N}]+)*)?)/gu;
+  // "REQ 12" is one reference. In "REQ-12 80-100%" the number after it is not part of it.
+  const labels = /(?:requisition(?:[ \t]+(?:id|number|no\.?))?|job (?:id|reference)|stellen(?:nummer|[- \t]*nr\.?)|numero de reference|الرقم المرجعي)[ \t]*[:#]?[ \t]*(\p{L}+[ \t]+\p{N}+(?:[-_][\p{L}\p{N}]+)*|[\p{L}\p{N}]+(?:[-_][\p{L}\p{N}]+)*)/gu;
   const named = [...fold(text).matchAll(labels)].map((hit) => hit[1]!).filter((id) => /\p{N}/u.test(id));
   return !target.requisitionId || named.every((id) => requisitionKey(id) === requisitionKey(target.requisitionId));
 }

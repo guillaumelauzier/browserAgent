@@ -41,9 +41,11 @@ function capture(element: Element) {
   const { title, headings, text } = inspectDocument(element.ownerDocument, {
     include: ['headings', 'text'], maxLinks: 0, maxTextLength: 20_000,
   });
+  // A session countdown or a clock changes every second and identifies nobody.
+  const evidence = JSON.stringify([title, headings, text]).replace(/\b\d{1,2}(?::\d{2}){1,2}\b/g, '#:#');
   const payload = JSON.stringify([
     pageUrl, destination, method, target, encoding, form.noValidate, submitter.formNoValidate, controls.indexOf(submitter),
-    title, headings, text,
+    evidence,
     controls.map((control) => [
       control.tagName, control.type, control.name, control.value, control.matches(':disabled'), 'required' in control && control.required,
       control.tagName === 'INPUT' ? (control as HTMLInputElement).checked : undefined,

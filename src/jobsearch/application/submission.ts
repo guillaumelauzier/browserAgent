@@ -391,8 +391,17 @@ const RECEIPT_EMPLOYER = [
   /\bcandidatura\b.+?\bpresso (.+?) (?:e stata)\b/u,
   /(?:تم (?:استلام|ارسال|تقديم) طلبك|شكرا لتقديم الطلب).*?لدى\s+([^.!?\n]+)/u,
 ];
+/** A short line that shows an application which was not sent: the page is a list, and its acknowledgement may belong to another entry. */
+const UNFINISHED = /\b(?:draft|in progress|incomplete|not (?:finished|completed|submitted)|(?:continue|resume|finish) (?:your )?application|saved jobs?|entwurf|nicht abgeschlossen|unvollstandig|bewerbung fortsetzen|brouillon|non terminee|continuer la candidature|bozza|non completata|continua la candidatura)\b|مسودة|غير مكتمل/;
+const MAX_STATUS_LINE = 80;
 const receiptLine = (text: string) => fold(text).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const sentences = (page: FormPage) => `${page.title}\n${page.text}`.split(/\n|(?<=[.!?])\s+/).map((text) => text.trim());
+
+/** "Example Robotics in Zurich" is the employer with its place. */
+const sameEmployer = (named: string, employer: string) => {
+  const [a, b] = [employerKey(named), employerKey(employer)];
+  return a === b || (!!b && [' in ', ' a '].some((place) => a.startsWith(`${b}${place}`)));
+};
 
 function receivedSentences(page: FormPage): string[] {
   return sentences(page).filter((s) => {
@@ -424,14 +433,19 @@ function readFreshReceipt(page: FormPage, record: Pick<ApplicationRecord, 'emplo
   const acknowledgements = receivedSentences(page);
   const found = acknowledgements.filter((s) => !old.has(receiptLine(s)));
   if (!found.length) return uncertain('The page does not say that the application was received.');
+  let named = false;
   for (const sentence of found) {
     const text = fold(sentence);
     const role = RECEIPT_ROLE.map((pattern) => pattern.exec(text)?.[1]).find(Boolean);
     if (role && receiptLine(role) !== receiptLine(record.title) && requisitionKey(role) !== requisitionKey(record.requisitionId)) {
       return uncertain('The acknowledgement names a different role.');
     }
+    named ||= !!role || identifiesJob({ title: '', text: sentence }, record);
     const employer = RECEIPT_EMPLOYER.map((pattern) => pattern.exec(text)?.[1]).find(Boolean);
-    if (employer && employerKey(employer) !== employerKey(record.employer)) return uncertain('The acknowledgement names a different employer.');
+    if (employer && !sameEmployer(employer, record.employer)) return uncertain('The acknowledgement names a different employer.');
+  }
+  if (!named && sentences(page).some((line) => line.length <= MAX_STATUS_LINE && UNFINISHED.test(fold(line)))) {
+    return uncertain('The page also lists an unfinished application, and the acknowledgement does not say which job it is for.');
   }
   // When old receipts are still present, nearby titles and references may
   // belong to them. Only fresh receipt sentences can identify the new job.
