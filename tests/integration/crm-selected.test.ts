@@ -261,3 +261,70 @@ describe('Selected project distribution', () => {
     expect(commitProjects).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('a second manual export after the CRM wrote professional details (#76, #360)', () => {
+  const url = 'https://www.linkedin.com/in/synthetic-1';
+  async function world() {
+    const source = new FakeSheet([['URL', 'Role', 'Email Address', 'Phone'], [url, '', '', '']]);
+    const tabs = ['Studio', 'Gallery'].map((_, i) => new FakeSheet([['Source row', '', '', 'URL', '', '', 'ICP fit', '', '', 'Reviewed']], 8 + i));
+    const sheets = [source, ...tabs];
+    let n = 0;
+    const service = new CrmService({
+      store: new CrmStore(memoryArea()), transport: (ref) => sheets[ref.sheetId - 7]!, newId: () => 'j' + ++n,
+      workbook: () => ({
+        listSheets: async () => ['Source', 'Studio', 'Gallery'].map((title, i) => ({ sheetId: 7 + i, title })),
+        addSheet: async () => { throw new Error('unexpected'); },
+        commitProjects: async (requests) => {
+          for (const { updateCells: u } of requests as { updateCells: { start: { sheetId: number; rowIndex: number; columnIndex: number }; rows: [{ values: [{ userEnteredValue: { stringValue: string } }] }] } }[]) {
+            sheets[u.start.sheetId - 7]!.cell(u.start.rowIndex + 1, u.start.columnIndex + 1).value = u.rows[0].values[0].userEnteredValue.stringValue;
+          }
+        },
+      }),
+    });
+    await service.configure({
+      sheet: { spreadsheetId: 'SYNTHETIC-spreadsheet-EXAMPLE-id-0000', sheetId: 7, sheetTitle: 'Source' },
+      schema: { headerRow: 1, columns: { profileUrl: 'URL', role: 'Role', email: 'Email Address', phone: 'Phone' } },
+      taxonomy: { segments: ['Studio', 'Gallery'].map((label) => ({ id: label, label, criteria: [{ dimension: 'role', attribute: 'role', match: { anyOf: ['designer'] } }] })) },
+      destinations: [{ title: 'Studio' }],
+    });
+    const contactId = (await service.importQueue()).view.queue[0]!.id;
+    const capture = (fields: Record<string, string>) => service.capture({ contactId, source: 'manual_entry', lawfulBasis: 'consent', ownerConfirmed: true, fields });
+    const sync = async () => {
+      const job = await service.preview();
+      await service.approve(job.id, job.plans.flatMap((p) => p.changes.map((c) => ({ contactId: p.contactId, key: c.key, approved: true }))), false);
+      return service.run(job.id);
+    };
+    const again = async () => {
+      await capture({ phone: '+1 202 555 0100' });
+      await service.configure({ destinations: [{ title: 'Studio' }, { title: 'Gallery' }] });
+      return service.preview();
+    };
+    await capture({ role: 'Designer', email: 'sam@example.test' });
+    return { service, source, tabs, sync, again };
+  }
+  const routed = (job: Awaited<ReturnType<CrmService['preview']>>) => job.distribution!.projects.map((p) => p.routes.length);
+
+  it('does not take its own write for a changed worksheet', async () => {
+    const w = await world();
+    expect((await w.sync()).status).toBe('completed');
+    expect(w.source.cell(2, 2).value).toBe('Designer');
+    expect(routed(await w.again())).toEqual([1, 1]);
+    expect((await w.sync()).status).toBe('completed');
+    expect(w.source.cell(2, 4).value).toBe('+1 202 555 0100');
+    expect(w.tabs[1]!.values(2)[3]).toBe(url);
+  });
+  it('also after a write that only a later check could confirm', async () => {
+    const w = await world();
+    w.source.nextWriteFault = 'timeout_applied';
+    const first = await w.sync();
+    if (first.status !== 'completed') await w.service.reconcile(first.id);
+    expect(w.source.cell(2, 2).value).toBe('Designer');
+    expect(routed(await w.again())).toEqual([1, 1]);
+  });
+  it('still holds the contact when somebody else changed the worksheet', async () => {
+    const w = await world();
+    await w.sync();
+    w.source.cell(2, 2).value = 'Accountant';
+    expect(routed(await w.again())).toEqual([0, 0]);
+  });
+});
