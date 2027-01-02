@@ -290,8 +290,8 @@ describe('worker restart', () => {
     try {
       await w.runs.start(ref, 1);
       await finalization.promise;
-      const finalizing = await w.until(ref.planId, (v) => v.status === 'finalizing' && v.report?.saved === true);
-      expect(finalizing).toMatchObject({ activeMs: 4_000, items: [{ state: 'completed' }] });
+      const finalizing = await w.until(ref.planId, (v) => v.finalizing === true && v.report?.saved === true);
+      expect(finalizing).toMatchObject({ status: 'running', activeMs: 4_000, items: [{ state: 'completed' }] });
       expect(finalizing.endedAt).toBeUndefined();
       expect(await codeOf(w.service.remove(w.ids.alpha))).toBe('INVALID_STATE');
     } finally {
@@ -299,7 +299,9 @@ describe('worker restart', () => {
     }
     const next = w.create();
     await next.wake();
-    expect(await w.get(ref.planId, next)).toMatchObject({ status: 'finished', activeMs: 4_000, endedAt: expect.any(Number) });
+    const finished = await w.get(ref.planId, next);
+    expect(finished).toMatchObject({ status: 'finished', activeMs: 4_000, endedAt: expect.any(Number) });
+    expect(finished.finalizing).toBeUndefined();
     expect((await w.service.plans(w.ids.alpha)).find((p) => p.id === ref.planId)).toMatchObject({ status: 'finished', tabIds: [] });
     expect(w.visits).toHaveLength(1);
   });

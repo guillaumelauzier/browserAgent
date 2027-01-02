@@ -66,8 +66,6 @@ export function compareRuns(now: FindingSnapshot, before: FindingSnapshot, compa
 
 function statusOf(meta: RunMeta, run: RunRecord | undefined, nextAttemptAt: number | undefined): RunViewStatus {
   if (meta.endedAt !== undefined) return run?.status === 'completed' && meta.stopReason === undefined ? 'finished' : 'stopped';
-  // The item ledger can be terminal while the report and the project tab are still being finalized.
-  if (run?.status === 'completed' || run?.status === 'cancelled') return 'finalizing';
   if (run?.status === 'paused') return run.pauseReason === 'person' || run.pauseReason === 'restart' ? 'paused' : 'needs_you';
   if (run?.status === 'handoff') return 'needs_you';
   return nextAttemptAt === undefined ? 'running' : 'waiting';
@@ -81,11 +79,13 @@ export async function runView(meta: RunMeta, stored: StoredRun | undefined, item
   const starts = Math.max(stored?.run.notBefore ?? 0, Math.min(...open.map((i) => i.notBefore ?? 0)));
   const nextAttemptAt = open.length && !runningNow && stored?.run.status === 'running' && starts > now ? starts : undefined;
   const status = statusOf(meta, stored?.run, nextAttemptAt);
+  // The report and tab release can still be pending after the item ledger ends.
+  const finalizing = status === 'running' && (stored?.run.status === 'completed' || stored?.run.status === 'cancelled');
   const left = items.length ? open.length : meta.startUrls.length;
 
   const times = items.flatMap((i) => i.attempts.filter((a) => a.outcome === 'done').map((a) => a.endedAt! - a.startedAt));
   const each = times.length ? times.reduce((a, b) => a + b, 0) / times.length : itemMs;
-  const workDone = status === 'finalizing' || status === 'finished' || status === 'stopped';
+  const workDone = finalizing || status === 'finished' || status === 'stopped';
 
   const { observations, leftOut } = observationsOf(items);
   const snapshot = await buildSnapshot(observations);
@@ -94,7 +94,7 @@ export async function runView(meta: RunMeta, stored: StoredRun | undefined, item
   return {
     planId: meta.planId, capability: meta.capability, label: CAPABILITY_LABELS[meta.capability],
     projectId: meta.projectId, projectName: meta.projectName, environmentId: meta.environmentId, environmentLabel: meta.environmentLabel, ...(meta.roleId !== undefined && { roleId: meta.roleId }),
-    status, ...(message && { message }),
+    status, ...(finalizing && { finalizing }), ...(message && { message }),
     items: items.length ? items.map(itemView) : meta.startUrls.map((url, i) => ({ id: `page-${i + 1}`, url, state: 'waiting' })),
     // Just after the last page the time is not saved yet; it ended with that page.
     activeMs: meta.activeMs + (meta.activeSince !== undefined ? Math.max(0, (workDone ? (stored?.run.updatedAt ?? now) : now) - meta.activeSince) : 0),
