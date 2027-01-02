@@ -70,6 +70,28 @@ describe('priority sources', () => {
     }
   });
 
+  it('checks the owner-supplied address independently of addresses inside a batch', () => {
+    const result = importListings({ source: source('indeed'), market: 'canada', retrievedAt: at,
+      url: 'https://www.ch.indeed.com/viewjob?jk=synthetic', content: [
+        'Title: Engineer\nEmployer: Example Robotics\nSource URL: https://ca.indeed.com/viewjob?jk=one',
+        'Title: Analyst\nEmployer: Example Robotics\nSource URL: https://ca.indeed.com/viewjob?jk=two',
+      ].join('\n---\n') });
+    expect(result.listings).toEqual([]);
+    expect(result.rejected[0]?.reason).toMatch(/another market/);
+  });
+
+  it('preserves the original application link separately from the posting address', () => {
+    const board = 'https://www.jobs.ch/en/vacancies/synthetic-1?trk=board';
+    const original = 'https://careers.example.test/apply/12?utm_source=board&role=12';
+    const content = JSON.stringify({ '@type': 'JobPosting', hiringOrganization: { name: 'Example Robotics' },
+      title: 'Engineer', url: board, applicationUrl: original });
+    const out = importListings({ source: source('jobs_ch'), market: 'switzerland', retrievedAt: at, content });
+    expect(out.listings[0]).toMatchObject({ provenance: { url: board }, applyUrl: original, canonicalUrl: 'https://careers.example.test/apply/12?role=12' });
+    const other = importListings({ source: source('indeed'), market: 'switzerland', retrievedAt: at, content });
+    expect(other.listings).toEqual([]);
+    expect(other.rejected[0]?.reason).toMatch(/reports jobs\.ch as its source/i);
+  });
+
   it('cover exactly the pairings of the registry', () => {
     const registered = REGISTRY.map((p) => `${p.provider}/${p.market}`).sort();
     expect(PAIRS.map(([id, m]) => `${id}/${m}`).sort()).toEqual(registered);
@@ -140,6 +162,9 @@ describe('pages', () => {
   it.each([
     ['allowed', {}, 'jobs_ch'],
     ['redirect to an employer', { url: 'https://careers.example.test/12' }, 'left_source'],
+    ['redirect to another board', { url: 'https://www.jobup.ch/en/jobs/synthetic' }, 'left_source'],
+    ['arrives from an unknown origin', { requestedUrl: 'https://jobs.example.test/1' }, 'unknown_origin'],
+    ['retired source that did not redirect', { requestedUrl: 'https://www.workopolis.com/job/1', url: 'https://www.workopolis.com/job/1' }, 'gone'],
     ['unknown site', { requestedUrl: 'https://jobs.example.test/1', url: 'https://jobs.example.test/1' }, 'unknown_origin'],
     ['look-alike domain', { requestedUrl: 'https://evil-jobs.ch/1', url: 'https://evil-jobs.ch/1' }, 'unknown_origin'],
     ['throttled', { status: 429 }, 'throttled'],
@@ -151,7 +176,7 @@ describe('pages', () => {
   ])('%s', (_name, over, expected) => expect(verdict(over)).toBe(expected));
   it('records a former name under the board that serves the page', () => {
     expect(assessPage(page({ requestedUrl: 'https://www.workopolis.com/job/1', url: 'https://ca.indeed.com/viewjob?jk=1' }), JOB_SOURCES)).toMatchObject({ ok: true, source: { id: 'indeed' }, alias: 'Workopolis' });
-    expect(assessPage(page({ requestedUrl: 'https://www.monstergulf.com/1', url: 'https://www.monstergulf.com/1' }), JOB_SOURCES)).toMatchObject({ ok: true, source: { id: 'foundit-gulf' }, alias: 'Monster Gulf' });
+    expect(assessPage(page({ requestedUrl: 'https://www.monstergulf.com/1', url: 'https://www.founditgulf.com/1' }), JOB_SOURCES)).toMatchObject({ ok: true, source: { id: 'foundit-gulf' }, alias: 'Monster Gulf' });
   });
   it('knows a shared domain only by its section', () => {
     expect([sourceOf('https://europa.eu/eures/portal', JOB_SOURCES)?.id, sourceOf('https://europa.eu/eures-fake', JOB_SOURCES)]).toEqual(['eures', undefined]);

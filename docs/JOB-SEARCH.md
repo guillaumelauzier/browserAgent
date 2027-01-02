@@ -26,7 +26,7 @@ The modules never open a page, contact an employer or submit anything on their o
 
 Of the form itself nothing is saved except the application record described below. The activity timeline, the audit log and the log keep that a field was filled in and on which site, never the answer or the page's content (`confidential` in [`BrowserController.ts`](../src/browser/BrowserController.ts)). If the policy asks for approval of a sensitive field, that prompt does show the answer.
 
-Jobs stay in the open page. They are not saved, and closing the page forgets them. Local ranking preferences let you compare location, work arrangement and minimum annual pay in a selected currency, and leave an employer out. Published pay remains in its original units. The job card names the source and parsing locale and shows the listing’s published application address. A saved CV or cover letter can be rebuilt in the editable draft form from the current verified facts and file versions.
+Jobs stay in the open page. They are not saved, and closing the page forgets them. Local ranking preferences compare location, work arrangement and minimum annual pay in the selected currency. Opt-in filters narrow the shortlist by location, work arrangement, published language and explicitly advertised visa sponsorship. Missing or conflicting evidence stays in **Check these first**. Sponsorship is a statement from the listing. The applicant confirms eligibility. Published pay remains in its original units. The job card shows the source, parsing locale and original listing and application addresses where available. A saved CV or cover letter can be rebuilt in the editable draft form from verified facts and file versions.
 
 | Fact | Used for matching | Used as a form answer |
 |---|---|---|
@@ -62,7 +62,7 @@ A short fact ("Python, 5 years", "German B2") counts as evidence for a requireme
 | Same employer, similar title, no different place | offered to the owner |
 | Different requisition IDs, or different job IDs on one board | never merged |
 
-A merged job keeps every source and lists the facts its sources disagree on.
+A merged job keeps every source and lists the facts its sources disagree on. Reimport of a source ID with a different employer, requisition or application destination keeps the earlier listing for review and leaves application to the owner. A changed destination needs its own employer and site verification.
 
 **Fit** ([`match.ts`](../src/jobsearch/match.ts)). Each requirement is mandatory, preferred or unclear, and is met, uncertain or without evidence in the owner's *confirmed* facts. "No evidence" means the profile does not mention it. It does not say the owner lacks it. The order depends only on the listings, facts and preferences. No model is used.
 
@@ -147,7 +147,7 @@ The supported sources, their markets and sites come from the [registry](../src/i
 
 "Tested" means the general formats, **not a provider's real pages or export files**. The Applications panel derives parsing conventions from the selected market and an optional copied address. A recognized regional origin from another market is flagged for correction. The owner can choose the listing language and region explicitly for copied material. The policy evidence in the registry records located official links. Authentication, quotas and automation permissions remain pending owner review. The two renames come from public reports, not from the sites.
 
-- **Pages.** `assessPage` refuses unknown and look-alike domains, a redirect away from the source, throttling, a human check, a closed listing and server errors. It never retries. A former name is recorded under the board that serves the page.
+- **Pages.** `assessPage` refuses unknown and look-alike domains, a redirect away from the source, throttling, a human check, a closed listing and server errors. It never retries. A former name is recorded under its documented successor after a matching redirect. The import checks a supplied source address and any entry addresses separately, so a valid row cannot conceal an unrelated or wrong-market source address.
 - **Employer check.** After a redirect to an application system, `verifyEmployerPage` needs an origin approved for this job, the employer's name, and the role or requisition.
 - **Dates.** `03/04/2027` is read day first, except for Canada, where it stays unread. Set `locale` when a listing uses another language than its board.
 - **Salary.** A bare `$` counts as CAD on a Canadian board and is marked as assumed. Hourly, monthly and yearly pay stay distinct.
@@ -155,3 +155,16 @@ The supported sources, their markets and sites come from the [registry](../src/i
 - **Limits.** 200 listings and 2 million characters per import. Listings without title or employer are reported, not guessed.
 
 To add a source: add it to the registry, its language to `READING` in [`sources/index.ts`](../src/jobsearch/sources/index.ts), a synthetic fixture and a line in `PAIRS` of `tests/unit/jobsearch-sources.test.ts`. The tests fail while one of them is missing.
+
+### Synthetic source acceptance
+
+The [source contract cases](../tests/unit/jobsearch-sources.test.ts) exercise each of the listed owner-import adapters. [Permission tests](../tests/unit/job-sources.test.ts) check that every pair permits owner-supplied data and that source automation needs independent authorization.
+
+| Market | Synthetic inputs covered | Employer handoff fixture |
+| --- | --- | --- |
+| Europe | Indeed HTML, LinkedIn and StepStone text, EURES CSV, Welcome to the Jungle HTML | German |
+| Switzerland | jobs.ch, jobup.ch and Job-Room text, JobScout24 CSV, Indeed JSON | Italian |
+| Canada | Indeed HTML, LinkedIn, Job Bank and Jobillico text, Eluta CSV | French Canadian |
+| UAE | Bayt and LinkedIn text, Naukrigulf and Indeed HTML, GulfTalent CSV | Arabic |
+
+Run `npm test -- tests/unit/job-sources.test.ts tests/unit/jobsearch-sources.test.ts tests/unit/jobsearch-listing.test.ts tests/unit/candidate-jobs.test.tsx tests/integration/run02-jobs.test.ts` to check imports, matches and review queues. The synthetic sources never contact their real providers. Production discovery and source-side application sending require an independently reviewed permission for that site and action. The shipped registry has no such grants.

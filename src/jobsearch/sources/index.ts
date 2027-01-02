@@ -3,10 +3,9 @@
  * and sites of the supported sources come from the registry (#341);
  * whether anything may run automatically is `decideJobAction`'s answer alone.
  */
-import { onJobSite } from '../../integrations/jobs/decide';
 import { JOB_PROVIDERS, JOB_SOURCES as REGISTERED, type JobProviderId } from '../../integrations/jobs/registry';
 import type { Market } from '../listing';
-import type { JobSource } from './contract';
+import { hostMatches, type JobSource } from './contract';
 
 /** What reading a listing needs beyond the registry. `hosts`: other country sites the owner may copy from. */
 const READING: Record<JobProviderId, { locale: string; hosts?: string[] }> = {
@@ -72,12 +71,25 @@ export const JOB_SOURCES: readonly JobSource[] = [
 /** Parsing conventions for copied material; these never confer site permissions. */
 export function jobSourceLocales(source: JobSource, market: Market, url?: string): string[] {
   const sites = REGISTERED.find((pair) => pair.market === market && pair.provider === source.id)?.sites ?? [];
-  const forAddress = url ? sites.filter((site) => onJobSite(url, site)) : [];
+  const forAddress = url ? sites.filter((site) => matchesCopyAddress(url, site)) : [];
   return [...new Set([...(forAddress.length ? forAddress : sites).map((site) => site.locale), ...(sites.length ? [] : [source.locale])])];
 }
 
 /** A known origin in another market cannot be silently attributed to the selected one. */
 export function sourceMarketMismatch(source: JobSource, market: Market, url: string): boolean {
-  const pairs = REGISTERED.filter((pair) => pair.provider === source.id && pair.sites.some((site) => onJobSite(url, site)));
+  const pairs = REGISTERED.filter((pair) => pair.provider === source.id && pair.sites.some((site) => matchesCopyAddress(url, site)));
   return pairs.length > 0 && !pairs.some((pair) => pair.market === market);
+}
+
+/** Match copied addresses for attribution only. Site permissions always use exact origins. */
+function matchesCopyAddress(url: string, site: { origin: string; pathPrefix?: string }): boolean {
+  try {
+    const address = new URL(url);
+    const host = new URL(site.origin).hostname.replace(/^www\./, '');
+    if (!['https:', 'http:'].includes(address.protocol) || address.username || address.password ||
+        address.hostname.replace(/^www\./, '') !== host) return false;
+    return hostMatches(host, address.pathname, host + (site.pathPrefix ?? '').replace(/\/$/, ''));
+  } catch {
+    return false;
+  }
 }

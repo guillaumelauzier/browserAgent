@@ -167,6 +167,36 @@ describe('Applications page cards', () => {
     await click('Clear jobs');
     expect(at('job-review')).toBe('');
   });
+
+  it('filters published language and sponsorship and keeps a conflicting source entry manual', async () => {
+    await add('skill', 'Python');
+    const v = await view();
+    const onApply = vi.fn();
+    await act(async () => root.render(<JobsCard view={v} onDraft={() => undefined} onApply={onApply} />));
+    await paste([
+      'Job ID: A1\nTitle: Engineer\nEmployer: Example Studio\nLanguage: English\nSponsorship: Yes\nRequirements:\n- Python',
+      'Job ID: B1\nTitle: Analyst\nEmployer: Example Data\nLanguage: German\nSponsorship: No\nRequirements:\n- Python',
+      'Job ID: C1\nTitle: Developer\nEmployer: Example Labs\nLanguage: English\nRequirements:\n- Python',
+    ].join('\n---\n'));
+    const label = (name: string) => [...host.querySelectorAll('label')].find((item) => item.textContent?.startsWith(name))!;
+    const language = label('Language named in the listing').querySelector('select')!;
+    await act(async () => {
+      language.value = 'en';
+      language.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await act(async () => label('Require advertised visa sponsorship').querySelector('input')!.click());
+    expect(at('job-shortlist')).toContain('Example Studio');
+    expect(at('job-review')).toContain('Confirm the visa sponsorship');
+    expect(host.querySelector('[aria-label="Left out"]')?.textContent).toContain('Example Data');
+
+    await paste('Job ID: A1\nTitle: Engineer\nEmployer: Sample Studio\nLanguage: English\nSponsorship: Yes');
+    const conflict = [...host.querySelectorAll('[data-testid="job-review"] details')].find((job) => job.textContent?.includes('Example Studio'))!;
+    expect(conflict.textContent).toContain('conflicting application details');
+    expect(host.textContent).not.toContain('Sample Studio');
+    const apply = [...conflict.querySelectorAll('button')].find((item) => item.textContent === 'Fill in its form')!;
+    await act(async () => apply.click());
+    expect(onApply).toHaveBeenCalledWith(expect.objectContaining({ employer: 'Example Studio', manualReason: expect.any(String) }));
+  });
   it('says why nothing was read, and keeps the text', async () => {
     const v = await view();
     await act(async () => root.render(<JobsCard view={v} onDraft={() => undefined} onApply={() => undefined} />));
