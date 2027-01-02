@@ -6,11 +6,13 @@ import { groupListings, jobKeys, type DuplicateDecision, type JobGroup, type Pos
 import type { ListingWarning } from './listing';
 import { exclusion, matchJob, prepareProfile, type MatchFact, type JobMatch, type JobPreferences } from './match';
 import type { JobListing } from './listing';
+import { filterGroup, type ListingFilter } from './sources/filter';
 
 export interface ShortlistInput {
   listings: readonly JobListing[];
   facts: readonly MatchFact[];
   preferences: JobPreferences;
+  filters?: ListingFilter;
   /** `YYYY-MM-DD` in the owner's time zone. */
   today: string;
   /** Job keys (`jobKeys`) of applications already sent or still uncertain. */
@@ -42,6 +44,7 @@ const REVIEW_TEXT: Partial<Record<ListingWarning['code'], string>> = {
   unsafe_link: 'The application link cannot be used.',
   deadline_conflict: 'Names several deadlines.',
   deadline_unreadable: 'Its deadline cannot be read with certainty.',
+  identity_conflict: 'This source entry has conflicting application details. Verify it before using the listing.',
 };
 
 export function buildShortlist(input: ShortlistInput): Shortlist {
@@ -58,11 +61,12 @@ export function buildShortlist(input: ShortlistInput): Shortlist {
       continue;
     }
     // Expired only when every published date has passed.
-    if (latest && latest < input.today) {
+    if (latest && latest < input.today && group.listings.every((l) => l.deadline.dates.length > 0)) {
       out.suppressed.push({ group, reason: 'expired', detail: `Closed on ${latest}.` });
       continue;
     }
-    const excluded = group.listings.map((l) => exclusion(l, input.preferences)).find(Boolean);
+    const filtered = input.filters ? filterGroup(group.listings, input.filters) : undefined;
+    const excluded = group.listings.map((l) => exclusion(l, input.preferences)).find(Boolean) ?? filtered?.excluded;
     if (excluded) {
       out.suppressed.push({ group, reason: 'excluded', detail: excluded });
       continue;
@@ -73,6 +77,7 @@ export function buildShortlist(input: ShortlistInput): Shortlist {
       ...warnings.flatMap((w) => REVIEW_TEXT[w.code] ?? []),
       ...(dates[0] && dates[0] < input.today ? [`One source says it closed on ${dates[0]}.`] : []),
       ...(waiting.has(group.id) ? ['May be the same job as another entry.'] : []),
+      ...(filtered?.review ?? []),
       ...(match.fit === 'uncertain' ? ['Too little information to judge the fit.'] : []),
     ])];
     (review.length ? out.review : out.jobs).push({ group, match, warnings, review });

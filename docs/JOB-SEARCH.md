@@ -26,7 +26,7 @@ The modules never open a page, contact an employer or submit anything on their o
 
 Of the form itself nothing is saved except the application record described below. The activity timeline, the audit log and the log keep that a field was filled in and on which site, never the answer or the page's content (`confidential` in [`BrowserController.ts`](../src/browser/BrowserController.ts)). If the policy asks for approval of a sensitive field, that prompt does show the answer.
 
-Jobs stay in the open page. They are not saved, and closing the page forgets them. Local ranking preferences let you compare location, work arrangement and minimum annual pay in a selected currency, and leave an employer out. Published pay remains in its original units. The job card names the source and parsing locale and shows the listing’s published application address. A saved CV or cover letter can be rebuilt in the editable draft form from the current verified facts and file versions.
+Jobs stay in the open page. They are not saved, and closing the page forgets them. Local ranking preferences compare location, work arrangement and minimum annual pay in the selected currency. Opt-in filters narrow the shortlist by location, work arrangement, published language and explicitly advertised visa sponsorship. Missing or conflicting evidence stays in **Check these first**. Sponsorship is a statement from the listing. The applicant confirms eligibility. Published pay remains in its original units. The job card shows the source, parsing locale and original listing and application addresses where available. A saved CV or cover letter can be rebuilt in the editable draft form from verified facts and file versions.
 
 | Fact | Used for matching | Used as a form answer |
 |---|---|---|
@@ -62,7 +62,7 @@ A short fact ("Python, 5 years", "German B2") counts as evidence for a requireme
 | Same employer, similar title, no different place | offered to the owner |
 | Different requisition IDs, or different job IDs on one board | never merged |
 
-A merged job keeps every source and lists the facts its sources disagree on.
+A merged job keeps every source and lists the facts its sources disagree on. Reimport of a source ID with a different employer, requisition or application destination keeps the earlier listing for review and leaves application to the owner. A changed destination needs its own employer and site verification.
 
 **Fit** ([`match.ts`](../src/jobsearch/match.ts)). Each requirement is mandatory, preferred or unclear, and is met, uncertain or without evidence in the owner's *confirmed* facts. "No evidence" means the profile does not mention it. It does not say the owner lacks it. The order depends only on the listings, facts and preferences. No model is used.
 
@@ -76,7 +76,7 @@ One form step at a time: **plan → owner review → fill → read back**. Candi
 - **Owner only.** Work eligibility, salary, legal statements, personal characteristics, identity and bank details, passwords, signatures, checkboxes and other people's details are never filled. The same holds for an unapproved fact, several different approved answers, two fields with the same name and section, and a field that already holds another answer.
 - **Page checks.** Before and after every change the current page must still belong to an approved origin, name the employer and the selected role or requisition, show no other account and show no human check. Moving to another step requires a new preview. Otherwise filling stops, and what was already set stays visible.
 - **Sending before the end.** A page that says it saves while typing, an upload and "Next" each need their own authorization, with the destination shown. **A site that saves silently cannot be recognized**, so approving a plan always means the site may see those answers.
-- **Read back.** Each value is compared with what the page shows after typing, and again at the end. Fields that appear while filling come back as a new plan.
+- **Read back.** Each proposed value is checked against the approved fact and the current field. The plan checks native email, URL, number and date syntax. New duplicate fields, changed options and invalidated facts require a fresh read. Each value is compared with what the page shows after typing, and again at the end. Fields that appear while filling come back as a new plan.
 - **Submit.** A button that submits is never pressed here, in any of the five languages.
 - **Files.** The browser layer has no action that attaches a file. The plan names the approved file and version, and the owner attaches it. The workflow accepts an attaching port and then compares the SHA-256, but only tests provide one.
 - **Manual sites.** Nothing on the page is read. The owner gets the approved answers as a list to copy.
@@ -88,11 +88,11 @@ Every change runs through the existing browser actions, so site access, policy, 
 Code: [`application/submission.ts`](../src/jobsearch/application/submission.ts), [`FormFillCard.tsx`](../src/ui/components/candidate/FormFillCard.tsx), [`ApplicationReview.tsx`](../src/ui/components/jobs/ApplicationReview.tsx).
 
 1. **Review.** The final page must identify the approved employer and role or requisition. Review shows the exact native same-site POST address, owned fields, attached file versions and declarations. The file hash must match an approved local version. Hidden control state is checked as a fingerprint. A custom submit control with no verifiable native destination, another window or a cross-origin form action requires a manual handoff.
-2. **Approve.** The approval covers that payload’s SHA-256 and works once. The browser checks the native destination and form contents again after its own confirmation, just before activation. Changes to values, files, hidden controls or the native destination require review. The address identifies the native form. A page’s later JavaScript requests are outside this preview.
+2. **Approve.** The approval covers that payload’s SHA-256 and works once. The browser checks the native destination, form contents and rendered page evidence again after its own confirmation, just before activation. Changes to values, files, hidden controls, the page evidence or the native destination require review. The fingerprint includes the page evidence without storing its text in the application record. A page’s later JavaScript requests are outside this preview.
 3. **Store, then press.** The intent is stored first. A second click, a second worker or the same job on another board finds it and stops. The same employer and title without a shared identity needs the owner's word that it is another job. The browser layer's own approval for a submit click still applies.
 4. **Prove.** `confirmed` needs a new sentence of receipt on an approved site that also names the employer and the role or requisition. Without the job it is `submitted`. Anything else is `uncertain`, including a lost connection, a restart, and a form that is still open.
 
-An uncertain application is **never sent again automatically**. An active submission holds a per-application browser lock until it settles. A second window cannot reopen it while that lock is held. Restart recovery compares receipt wording against the acknowledgement fingerprints recorded before the click. A conflicting failure message or a different signed-in account does not prove delivery. The owner opens the confirmation or status page and has it checked, or records what they know. Only "it did not arrive" reopens a draft, which needs a new review and approval. If the click was refused before it reached the page, the application returns to draft.
+An uncertain application is **never sent again automatically**. An active submission holds a per-application browser lock until it settles. A second window cannot reopen it while that lock is held. Restart recovery compares receipt wording against the acknowledgement fingerprints recorded before the click. When a result mixes old receipts and a new acknowledgement, the new wording needs to identify the employer and job to confirm delivery. Conflicting explicit employer or requisition evidence prevents confirmation. The owner opens the confirmation or status page and has it checked, or records what they know. Only "it did not arrive" reopens a draft, which needs a new review and approval. If the click was refused before it reached the page, the application returns to draft.
 
 | Status | Meaning |
 | --- | --- |
@@ -118,6 +118,12 @@ Code: [`statusSheet.ts`](../src/jobsearch/application/statusSheet.ts), [`applica
 The spreadsheet's ID and title, the account's opaque ID and the exported values are kept in `chrome.storage.local` under `jobApplicationSheet`. **Use another** forgets them; the Sheet stays as it is. The audit log keeps counts only. Everyone who can open the spreadsheet sees the rows. At most 500 applications per export.
 
 Final file verification reads the owner-attached files locally to compute hashes, within a 16 MiB combined bound. The extension stores approved version references and does not keep file bytes. Unverifiable files and custom submission flows stay manual. Receipts use fixed expressions in five languages and leave unfamiliar wording uncertain. E-mail confirmations are not read.
+
+### Synthetic employer acceptance
+
+Run `npm test -- tests/integration/jobsearch-form.test.ts tests/integration/jobsearch-submit.test.ts tests/unit/job-application-review.test.tsx` to check the 20-field known-answer path, reporting of missing and changed fields, confirmation evidence and recovery. Then run `npm run test:e2e -- tests/e2e/application-approval.spec.ts` with the pinned Playwright Chromium installed. That fixture exercises one owner-approved send and one rejected destination change in each market, using German, Italian, French Canadian and Arabic employer pages. The fixture intercepts every submit locally.
+
+For any separately authorized employer pilot, record the job and destination in the owner's browser, review each proposed answer and verify the assembled form before approving. If a form moves or an account or requisition changes, discard the preview and start with fresh evidence. If the receipt is missing, use **Check the open page** or record the employer's confirmation. The extension can guarantee that it will not automatically replay an uncertain click. Only the employer can establish receipt and server-side deduplication.
 
 ## Sources (#365, #366)
 
@@ -147,7 +153,7 @@ The supported sources, their markets and sites come from the [registry](../src/i
 
 "Tested" means the general formats, **not a provider's real pages or export files**. The Applications panel derives parsing conventions from the selected market and an optional copied address. A recognized regional origin from another market is flagged for correction. The owner can choose the listing language and region explicitly for copied material. The policy evidence in the registry records located official links. Authentication, quotas and automation permissions remain pending owner review. The two renames come from public reports, not from the sites.
 
-- **Pages.** `assessPage` refuses unknown and look-alike domains, a redirect away from the source, throttling, a human check, a closed listing and server errors. It never retries. A former name is recorded under the board that serves the page.
+- **Pages.** `assessPage` refuses unknown and look-alike domains, a redirect away from the source, throttling, a human check, a closed listing and server errors. It never retries. A former name is recorded under its documented successor after a matching redirect. The import checks a supplied source address and any entry addresses separately, so a valid row cannot conceal an unrelated or wrong-market source address.
 - **Employer check.** After a redirect to an application system, `verifyEmployerPage` needs an origin approved for this job, the employer's name, and the role or requisition.
 - **Dates.** `03/04/2027` is read day first, except for Canada, where it stays unread. Set `locale` when a listing uses another language than its board.
 - **Salary.** A bare `$` counts as CAD on a Canadian board and is marked as assumed. Hourly, monthly and yearly pay stay distinct.
@@ -155,3 +161,16 @@ The supported sources, their markets and sites come from the [registry](../src/i
 - **Limits.** 200 listings and 2 million characters per import. Listings without title or employer are reported, not guessed.
 
 To add a source: add it to the registry, its language to `READING` in [`sources/index.ts`](../src/jobsearch/sources/index.ts), a synthetic fixture and a line in `PAIRS` of `tests/unit/jobsearch-sources.test.ts`. The tests fail while one of them is missing.
+
+### Synthetic source acceptance
+
+The [source contract cases](../tests/unit/jobsearch-sources.test.ts) exercise each of the listed owner-import adapters. [Permission tests](../tests/unit/job-sources.test.ts) check that every pair permits owner-supplied data and that source automation needs independent authorization.
+
+| Market | Synthetic inputs covered | Employer handoff fixture |
+| --- | --- | --- |
+| Europe | Indeed HTML, LinkedIn and StepStone text, EURES CSV, Welcome to the Jungle HTML | German |
+| Switzerland | jobs.ch, jobup.ch and Job-Room text, JobScout24 CSV, Indeed JSON | Italian |
+| Canada | Indeed HTML, LinkedIn, Job Bank and Jobillico text, Eluta CSV | French Canadian |
+| UAE | Bayt and LinkedIn text, Naukrigulf and Indeed HTML, GulfTalent CSV | Arabic |
+
+Run `npm test -- tests/unit/job-sources.test.ts tests/unit/jobsearch-sources.test.ts tests/unit/jobsearch-listing.test.ts tests/unit/candidate-jobs.test.tsx tests/integration/run02-jobs.test.ts` to check imports, matches and review queues. The synthetic sources never contact their real providers. Production discovery and source-side application sending require an independently reviewed permission for that site and action. The shipped registry has no such grants.

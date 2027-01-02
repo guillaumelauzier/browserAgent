@@ -31,17 +31,54 @@ export interface LocationFilter {
   remote?: readonly ('remote' | 'hybrid' | 'onsite')[];
 }
 
+export interface ListingFilter extends LocationFilter {
+  location?: string;
+  language?: string;
+  /** The employer explicitly advertises visa sponsorship for the listing. */
+  requireSponsorship?: boolean;
+}
+
+type Criterion = 'published location' | 'canton' | 'work arrangement' | 'published language' | 'visa sponsorship';
+
+/** Returns each selected criterion and what this listing actually states. */
+export function filterEvidence(l: JobListing, f: ListingFilter): Partial<Record<Criterion, boolean | null>> {
+  const checks: Partial<Record<Criterion, boolean | null>> = {};
+  const words = (value: string) => fold(value).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const wantedLocation = f.location && words(f.location);
+  if (wantedLocation) {
+    const published = words([l.location.raw, l.location.country].filter(Boolean).join(' '));
+    const wantedCantons = l.provenance.market === 'switzerland' ? cantonsOf(f.location) : [];
+    const matches = ` ${published} `.includes(` ${wantedLocation} `) || cantonsOf(l.location.raw).some((canton) => wantedCantons.includes(canton));
+    checks['published location'] = matches ? true : !published || l.remote === 'remote' ? null : false;
+  }
+  if (f.cantons?.length) {
+    const cantons = cantonsOf(l.location.raw);
+    checks.canton = cantons.length ? cantons.some((code) => f.cantons!.includes(code)) : null;
+  }
+  if (f.remote?.length) checks['work arrangement'] = l.remote === 'unknown' ? null : f.remote.includes(l.remote);
+  if (f.language) checks['published language'] = l.languages.length ? l.languages.some((language) => language.code === f.language) : null;
+  if (f.requireSponsorship) checks['visa sponsorship'] = l.sponsorship === 'unknown' ? null : l.sponsorship === 'offered';
+  return checks;
+}
+
+/** A repost with missing or contradictory evidence stays available for owner review. */
+export function filterGroup(listings: readonly JobListing[], filter: ListingFilter): { excluded?: string; review: string[] } {
+  const reviews: string[] = [];
+  const checks = listings.map((listing) => filterEvidence(listing, filter));
+  for (const criterion of Object.keys(checks[0] ?? {}) as Criterion[]) {
+    if (checks.every((evidence) => evidence[criterion] === false)) return { excluded: `Does not match the ${criterion} filter.`, review: [] };
+    if (!checks.every((evidence) => evidence[criterion] === true)) reviews.push(`Confirm the ${criterion}: the listings give incomplete or conflicting evidence.`);
+  }
+  return { review: reviews };
+}
+
 export function filterListings(listings: readonly JobListing[], f: LocationFilter): { matching: JobListing[]; unknown: JobListing[] } {
   const matching: JobListing[] = [];
   const unknown: JobListing[] = [];
   for (const l of listings) {
-    const cantons = cantonsOf(l.location.raw);
-    const checks = [
-      f.cantons?.length ? (cantons.length ? cantons.some((c) => f.cantons!.includes(c)) : undefined) : true,
-      f.remote?.length ? (l.remote === 'unknown' ? undefined : f.remote.includes(l.remote)) : true,
-    ];
+    const checks = Object.values(filterEvidence(l, f));
     if (checks.includes(false)) continue;
-    (checks.includes(undefined) ? unknown : matching).push(l);
+    (checks.includes(null) ? unknown : matching).push(l);
   }
   return { matching, unknown };
 }

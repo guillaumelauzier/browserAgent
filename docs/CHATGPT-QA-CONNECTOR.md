@@ -85,35 +85,20 @@ suite is running.
 
 | Tool | Arguments | Result |
 |---|---|---|
-| browser_agent_qa_status | empty object | Current run state, whether the owner enabled runs, live progress, and the last sanitized test-level result |
-| browser_agent_qa_start | empty object | Starts the single fixed fixture suite if locally enabled; returns immediately so clients can poll status |
+| `browser_agent_qa_status` | Optional UUID v4 `requestId` | State, owner enablement, aggregate progress and terminal result counts |
+| `browser_agent_qa_start` | Optional UUID v4 `requestId` | Starts the fixed fixture suite when locally enabled and returns its request ID |
+| `browser_agent_qa_cancel` | Required UUID v4 `requestId` | Cancels a named run and reports cleanup state |
 
-States: idle, running, passed, failed, error. Results include:
+The MCP responses expose request state, aggregate fixture and attempt counts,
+fixed setup reason codes, elapsed time when available, unexpected/flaky/skipped
+counts, global errors, exit code and diagnostic completeness. A start or
+cancel replay returns the same level of evidence for its named run.
 
-- The launch revision and checkout cleanliness, Playwright outcome counts
-  (expected, unexpected, flaky, skipped), global error count, elapsed time and
-  subprocess exit code. Setup/report failures use fixed reason codes such as
-  `fixture_port_occupied`, `chromium_missing`, and `global_setup_error`.
-- While running, build/setup or testing phase, number of collected tests,
-  number of distinct tests with completed attempts, total completed attempts,
-  current test declaration (file and line), and the last completed attempt's
-  status and duration. Counts of completed attempts include retries. Progress
-  can lag by a polling interval and is not an assertion of success.
-- After completion, each test's outcome, repository-relative file and
-  declaration line, source-verified static title (or file/line fallback for
-  runtime-generated or unrecognized titles), total attempt duration, and
-  individual attempt status/duration. Failed attempts include a fixed
-  diagnostic category, sanitized description, and assertion line if available.
-  Skipped tests include recognized reason codes or an explicit unknown reason.
-  `diagnosticsComplete` indicates that collected rows reconcile with the
-  aggregate counts.
-- At most one automatic Playwright retry on an unexpected failure. A pass on
-  retry remains flaky, not a clean pass. No separate full-suite rerun is
-  triggered. The 20-minute overall budget includes retries.
-- The dashboard shows errors/skips and all attempt durations and offers a
-  **Download sanitized JSON report** link for the terminal state only. The
-  same sanitized result is available through `browser_agent_qa_status`.
-  The raw reporter file is never downloadable.
+The local dashboard keeps the source-verified synthetic test names, locations,
+attempt summaries and safe diagnostics. Its **Download sanitized JSON report**
+link is available after a run ends. The raw report never leaves the fixture
+runner. A pass on retry remains flaky. The 20-minute overall limit includes
+the one permitted Playwright retry.
 
 Expected means Playwright's expected outcome, not necessarily a literal
 passing assertion. A nonzero exit, unexpected/flaky outcomes, global setup
@@ -123,10 +108,9 @@ absolute paths, page contents, URLs and attachments are not shared.
 
 Example prompts after connection:
 
-- "Run the synthetic fixture suite. Poll progress and list failures, skips,
-  their diagnostic messages and attempt durations."
-- "Which tests needed a retry? Report flaky tests as failures of the clean
-  pass gate."
+- "Run the synthetic fixture suite. Poll progress and report the numbers of
+  unexpected, skipped and flaky results."
+- "Did the synthetic suite pass cleanly? Include the request ID and totals."
 - "Check whether the current run has any setup errors. Do not guess."
 
 Results are shared across the local QA process and are lost when it restarts.

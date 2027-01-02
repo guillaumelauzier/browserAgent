@@ -4,7 +4,7 @@
  * the names must be compatible. Everything else becomes a candidate that a
  * person decides on (./queue.ts). Nothing here judges a company.
  */
-import { registrationKey } from '../compare';
+import { registrationKey, valuesAgree } from '../compare';
 import { ownObservations, recordRegistration } from '../status';
 import type { BusinessField, BusinessRecord, FieldValues, LookupOutcome, Observation, Registration } from '../types';
 import { validateBusinessRecord, type BusinessValidationOptions } from '../validate';
@@ -42,6 +42,7 @@ export interface RegistryCheck {
   retrievedAt: number;
   outcome: 'joined' | 'candidates' | 'entry_rejected' | LookupOutcome;
   sourceVersion?: string;
+  publisherUrl?: string;
   /** The date the register data describes. */
   asOf?: number;
   observationIds: string[];
@@ -106,10 +107,18 @@ const version = (r: RegistryReply | undefined) => (r ? { sourceVersion: r.source
 async function askOne(s: State, adapter: RegistryAdapter, queries: RegistryQuery[], own: Registration | undefined, names: string[], o: CheckOptions): Promise<void> {
   const { authority, jurisdiction } = adapter.source;
   let reply: RegistryReply | undefined;
+  let inconsistent = false;
   const entries = new Map<string, RegistryEntry>();
   const ask = async (q: RegistryQuery) => {
-    reply = await withTimeout((signal) => adapter.find(q, signal), o);
-    for (const e of reply.entries) entries.set(`${registrationKey(e.registration)}|${e.locator}`, e);
+    const received = await withTimeout((signal) => adapter.find(q, signal), o);
+    if (reply && (received.sourceVersion !== reply.sourceVersion || received.asOf !== reply.asOf)) inconsistent = true;
+    reply = received;
+    for (const e of reply.entries) {
+      const key = `${registrationKey(e.registration)}|${e.locator}`;
+      const existing = entries.get(key);
+      if (existing && JSON.stringify(existing) !== JSON.stringify(e)) inconsistent = true;
+      entries.set(key, e);
+    }
   };
   try {
     for (const q of queries) await ask(q);
@@ -127,12 +136,19 @@ async function askOne(s: State, adapter: RegistryAdapter, queries: RegistryQuery
   const found = [...entries.values()];
   if (!found.length) return failed(s, authority, jurisdiction, 'no_result', o, reply);
 
-  const check: RegistryCheck = { id: o.newId('check'), authority, jurisdiction, retrievedAt: o.now, outcome: 'candidates', observationIds: [], notes: [...new Set(found.flatMap((e) => e.notes))], ...version(reply) };
+  const check: RegistryCheck = { id: o.newId('check'), authority, jurisdiction, retrievedAt: o.now, outcome: 'candidates', observationIds: [], notes: [], ...version(reply), ...(adapter.source.publisherUrl && { publisherUrl: adapter.source.publisherUrl }) };
   s.ledger.checks.push(check);
   // A register speaks only for itself, and only about the past.
-  const sound = !!reply.sourceVersion && reply.asOf > 0 && reply.asOf <= o.now && found.every((e) => e.registration.authority === authority && e.registration.jurisdiction === jurisdiction);
+  const validEntry = (entry: RegistryEntry, sourceReply: RegistryReply): boolean => {
+    if (entry.registration.authority !== authority || entry.registration.jurisdiction !== jurisdiction) return false;
+    const probe: BusinessRecord = { schemaVersion: 1, id: 'probe', fields: { officialDomain: s.record.fields.officialDomain ?? [] }, failedLookups: [], kyb: { status: 'not_started' }, individualChecks: [] };
+    let nextId = 0;
+    return !!join(probe, entry, sourceReply, adapter, { ...o, newId: () => `probe-${++nextId}` });
+  };
+  const sound = !inconsistent && !!reply.sourceVersion && reply.asOf > 0 && reply.asOf <= o.now && found.every((e) => validEntry(e, reply!));
   if (!sound) return void (check.outcome = 'entry_rejected');
 
+  check.notes = [...new Set(found.flatMap((e) => e.notes))].filter((note) => /^[a-z_]{1,60}$/.test(note));
   const ownKey = registrationKey(own);
   for (const entry of found) {
     const key = registrationKey(entry.registration);
@@ -141,7 +157,7 @@ async function askOne(s: State, adapter: RegistryAdapter, queries: RegistryQuery
     if (twin) signals.push('duplicate_number');
     const decided = candidateDecision(s.ledger, entry);
     if (decided === 'different_entity') continue;
-    const verified = !signals.some((x) => x === 'names_differ' || x === 'name_unknown' || x === 'jurisdiction_differs');
+    const verified = (signals.includes('name_matches') || signals.includes('former_name_matches')) && !signals.includes('jurisdiction_differs');
     if (ownKey && key === ownKey && !twin && (verified || decided === 'same_entity')) {
       const joined = join(s.record, entry, reply, adapter, o);
       if (!joined) {
@@ -175,7 +191,7 @@ function compareEntry(record: BusinessRecord, entry: RegistryEntry, names: strin
   // Country level: a claim may name a subdivision that the register does not, or the reverse.
   const places = claims.flatMap((c) => (c.jurisdiction ? [c.jurisdiction] : []));
   const stated = places.length ? places : ownObservations(record, 'country', now).filter((x) => x.sourceType !== 'registry').map((x) => x.value);
-  if (stated.length && !stated.some((p) => p.slice(0, 2).toUpperCase() === entry.registration.jurisdiction.slice(0, 2))) signals.push('jurisdiction_differs');
+  if (stated.some((p) => p.slice(0, 2).toUpperCase() !== entry.registration.jurisdiction.slice(0, 2)) || (entry.country && entry.country !== entry.registration.jurisdiction.slice(0, 2))) signals.push('jurisdiction_differs');
   return signals;
 }
 
@@ -185,23 +201,24 @@ function join(record: BusinessRecord, entry: RegistryEntry, reply: RegistryReply
   const ids: string[] = [];
   const add = <F extends BusinessField>(field: F, value: FieldValues[F]) => {
     const list = (next.fields[field] ??= []) as Observation<FieldValues[F]>[];
+    const url = entry.url ?? adapter.source.publisherUrl;
+    const previous = list.find((obs) => obs.observedAt === reply.asOf && obs.locator === entry.locator && obs.url === url && registrationKey(obs.registryEntry) === registrationKey(entry.registration) && valuesAgree(field, obs.value, value));
+    if (previous) { ids.push(previous.id); return; }
     const id = o.newId('obs');
     list.push({
       id,
       value,
       sourceType: 'registry',
       registryEntry: { ...entry.registration },
-      ...(entry.url ? { url: entry.url } : {}),
+      ...(url && { url }),
       locator: entry.locator,
       observedAt: reply.asOf,
+      retrievedAt: o.now,
       method: adapter.source.access === 'official_extract' ? 'official_extract' : 'registry_lookup',
       confidence: 'high',
     });
     ids.push(id);
   };
-  // The same snapshot read twice is one observation, not two.
-  const known = (next.fields.registration ?? []).some((x) => x.sourceType === 'registry' && x.observedAt === reply.asOf && registrationKey(x.registryEntry) === registrationKey(entry.registration));
-  if (known) return { record: next, ids };
   add('registration', { ...entry.registration });
   add('legalName', entry.legalName);
   if (entry.status) add('registrationStatus', { ...entry.status });

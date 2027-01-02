@@ -1,6 +1,6 @@
 # Business facts from company websites
 
-**Status:** FIXTURE only (#367, part of #336). The modules work and are tested on synthetic pages. Facts can be added to a [business record](BUSINESS-RECORDS.md). Nothing is **connected** to the browser, the side panel or storage yet, and no real website has been read.
+**Status:** FIXTURE only (#367, part of #336). The modules work and are tested on synthetic pages. Facts can be added to a [business record](BUSINESS-RECORDS.md). The **Business** side panel can capture an owner-selected public page into local storage. No real website was used for development or verification.
 
 Code: `src/business/website/`. Everything runs locally and deterministically: no model call, and no request of its own.
 
@@ -34,7 +34,8 @@ Code: `src/business/website/`. Everything runs locally and deterministically: no
 | Registration number | `registration`, and `country` when the page names the register's country |
 | E-mail | `channels`, for role mailboxes only |
 | Name of an approved subsidiary | `subsidiaries`. Its other facts belong to its own record |
-| Address, market, price, VAT number | Left out: the record has no field for them |
+| Industry, market, business model | `industries`, `markets`, `businessModels` when explicitly stated |
+| Address, price, VAT number | Available to the bounded extractor; left out of the stored business record |
 | Phone | Left out: a page rarely says whether a line is fixed |
 
 - **Register ids** are set only where the number alone names one entry in the country. A German Handelsregister number also needs its court, so the claim stays incomplete and a person decides.
@@ -71,4 +72,12 @@ Negative controls, each in a temporary change: counting sections about other com
 - Address shapes cover the supported countries' common postcode forms. A postcode or street word outside them stays unknown.
 - robots.txt is not fetched. The caller passes disallowed paths.
 - Late contact details depend on the caller waiting for the page to render. The corpus simulates that wait.
-- Approved domains and the live connection wait for #344.
+- Owner-run permission checks on real sites remain outstanding.
+
+## Business workbench
+
+In **Business**, create a venture and add a company with its approved HTTPS homepage. Open an unauthenticated public page yourself, choose **Use open company page**, then review the address and choose **Read this public page**. The browser checks the exact tab and address again just before reading. The existing site access and manual-site policy still apply. The workbench reads one selected page per action and keeps up to six per company. It proposes other public pages after a successful read. Recent pages reuse the previous observations for seven days unless you choose **Refresh this page now**.
+
+The local record keeps supported company observations, source addresses, timestamps and locators, without raw pages or matched snippets. The combined evidence section labels all website observations as company claims. Explicit industry labels and country-coded market claims use the same provenance as products. The standalone bounded multi-page runner remains available to port callers. The workbench leaves navigation to the owner, which avoids following redirects or downloading material automatically. Public pages behind challenges, password forms, unapproved hosts and private addresses are refused. A conflicting canonical link or identity keeps the observations in review. Tests use fictional domains and rendered synthetic pages.
+
+When a complete, attributable read replaces an earlier capture of the exact same address, the earlier values remain dated in local history. They no longer support current market classifications. A denied or incomplete read keeps the previous evidence. A contradictory name, country or canonical address remains visible across page reads until that page is reviewed again. Business-model extraction recognizes only explicit labels and known values such as subscription, licensing, marketplace and software as a service. Missing or unsupported text stays unknown.

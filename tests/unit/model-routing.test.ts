@@ -1,3 +1,4 @@
+import { ProviderHealth } from '../../src/agent/providers/ProviderHealth';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AgentError } from '../../src/shared/types/results';
 import {
@@ -250,6 +251,22 @@ describe('withModelRouting', () => {
     await p.complete({ messages: [], route: ctx('decide'), onRouted: (c) => chosen.push(c) });
     expect(seen.map((s) => s.model)).toEqual(['qwen3:4b', 'qwen3:8b', 'qwen3:8b']);
     expect(chosen.at(-1)).toMatchObject({ model: 'qwen3:8b', fallback: { wanted: 'qwen3:4b', reason: 'load_failed' } });
+  });
+
+  it('reconsiders a failed role model only after an explicit healthy reconnect', async () => {
+    const { build, seen } = fakeBuild({ 'qwen3:4b': new AgentError('MODEL_ERROR', 'Model provider returned HTTP 500.', true, { status: 500 }) });
+    const health = new ProviderHealth({
+      getConfig: async () => cfg,
+      fetchFn: async (url) => new Response(new URL(url).pathname === '/api/tags'
+        ? '{"models":[{"name":"qwen3:8b"},{"name":"qwen3:4b"}]}' : '{}'),
+    });
+    const p = withModelRouting(cfg, build, { settings: () => ({ enabled: true, profile: 'balanced', qualification: ALL_PASS }), installed: async () => ALL });
+    await p.complete({ messages: [], route: ctx('decide') });
+    await health.preflight();
+    await p.complete({ messages: [], route: ctx('decide') });
+    await health.preflight({ fresh: true });
+    await p.complete({ messages: [], route: ctx('decide') });
+    expect(seen.map((x) => x.model)).toEqual(['qwen3:4b', 'qwen3:8b', 'qwen3:8b', 'qwen3:4b', 'qwen3:8b']);
   });
 
   it('a timeout or any other error is never resent to another model', async () => {

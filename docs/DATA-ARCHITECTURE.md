@@ -36,6 +36,7 @@ Optional fields added to stored records without a schema version change. Older r
 | Record | Field | Meaning | Issue |
 |---|---|---|---|
 | `CrmState` (`crm` key) | `suppressed?` | Keyed hashes of contacts the owner skipped or deleted, so an import does not bring them back. | #358 |
+| `ContactCapture` (`crm` key) | `history?` | Up to five local revisions with source, processing basis, timestamps and field names. Previous values are not copied. The owner can delete the history with the contact and each revision expires independently. | #70 |
 | `JobRecord` | `columnDrift?` | Header-row mismatch detected before a write; the job stays paused until a remap or matching headers clear it. | #14 |
 | `JobRecord` | `setupPending?` | Start-of-run writes (status header, duplicate marks) were blocked; Resume performs them first. | #14 |
 | `JobRecord.current` | `manualValues?` | Typed manual values held back by column drift; written on Resume under the confirmed mapping. | #14 |
@@ -70,3 +71,9 @@ Contracts only: no store exists yet, and no IndexedDB version changes. See
   record is kept until the owner deletes it. No default periods are set and
   nothing deletes automatically yet. Both belong to the store (#345) and are the
   owner's choice.
+
+## Local business ventures (#367, #368)
+
+`businessWorkspaces` in `chrome.storage.local` is a new, versioned store. Existing business observations remain readable, with optional industry and market fields. The store holds venture and company labels, approved public domains, company evidence, selected page dates and change hashes, registry check metadata and human evidence decisions. It stores neither raw pages nor source CSV contents. The extension service worker serializes mutations, and every company operation takes both the venture and company IDs. Deleting a venture removes its local company data; an unknown store version is refused without replacing it.
+
+The separate versioned `businessDirectories` local store holds a venture's market brief, evidence-bound role decisions, and approved account and numeric worksheet bindings. Each write stores its intent before the request. The store records verified cells only after readback and retains uncertain intent across worker restarts. A venture cannot be unlinked or deleted while one of its writes is awaiting reconciliation.

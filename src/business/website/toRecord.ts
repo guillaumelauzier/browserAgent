@@ -4,6 +4,7 @@
  * in. Everything else is listed with a reason, never dropped silently.
  */
 import { valuesAgree } from '../compare';
+import { businessModel } from '../models';
 import type { BusinessField, BusinessRecord, Confidence, FailedLookup, FieldValues, LookupOutcome, Observation, RegistrationClaim } from '../types';
 import { isRoleMailbox, validateBusinessRecord, type BusinessValidationOptions } from '../validate';
 import { hostKey, type ApprovedCompany } from './address';
@@ -60,9 +61,18 @@ function mapFact(f: WebsiteFact): Mapped[] | LeftOutReason {
       return [{ field: 'tradingNames', value: f.value }];
     case 'offering':
       return [{ field: 'products', value: f.value }];
+    case 'industry':
+      return [{ field: 'industries', value: f.value }];
+    case 'business_model': {
+      const model = businessModel(f.value);
+      return model ? [{ field: 'businessModels', value: model }] : 'not_accepted';
+    }
+    case 'market':
+      return [{ field: 'markets', value: f.value }];
     case 'registration_number': {
       const authority = f.authority && Object.hasOwn(REGISTER_IDS, f.authority) ? REGISTER_IDS[f.authority] : undefined;
-      const claim: RegistrationClaim = { number: f.normalized, ...(authority && { authority }), ...(f.country && { jurisdiction: f.country }) };
+      const number = f.authority === 'REA' ? f.value.toUpperCase().replace(/\s/g, '') : f.normalized;
+      const claim: RegistrationClaim = { number, ...(authority && { authority }), ...(f.country && { jurisdiction: f.country }) };
       return [{ field: 'registration', value: claim }, ...(f.country ? [{ field: 'country' as const, value: f.country }] : [])];
     }
     case 'email':
@@ -75,7 +85,7 @@ function mapFact(f: WebsiteFact): Mapped[] | LeftOutReason {
 }
 
 /** The pages may be about another company: then every value waits for a person. */
-const DOUBTFUL = new Set(['name_mismatch', 'country_mismatch', 'ambiguous_domain']);
+const DOUBTFUL = new Set(['name_mismatch', 'country_mismatch', 'ambiguous_domain', 'several_names', 'several_countries', 'redirect_to_unapproved', 'canonical_unapproved', 'no_registered_name']);
 const NO_ANSWER: Partial<Record<InspectResult['stopped'], LookupOutcome>> = { done: 'no_result', denied: 'access_denied', challenge: 'access_denied', login: 'access_denied' };
 
 export function addWebsiteFacts(record: BusinessRecord, company: ApprovedCompany, result: InspectResult, o: ToRecordOptions): { ok: true; record: BusinessRecord; added: number; leftOut: LeftOut[] } | { ok: false; error: 'other_company' | 'invalid_record' } {
@@ -92,7 +102,7 @@ export function addWebsiteFacts(record: BusinessRecord, company: ApprovedCompany
   /** True when the record holds it afterwards. Each value is checked alone, so one bad value cannot block the rest. */
   const add = (m: Mapped, rest: Omit<Observation, 'id' | 'value'>): boolean => {
     const list = (next.fields[m.field] ?? []) as Observation<never>[];
-    if (list.some((x) => x.sourceType === rest.sourceType && x.url === rest.url && x.observedAt === rest.observedAt && valuesAgree(m.field, x.value, m.value as never))) return true;
+    if (list.some((x) => x.supersededAt === undefined && x.sourceType === rest.sourceType && x.confidence === rest.confidence && x.method === rest.method && x.url === rest.url && x.observedAt === rest.observedAt && valuesAgree(m.field, x.value, m.value as never))) return true;
     const valid = validateBusinessRecord({ ...next, fields: { ...next.fields, [m.field]: [...list, { id: o.newId('web'), value: m.value, ...rest }] } }, o);
     if (!valid.ok) return false;
     next = valid.record;

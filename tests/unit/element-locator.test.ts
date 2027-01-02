@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DOMInspector, RefRegistry } from '../../src/browser/dom/DOMInspector';
 import { ElementLocator, matchQuality } from '../../src/browser/dom/ElementLocator';
 import { AgentError } from '../../src/shared/types/results';
@@ -115,6 +115,19 @@ describe('ElementLocator', () => {
 });
 
 describe('DOMInspector sensitive fields', () => {
+  it('caps detailed snapshot work without dropping redaction geometry or weakening stale-ref checks', () => {
+    setup('<button>Save</button><button>Save</button><input type="password" value="synthetic">');
+    const describe = vi.spyOn(inspector, 'describe');
+    const snapshot = inspector.snapshot({ maxElements: 1 });
+    expect(describe).toHaveBeenCalledTimes(1);
+    expect(snapshot).toMatchObject({ elements: [{ name: 'Save' }], truncated: 2, sensitive: [{ kind: 'password' }] });
+    expect(JSON.stringify(snapshot)).not.toContain('synthetic');
+    const shown = snapshot.elements[0]!;
+    document.querySelector('button')!.remove();
+    // The omitted button was already on this page. It must not be used as the missing button.
+    expect(() => locator.locate({ ref: shown.ref })).toThrow(/was removed from the page/);
+  });
+
   it('never exposes password values', () => {
     setup('<input type="password" value="hunter2"><input autocomplete="cc-number" value="4111">');
     const els = inspector.snapshot().elements;

@@ -258,7 +258,10 @@ describe.each(modes)('#174/#245 synthetic performance matrix (%s)', (mode) => {
         expect(report.planApprovalMs ?? 0).toBe(0);
       }
       expect(report.activeMs).toBe(report.browserMs + (report.actionApprovalMs ?? 0) + report.modelWindowMs + report.unattributedMs);
-      expect(report.browserMs).toBe(usedDispatches.reduce((sum, { result }) => sum + result.durationMs - (result.approvalWaitMs ?? 0), 0));
+      // Browser time includes the snapshots used as evidence; action counters still exclude them.
+      const browserWithApprovalMs = dispatches.reduce((sum, { result }) => sum + result.durationMs, 0);
+      const controllerApprovalMs = dispatches.reduce((sum, { result }) => sum + (result.approvalWaitMs ?? 0), 0);
+      expect(report.browserMs).toBe(browserWithApprovalMs - controllerApprovalMs);
       expect(report.browserMs).toBeGreaterThanOrEqual(sample.writes.length * (CONTENT_DELAY_MS - 2));
       expect(summary.attempts.sent).toBe(requests.length);
       expect(summary.modelCalls).toBe(task.stats.modelCalls);
@@ -266,7 +269,7 @@ describe.each(modes)('#174/#245 synthetic performance matrix (%s)', (mode) => {
       if (scenario === 'write') expect(sample.value).toBe('12345');
       if (scenario === 'compound') {
         expect(task.variables.count_delete).toBe(1);
-        expect(task.metrics!.tools.totalMs - report.browserMs).toBeGreaterThanOrEqual(APPROVAL_DELAY_MS - 2);
+        expect(browserWithApprovalMs - report.browserMs).toBeGreaterThanOrEqual(APPROVAL_DELAY_MS - 2);
         expect(displayed['action-approval-time']?.value).toBe(`${report.actionApprovalMs} ms`);
       }
       if (scenario === 'negative') {

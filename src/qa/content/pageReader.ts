@@ -83,17 +83,26 @@ function visibleText(node: Node): string {
 function leadsSomewhere(a: Element): boolean | undefined {
   if (a.hasAttribute('onclick') || a.getAttribute('role') === 'button') return undefined;
   const href = (a.getAttribute('href') ?? '').trim();
-  if (href === '' || href === '#' || /^javascript:\s*(?:void\b.*|;)?$/i.test(href)) return false;
-  if (!href.startsWith('#') || href === '#top') return true;
-  let id = href.slice(1);
+  if (!href || /^javascript:\s*(?:void\b.*|;)?$/i.test(href)) return false;
+  const doc = a.ownerDocument;
+  let destination: URL;
   try {
-    id = decodeURIComponent(id);
+    destination = new URL(href, doc.baseURI);
   } catch {
-    // Keep it as written.
+    return undefined;
   }
-  // A hash route (`#/plans`) is decided by a script.
-  if (/^[/!]/.test(id)) return undefined;
-  return !!a.ownerDocument.getElementById(id) || a.ownerDocument.getElementsByName(id).length > 0;
+  if (/^(?:mailto|tel|sms):$/.test(destination.protocol)) return true;
+  if (!/^https?:$/.test(destination.protocol)) return undefined;
+  const fragment = destination.hash.slice(1);
+  destination.hash = '';
+  if (destination.href !== doc.URL.split('#')[0]) return true;
+  if (!fragment) return href === '#' ? false : true;
+  let id = fragment;
+  try { id = decodeURIComponent(fragment); } catch { /* The browser may match the literal fragment. */ }
+  // The DOM alone cannot resolve client routes or browser text directives.
+  if (/^[/!]/.test(id) || id.includes(':~:')) return undefined;
+  return /^top$/i.test(id) || !!doc.getElementById(fragment) || !!doc.getElementById(id) ||
+    [fragment, id].some((value) => [...doc.getElementsByName(value)].some((element) => element.tagName === 'A'));
 }
 
 const described = (el: Element) =>
@@ -102,7 +111,12 @@ const described = (el: Element) =>
 function fieldFacts(el: Element, name: string, form: number): FieldFacts {
   const tag = el.tagName.toLowerCase();
   const type = tag === 'input' ? (el as HTMLInputElement).type : tag;
-  const labelled = !!(el.getAttribute('aria-labelledby') || collapse(el.getAttribute('aria-label')) || labelText(el) || collapse(el.getAttribute('title')));
+  const root = el.getRootNode();
+  const linked = (root instanceof Document || root instanceof ShadowRoot) && (el.getAttribute('aria-labelledby') ?? '').split(/\s+/).some((id) => {
+    const label = id && root.getElementById(id);
+    return label && (collapse(label.textContent) || accessibleName(label));
+  });
+  const labelled = !!(linked || collapse(el.getAttribute('aria-label')) || labelText(el) || collapse(el.getAttribute('title')));
   const next = el.nextElementSibling;
   return {
     type,

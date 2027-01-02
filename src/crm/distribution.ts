@@ -11,11 +11,11 @@ import { COLORS, sameColor, toSheetsRequests, type FormatOp } from './formatting
 import { identityKeysDisagree } from './identity';
 import { rowHash, rowIdentityKeys } from './plan';
 import type { ProjectAttribute } from './projectIcp';
-import type { ColumnIndexes } from './schema';
+import { detectHeaderDrift, type ColumnIndexes } from './schema';
 import { profileUrlFromCell } from './profileUrl';
 import { isEmptyCell, type SheetCell } from './types';
 import type { CrmSheetsTransport, CrmWorkbook } from './transport';
-import type { SyncJob } from './sync';
+import type { SyncJob, WriteIntent } from './sync';
 
 /** One project worksheet and the ICP segment that qualifies a contact for it. */
 export interface DestinationSpec {
@@ -344,7 +344,11 @@ function projectWrites(p: Destination, data: ProjectData, formatting: boolean, r
     for (const key of fields) {
       const column = columns[key];
       const cell = cells?.[column - 1];
-      if (r[key]) put(r.row, column, r[key]);
+      if (r[key]) {
+        // A value that was already present was not approved as a fill.
+        if (r.fills && !r.fills.includes(key) && cell?.value !== r[key]) drift();
+        put(r.row, column, r[key]);
+      }
       else if (formatting && (r.greys?.includes(key) ?? (isEmptyCell(cell) && isPlain(cell)))) {
         if (isEmptyCell(cell) && sameColor(cell?.background, COLORS.grey)) continue;
         if (!isEmptyCell(cell) || !isPlain(cell)) drift();
@@ -364,24 +368,33 @@ function currentSheet(sheets: Awaited<ReturnType<ProjectAccess['list']>>, p: Des
 }
 
 /** Checks the profile link and the approved professional inputs against a fresh source row. */
-export function matchesSourceEvidence(route: Route, row: readonly SheetCell[], indexes: ColumnIndexes): boolean {
+export function matchesSourceEvidence(route: Route, row: readonly SheetCell[], indexes: ColumnIndexes, applied?: ReadonlyMap<number, SourceChange>): boolean {
   const url = profileUrlFromCell(row[(indexes.profileUrl ?? 0) - 1]);
   if (!url.ok || url.url !== route.url) return false;
   const keys = rowIdentityKeys(row, indexes);
   if (route.sourceKeys && (identityKeysDisagree(route.sourceKeys, keys) || !route.sourceKeys.every((key) => keys.includes(key)))) return false;
   const evidence = route.sourceEvidence;
-  return !evidence || evidence.hash === rowHash(evidence.fields.map((field) => {
+  if (!evidence) return true;
+  const original: string[] = [];
+  for (const field of evidence.fields) {
     const column = indexes[field];
-    return column ? (row[column - 1]?.value ?? '').trim().slice(0, 200) : '';
-  }));
+    const cell = column ? row[column - 1] : undefined;
+    const change = column ? applied?.get(column) : undefined;
+    if (change && (cell?.formula || cell?.value !== change.after)) return false;
+    original.push((change?.before ?? cell?.value ?? '').trim().slice(0, 200));
+  }
+  return evidence.hash === rowHash(original);
 }
+
+type SourceChange = WriteIntent['rows'][number]['cells'][number];
 
 /** Re-reads the approved source rows: each must still hold the same profile and the approved values. */
 async function checkSource(source: CrmSheetsTransport, job: SyncJob, routes: readonly Route[]): Promise<void> {
-  const spans: { from: number; to: number }[] = [];
+  if (!routes.length) return;
+  const spans = [{ from: job.headerRow, to: job.headerRow }];
   for (const row of [...new Set(routes.map((r) => r.source))].sort((a, b) => a - b)) {
     const last = spans.at(-1);
-    if (last && row === last.to + 1 && row - last.from < 100) last.to = row;
+    if (last && last.from !== job.headerRow && row === last.to + 1 && row - last.from < 100) last.to = row;
     else spans.push({ from: row, to: row });
   }
   const rows = new Map<number, SheetCell[]>();
@@ -393,9 +406,31 @@ async function checkSource(source: CrmSheetsTransport, job: SyncJob, routes: rea
       for (let row = from; row <= to; row++) rows.set(row, sets[j]?.[row - from] ?? []);
     });
   }
+  const header = rows.get(job.headerRow) ?? [];
+  if (detectHeaderDrift(job.indexes, job.headerSnapshot, header.map((cell) => cell?.value ?? '')) ||
+      Object.values(job.indexes).some((column) => column && header[column - 1]?.formula)) {
+    stop('The source worksheet mapping changed after approval.');
+  }
+  // An approved source edit can change the evidence text before distribution.
+  // Accept its exact read-back, using the original value for the preview hash.
+  const verified = new Set(job.results.filter((r) => r.result === 'verified').map((r) => r.contactId));
+  const mappedEvidence = new Set(routes.flatMap((r) => (r.sourceEvidence?.fields ?? []).map((field) => job.indexes[field])));
+  const applied = new Map<number, Map<number, SourceChange>>();
+  for (const intent of job.intents) {
+    if (intent.kind !== 'values' || !['verified', 'partial', 'reconciled'].includes(intent.status)) continue;
+    for (const row of intent.rows) {
+      if (!verified.has(row.contactId)) continue;
+      for (const change of row.cells) {
+        if (!mappedEvidence.has(change.col)) continue;
+        const cells = applied.get(row.row) ?? new Map<number, SourceChange>();
+        cells.set(change.col, change);
+        applied.set(row.row, cells);
+      }
+    }
+  }
   for (const r of routes) {
     const row = rows.get(r.source)!;
-    if (!matchesSourceEvidence(r, row, job.indexes)) stop(`Source row ${r.source} has changed profile or classification evidence.`);
+    if (!matchesSourceEvidence(r, row, job.indexes, applied.get(r.source))) stop(`Source row ${r.source} has changed profile or classification evidence.`);
     for (const key of fields) {
       const cell = row[job.indexes[key]! - 1];
       if ((r[key] && (cell?.formula || cell?.value !== r[key])) || (job.approveFormatting && r.greys?.includes(key) && !isEmptyCell(cell))) {

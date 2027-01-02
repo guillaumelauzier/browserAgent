@@ -1,13 +1,13 @@
 import { AgentError } from '../shared/types/results';
 import type { QaRun } from '../qa/report/run';
 import type { ProjectProfile } from '../projects/types';
-import { evaluateFit, ruleVersionOf, screenEvidence, type FitCriterion, type FitStatus } from './fitRules';
+import { evaluateFit, ruleVersionOf, screenEvidence, type FitStatus } from './fitRules';
 import { identityKeys } from './identity';
 import {
   buildMarketingReport, compareRuleVersions, rankOpportunities,
   type Fit, type FitRecord, type MarketingProject, type MarketingReport, type Opportunity, type VersionComparison,
 } from './marketing';
-import { evidenceOf, type ProjectAttribute } from './projectIcp';
+import { evidenceOf } from './projectIcp';
 import type { CrmState } from './store';
 
 const MAX_COHORT = 1_000;
@@ -82,12 +82,6 @@ export async function buildCrmMarketingView(state: CrmState, now: number, minCoh
   const projects: MarketingProject[] = rules.map((p) => ({
     id: p.id, name: p.label, offer: 'your offer', ruleVersion: ruleVersionOf(p),
   }));
-  const categories = new Map<string, FitCriterion<ProjectAttribute>>();
-  for (const project of rules) for (const rule of project.include) {
-    if (!Object.hasOwn(DIMENSION_BY_ATTRIBUTE, rule.attribute)) continue;
-    categories.set(JSON.stringify([rule.attribute, rule.match]), { attribute: rule.attribute, match: rule.match });
-  }
-  const allCategories = { include: [...categories.values()] };
   const captures = new Map(state.captures.filter((c) => c.expiresAt > now).map((c) => [c.contactId, c]));
   const reviews = new Map(state.assessments.map((r) => [`${r.contactId}\n${r.projectId}`, r]));
   const aliasCounts = new Map<string, number>();
@@ -99,19 +93,6 @@ export async function buildCrmMarketingView(state: CrmState, now: number, minCoh
     const capture = captures.get(item.id);
     const duplicate = identityKeys(item.crmId, item.profileUrl).some((key) => (aliasCounts.get(key) ?? 0) > 1);
     const contactEvidence = screenEvidence(evidenceOf(state.inputs[item.id], capture?.fields));
-    // Bucket labels are the configured criteria that matched, never values from contact fields.
-    const labels = new Map<string, Set<string>>();
-    if (!duplicate && item.status !== 'skipped' && item.status !== 'unavailable') {
-      for (const reason of evaluateFit(allCategories, contactEvidence).reasons) {
-        if (reason.code !== 'CRITERION_MATCHED' || !reason.attribute || !reason.rule) continue;
-        const dimension = DIMENSION_BY_ATTRIBUTE[reason.attribute as keyof typeof DIMENSION_BY_ATTRIBUTE];
-        const value = reason.rule.startsWith('contains "') ? reason.rule.slice(10, -1) : reason.rule.slice(3);
-        if (!dimension || !value) continue;
-        if (!labels.has(dimension)) labels.set(dimension, new Set());
-        labels.get(dimension)!.add(value);
-      }
-    }
-    const only = (key: string) => labels.get(key)?.size === 1 ? [...labels.get(key)!][0] : undefined;
     for (const project of rules) {
       const review = reviews.get(`${item.id}\n${project.id}`);
       const reviewedOn = review && day(review.reviewedAt);
@@ -125,6 +106,19 @@ export async function buildCrmMarketingView(state: CrmState, now: number, minCoh
         continue;
       }
       const evaluated = evaluateFit(project, contactEvidence);
+      // Only this project's configured and matched criteria may label its cohorts.
+      const labels = new Map<string, Set<string>>();
+      for (const reason of evaluated.reasons) {
+        if (reason.code !== 'CRITERION_MATCHED' || !reason.attribute || !reason.rule ||
+            !Object.hasOwn(DIMENSION_BY_ATTRIBUTE, reason.attribute)) continue;
+        const dimension = DIMENSION_BY_ATTRIBUTE[reason.attribute as keyof typeof DIMENSION_BY_ATTRIBUTE];
+        const value = reason.rule.startsWith('contains "') ? reason.rule.slice(10, -1) : reason.rule.slice(3);
+        if (!value) continue;
+        const values = labels.get(dimension) ?? new Set<string>();
+        values.add(value);
+        labels.set(dimension, values);
+      }
+      const only = (key: string) => labels.get(key)?.size === 1 ? [...labels.get(key)!][0] : undefined;
       const stale = review && review.ruleVersion !== base.ruleVersion;
       const fit = stale ? undefined : FIT[review?.status ?? evaluated.status];
       const role = only('role'), industry = only('industry'), companySize = only('companySize'), region = only('region');

@@ -1,6 +1,6 @@
 # Business records
 
-Status: Implemented as pure types and functions (#343), tested on synthetic companies only. Nothing in the extension uses them yet: no UI, storage, network or message route. Website extraction (#367), register lookups (#368) and spreadsheet views (#369) build on this.
+Status: The Business workbench uses the record schema and rules (#343) with local storage and an owner-facing review queue. Verification uses synthetic companies. Website extraction (#367), register lookups (#368) and spreadsheet views (#369) build on this.
 
 A business record lets a reviewer tell three things apart: what a company says about itself, what an official register confirms, and what is still unknown.
 
@@ -14,7 +14,7 @@ A business record lets a reviewer tell three things apart: what a company says a
 
 ## What a record stores
 
-Fields with one true value: `legalName`, `country`, `registration` (authority, number, jurisdiction), `registrationStatus`, `officialDomain`, `parent`. Fields that hold a set: `tradingNames`, `formerNames` (with dates), `subsidiaries`, `products`, `channels`.
+Fields with one true value: `legalName`, `country`, `registration` (authority, number, jurisdiction), `registrationStatus`, `officialDomain`, `parent`. Fields that hold a set: `tradingNames`, `formerNames` (with dates), `subsidiaries`, `products`, `industries`, `markets`, `channels`.
 
 Every field is a list of observations. An observation has a value, source type (`company_website`, `registry`, `third_party`, `owner`), URL, locator, time, method and confidence. A registry observation also names the register entry it was read from. Observations that disagree are all kept.
 

@@ -547,14 +547,19 @@ export class CrmSyncEngine {
       job.status = 'completed';
       delete job.blockedReason;
     } catch (e) {
+      const denied = classifyFailure(e).kind === 'permission_denied';
       if (plan.state === 'pending' && (!reconcile || !(e instanceof AgentError && e.code === 'INVALID_STATE'))) {
         job.status = 'needs_reconciliation';
-        job.blockedReason = 'Project write unconfirmed. Check the sheet before proceeding.';
+        job.blockedReason = denied
+          ? 'Google denied access to the project worksheets. Restore access, then check the sheet before proceeding.'
+          : 'Project write unconfirmed. Check the sheet before proceeding.';
       } else {
         plan.state = 'conflict';
         job.status = 'blocked';
         const why = e instanceof AgentError && e.code === 'INVALID_STATE' ? ` (${e.message.replace(/\.? Refresh the preview\.$/, '')})` : '';
-        job.blockedReason = `Project check failed${why}. Inspect the source and project sheets, then discard and preview again.`;
+        job.blockedReason = denied
+          ? 'Google denied access to the project worksheets. Restore access and create a new preview.'
+          : `Project check failed${why}. Inspect the source and project sheets, then discard and preview again.`;
       }
     }
     return this.save(job);

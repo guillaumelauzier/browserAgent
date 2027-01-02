@@ -85,10 +85,10 @@ export interface Finding {
 export interface Distribution {
   dimension: Dimension;
   groups: { value: string; count: number }[];
-  /** Contacts in groups too small to show. */
-  hidden: number;
-  /** Share without a value, in percent. */
-  unknownRate: number;
+  /** Memberships in withheld groups. A contact can have multiple needs. */
+  hidden?: number;
+  /** Share without a value, in percent, when both non-empty groups meet the minimum. */
+  unknownRate?: number;
 }
 
 export interface ProjectReport {
@@ -99,11 +99,11 @@ export interface ProjectReport {
   reason?: string;
   ruleVersion: string;
   sample: number;
-  /** Undefined: more than none, but too few to show. */
-  excluded: { reason: ExclusionReason; count?: number }[];
+  /** Exclusion groups large enough to show. */
+  excluded: { reason: ExclusionReason; count: number }[];
   corrected?: number;
-  unknownFitRate: number;
-  staleRate: number;
+  unknownFitRate?: number;
+  staleRate?: number;
   sourceMonths?: { from: string; to: string };
   distributions: Distribution[];
   findings: Finding[];
@@ -140,6 +140,8 @@ export interface Opportunity {
 }
 
 const pct = (n: number, of: number) => (of ? Math.round((n / of) * 100) : 0);
+const disclose = (count: number, min: number) => count === 0 || count >= min;
+const discloseRate = (count: number, total: number, min: number) => disclose(count, min) && disclose(total - count, min);
 const step5 = (share: number) => Math.round(share * 20) * 5;
 const month = (d: string) => d.slice(0, 7);
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -212,9 +214,16 @@ function distribution(records: readonly FitRecord[], d: Dimension, min: number):
   const groups = [...groupBy(records, d).values()].map((g) => ({ value: g.value, count: g.members.length })).sort((a, b) => b.count - a.count || (a.value < b.value ? -1 : 1));
   const shown = groups.filter((g) => g.count >= min);
   let hidden = groups.slice(shown.length).reduce((n, g) => n + g.count, 0);
-  if (hidden > 0 && hidden < min && shown.length) hidden += shown.pop()!.count;
   const unknown = records.filter((r) => !valuesOf(r, d).length).length;
-  return { dimension: d, groups: shown, hidden, unknownRate: pct(unknown, records.length) };
+  // With the full sample visible, suppress a visible group if it would let the
+  // reader infer a tiny hidden or unknown group by subtraction.
+  const showUnknown = discloseRate(unknown, records.length, min);
+  if ((!disclose(hidden, min) || !showUnknown) && shown.length) hidden += shown.pop()!.count;
+  return {
+    dimension: d, groups: shown,
+    ...(showUnknown && disclose(hidden, min) && { hidden }),
+    ...(showUnknown && { unknownRate: pct(unknown, records.length) }),
+  };
 }
 
 const months = (records: readonly FitRecord[]) => {
@@ -247,7 +256,7 @@ export function buildMarketingReport(input: { records: readonly FitRecord[]; pro
   if (!DAY.test(options.today) || input.records.some((r) => !DAY.test(r.sourceDate))) throw new AgentError('INVALID_ACTION', 'Dates must be written as YYYY-MM-DD.', false);
   const staleBefore = new Date(Date.parse(options.today) - (options.staleDays ?? 180) * 86_400_000).toISOString().slice(0, 10);
   const { records, touched } = applyCorrections(input.records, input.corrections ?? []);
-  const shown = (n: number) => (n === 0 || n >= minCohort ? { count: n } : {});
+  const shown = (n: number) => (disclose(n, minCohort) ? { count: n } : {});
 
   const eligible = new Map(input.projects.map((p) => [p.id, latest(records, p.id, p.ruleVersion ?? input.ruleVersion)] as const));
   const active = new Map([...eligible].map(([id, rs]) => [id, rs.filter((r) => !r.excluded)] as const));
@@ -263,17 +272,22 @@ export function buildMarketingReport(input: { records: readonly FitRecord[]; pro
     const reasons = new Map<ExclusionReason, number>();
     for (const r of eligible.get(p.id)!) if (r.excluded) reasons.set(r.excluded, (reasons.get(r.excluded) ?? 0) + 1);
     const corrected = all.filter((r) => touched.has(`${r.contactId}\n${p.id}`)).length;
+    const unknown = all.length - judged.length;
+    const stale = all.filter((r) => r.sourceDate < staleBefore).length;
+    const unknownFitRate = pct(unknown, all.length);
     const report: ProjectReport = {
       projectId: p.id, name: p.name, status: 'ready', ruleVersion: p.ruleVersion ?? input.ruleVersion, sample: all.length >= minCohort ? all.length : 0,
-      excluded: [...reasons].map(([reason, n]) => ({ reason, ...shown(n) })), ...(corrected >= minCohort && { corrected }),
-      unknownFitRate: pct(all.length - judged.length, all.length), staleRate: pct(all.filter((r) => r.sourceDate < staleBefore).length, all.length),
+      excluded: all.length >= minCohort ? [...reasons].filter(([, count]) => count >= minCohort).map(([reason, count]) => ({ reason, count })) : [],
+      ...(corrected >= minCohort && disclose(all.length - corrected, minCohort) && { corrected }),
+      ...(all.length >= minCohort && discloseRate(unknown, all.length, minCohort) && { unknownFitRate }),
+      ...(all.length >= minCohort && discloseRate(stale, all.length, minCohort) && { staleRate: pct(stale, all.length) }),
       distributions: [], findings: [], overlap: [],
     };
-    if (all.length < minCohort) return { ...report, status: 'insufficient_data', reason: `Fewer than ${minCohort} contacts: nothing is shown.`, unknownFitRate: 0, staleRate: 0 };
+    if (all.length < minCohort) return { ...report, status: 'insufficient_data', reason: `Fewer than ${minCohort} contacts: nothing is shown.` };
     report.sourceMonths = months(all);
     report.distributions = DIMENSIONS.map((d) => distribution(all, d, minCohort));
     report.overlap = input.projects.filter((o) => o.id !== p.id).map((o) => ({ projectId: o.id, ...shown([...strongIds.get(p.id)!].filter((id) => strongIds.get(o.id)!.has(id)).length) }));
-    if (judged.length < minSample) return { ...report, status: 'insufficient_data', reason: `Only ${judged.length < minCohort ? `fewer than ${minCohort}` : judged.length} contacts have a reviewed fit; ${minSample} are needed.` };
+    if (judged.length < minSample) return { ...report, status: 'insufficient_data', reason: `${minSample} contacts with reviewed fit are needed for recommendations.` };
 
     const overall = strong(judged) / judged.length;
     for (const { dimension, groups } of report.distributions) {
@@ -292,7 +306,7 @@ export function buildMarketingReport(input: { records: readonly FitRecord[]; pro
         const width = bounds.high - bounds.low;
         report.findings.push({
           id: `${p.id}:${dimension}:${g.value.toLowerCase()}`, projectId: p.id, dimension, value: g.value, sample: m.length, strongShare: step5(share), overallShare: step5(overall), lowerBound: Math.round(bounds.low * 100),
-          confidence: width > 0.4 || stale > 0.5 || report.unknownFitRate > 40 ? 'low' : width > 0.25 || stale > 0.25 || report.unknownFitRate > 20 ? 'medium' : 'high',
+          confidence: width > 0.4 || stale > 0.5 || unknownFitRate > 40 ? 'low' : width > 0.25 || stale > 0.25 || unknownFitRate > 20 ? 'medium' : 'high',
           sourceMonths: months(m), contestedBy, changing: isChanging(all, all.filter((r) => valuesOf(r, dimension).some((v) => v.toLowerCase() === g.value.toLowerCase()))),
         });
       }
@@ -366,6 +380,8 @@ export function compareRuleVersions(records: readonly FitRecord[], projectId: st
   if (both.length < min) return { from, to };
   const order: Record<Fit, number> = { none: 0, possible: 1, strong: 2 };
   const moved = both.map((r) => Math.sign(order[r.fit!] - order[before.get(r.contactId)!]));
-  const share = (n: number) => step5(moved.filter((m) => m === n).length / both.length);
-  return { from, to, sample: both.length, same: share(0), stricter: share(-1), looser: share(1) };
+  const [same, stricter, looser] = [0, -1, 1].map((n) => moved.filter((m) => m === n).length) as [number, number, number];
+  if ([same, stricter, looser].some((count) => !disclose(count, min))) return { from, to, sample: both.length };
+  const share = (n: number) => step5(n / both.length);
+  return { from, to, sample: both.length, same: share(same), stricter: share(stricter), looser: share(looser) };
 }

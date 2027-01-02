@@ -72,11 +72,13 @@ not open profiles, call a model or write to a Sheet.
 
 - The report shares no contact names, IDs, links, direct contact details, raw
   professional descriptions or organization records. Professional categories
-  come from configured terms that matched the contact's supplied evidence.
+  come from terms configured in that project's rules that matched the
+  contact's supplied evidence.
 - Below the selected cohort minimum (10 by default, minimum 5), groups are
-  hidden. The report also hides a complementary group when needed to prevent
-  calculation by subtraction. Treat repeated reports with different settings
-  as private because they can still be compared.
+  hidden. Small exclusion groups, unknown and stale rates, and rule-change
+  breakdowns are withheld when they would reveal a subgroup below the minimum.
+  The report can also withhold a complementary category to limit inference by
+  subtraction. Treat repeated reports with different settings as private.
 - Results are generated on demand. The panel has no report upload or contact list export.
 
 **Suggestions.** At least 30 reviewed fits are required before the report can
@@ -86,6 +88,14 @@ The observed sample is the reviewed list. Channel, copy changes and CTA
 choices are hypotheses. An earlier owner assessment under changed rules is
 excluded from the current fit counts. If there are enough paired records, the
 report compares those earlier decisions with the current rule outcomes.
+
+**Synthetic acceptance.** Run `npx vitest run tests/unit/crm-marketing.test.ts
+tests/unit/crm-marketing-view.test.ts tests/integration/run02-marketing.test.ts`.
+The fixtures check competing projects with overlapping role terms, owner
+corrections and prior rule versions, cohorts with sparse and changing evidence,
+and matching observed QA evidence. A project can surface a category only
+when its own rules match it. Lowering a visible report's cohort threshold
+requires a new local report.
 
 **QA evidence.** Link the exact current ICP version to an active project
 under Project Settings and finish an approved Full UX audit. The report
@@ -116,7 +126,7 @@ Every row read gets exactly one disposition, and the import is refused if the co
 | Update | The row exists and has blank cells the export can fill |
 | Unchanged | The row exists and there is nothing to write |
 | Duplicate | The same contact appeared earlier in the file |
-| Question | The keys point to different contacts (also when one of them appeared earlier in the file), the worksheet has the contact twice, or only the name matches. Nothing is merged; for a name match the owner may add the row as another person or leave it out |
+| Question | The file supplies conflicting identities or contact details, the worksheet match is ambiguous, or only the name matches. The full file is checked before any row is offered for approval. For a name match the owner may add the row as another person or leave it out |
 | Excluded | The owner skipped or deleted the contact, or removed its row after an earlier import |
 | Rejected | Damaged row, or no usable profile link or CRM ID. An unclosed quote costs its own line, not the rest of the file |
 
@@ -126,13 +136,20 @@ Every row read gets exactly one disposition, and the import is refused if the co
 
 **Storage.** Approved rows are staged in a separate IndexedDB database (`browser-intelligence-agent-connections`), because the `crm` key of `chrome.storage.local` is rewritten on every change and shares a 10 MB quota. Each row is deleted once its outcome is known. What remains are totals, line numbers, and which columns were filled, stored under a keyed hash of the contact's identity. Deleting a contact, the retention period, switching the bound account and "delete all CRM data" reach this database too.
 
-**Excluded contacts.** Skipping or deleting a contact keeps a keyed hash (HMAC-SHA-256) of its CRM ID and profile link in the CRM state, so a later import does not bring it back. No name, link or contact detail is kept. The key is stored on the same device, so someone with access to this browser profile could test whether a link they already know is on the list. Reopening the contact or recording an outcome lifts it; deleting all CRM data clears it.
+**Excluded contacts.** Skipping or deleting a contact keeps a keyed hash (HMAC-SHA-256) of its CRM ID and profile link in the CRM state, so a later import does not bring it back. The exclusion also applies to aliases linked within a credible import record. No name, link or contact detail is kept. The key is stored on the same device, so someone with access to this browser profile could test whether a link they already know is on the list. Reopening the contact or recording an outcome lifts it; deleting all CRM data clears it.
 
 **Limits.** A file and a worksheet of at most 20,000 rows each. The review queue and "Preview changes" still read only the first 5,000 rows. Adding rows re-reads the worksheet around each batch: in the fixture run, 9,600 new contacts took 752 worksheet reads and 96 writes. On the real API, a large first import can hit the read quota; it then stops with a reason and continues on Resume.
 
 Benchmark: `npm run bench:connections` ([results](BENCHMARKS.md#connections-import-benchconnections)).
 
 ## Manual review and shared restrictions
+
+The contact review card's **Capture history** shows up to five confirmed saves
+with their dates, source, processing basis, and fields saved or removed. It
+keeps field names and provenance. The contact's latest values remain in the
+capture. Earlier values are never copied into history. Each revision retains
+its own expiry, and deleting the contact clears the history. History stays
+in the local review card and is omitted from Sheets updates and CSV exports.
 
 The manual path offers a plain owner-opened link and a form. The agent, generic browser commands, table jobs and workflows retain their existing restrictions. Only the dedicated reader in [selectedProfile.ts](../src/browser/selectedProfile.ts) handles the one-time exception.
 

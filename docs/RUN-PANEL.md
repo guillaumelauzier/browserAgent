@@ -41,7 +41,8 @@ the pages that have no result. It needs its own approval.
 | Quick smoke check | Available: does the page answer, and do its files, images, fonts and videos load. Uses the [runtime check](QA-RUNTIME-CHECKS.md) and stores [findings](QA-FINDINGS.md). Reads only. Saves a [QA report](QA-REPORTS.md) |
 | Full UX audit | Available: the smoke check, plus [layout](QA-VISUAL.md) at the current window size and an [accessibility scan](QA-ACCESSIBILITY.md). Reads only. Saves a [QA report](QA-REPORTS.md) |
 | Site map and coverage (#348) | Available: finds the pages of the site from the start pages, its sitemap and its visible links, and shows what was opened, what was not and why. See [site coverage](SITE-COVERAGE.md). Reads only. Saves a [QA report](QA-REPORTS.md) |
-| Retest, CRM review, job shortlist, business research | Listed as unavailable. They need their own adapters |
+| Retest, CRM review, job shortlist, business research | Open QA, CRM, Applications or Business for owner review. Each uses its own saved state and approval path. |
+| Research loop | Open Loop from the top of the panel. Research scheduling, stops and recovery remain under the approved project and conversation rules. |
 
 Not done here: other window sizes and external writes. Only the site map opens
 links that were found on a page.
@@ -130,6 +131,9 @@ covers one.
 The view is always built from the stored records, so it is the same after a
 restart. Working time leaves out pauses and waits. The remaining time is an
 estimate: the mean time of the finished pages, or the setting before the first.
+**Finalizing** means page work has ended and the worker is saving the report or
+releasing the project tab. If interrupted, the restarted worker completes that
+cleanup before the run appears as **Finished** or **Stopped**.
 
 "Since the last run" compares with the last finished run of the same project,
 environment and kind, in the same kind of tab. *No longer seen* means the same check ran on every page

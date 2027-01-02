@@ -57,7 +57,7 @@ export function RunView({ run, onChange, onError, onAgain, onReport }: { run: Ca
   const n = (s: ItemViewState) => run.items.filter((i) => i.state === s).length;
   const [done, blocked, failed, total] = [n('completed'), n('blocked'), n('failed'), run.items.length];
   const over = isOver(run);
-  const [label, tone] = STATUS[run.status];
+  const [label, tone]: [string, Tone] = run.finalizing ? ['Finalizing', 'accent'] : STATUS[run.status];
   const c = run.changes;
   const change = (text: string, list: string[]) => list.length > 0 && <li>{text}: {list.join('; ')}</li>;
   return (
@@ -80,9 +80,9 @@ export function RunView({ run, onChange, onError, onAgain, onReport }: { run: Ca
       </div>
       {run.message && <div className="small" role="alert">{run.message}</div>}
       <div className="row wrap">
-        {(run.status === 'running' || waiting) && <Button size="sm" disabled={busy} onClick={() => send('capabilityPause')}>Pause</Button>}
+        {((run.status === 'running' && !run.finalizing) || waiting) && <Button size="sm" disabled={busy} onClick={() => send('capabilityPause')}>Pause</Button>}
         {(run.status === 'paused' || run.status === 'needs_you') && <Button size="sm" variant="primary" disabled={busy} onClick={() => send('capabilityResume')}>Resume</Button>}
-        {!over && <Button size="sm" variant="ghost" disabled={busy} onClick={() => send('capabilityCancel')}>Stop run</Button>}
+        {!over && !run.finalizing && <Button size="sm" variant="ghost" disabled={busy} onClick={() => send('capabilityCancel')}>Stop run</Button>}
         {over && openPages(run).length > 0 && <Button size="sm" onClick={() => onAgain(run)}>{run.map ? 'Review it again' : 'Review unfinished pages again'}</Button>}
         {run.report?.saved && <Button size="sm" onClick={onReport}>Open the reports</Button>}
       </div>

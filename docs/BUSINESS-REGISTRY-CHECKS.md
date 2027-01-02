@@ -1,6 +1,6 @@
 # Registry checks and review queue
 
-Status: Implemented as functions (#368), tested on synthetic companies and extracts only. Nothing in the extension uses them yet: no UI, storage, network or message route. No real register or extract has been read. Builds on [business records](BUSINESS-RECORDS.md).
+Status: Implemented as functions (#368), tested on synthetic companies and extracts only. The Business workbench connects owner-supplied extracts and evidence reviews to local storage. No real register or extract has been read. Builds on [business records](BUSINESS-RECORDS.md).
 
 | Module | What it does |
 |---|---|
@@ -16,7 +16,7 @@ Status: Implemented as functions (#368), tested on synthetic companies and extra
 All of these must hold. Otherwise the entry becomes a candidate, outside the record, for a person to decide on.
 
 1. Register, jurisdiction and number equal the registration that the company or the owner states.
-2. The entry's current or former name is the same as, or similar to, a name the company uses.
+2. The entry's current or former name matches a name the company uses. Similar names require review.
 3. The register has one entry under that number.
 4. The stated country does not contradict the register.
 
@@ -26,7 +26,7 @@ If a reply has no version or date, or names another register or jurisdiction, it
 
 ## Dates and versions
 
-Each `RegistryCheck` keeps the source version, the date the data describes (`asOf`), the time we asked (`retrievedAt`) and the ids of the observations it added. An observation gets the `asOf` date, so importing an old extract today does not make it current.
+Each `RegistryCheck` keeps the source version, the date the data describes (`asOf`), the time we asked (`retrievedAt`) and the ids of the observations it added. An observation keeps both the edition date and the local retrieval time. Importing an old edition today cannot make it current or insert it into a historical comparison from before today. An earlier edition remains visible after a newer edition replaces a field, while contradictory values with the same edition date stay in review.
 
 ## Official extracts
 
@@ -58,4 +58,10 @@ The record keeps the provider, reference, status, review date and role. `expireI
 - If the website states a wrong registration number, the record stays in conflict after `same_entity`, and no register entry counts until the website is corrected or its observation is out of date.
 - Names are looked up by a shared word, so a typo in a one-word name is missed. Names are compared by simple rules that do not cover transliteration.
 - Expiry runs only when a caller runs it.
-- The ledger is not stored yet, so it has no format version or validation.
+- The local venture store is versioned. Live publisher permissions and a real fixture export remain unverified.
+
+## Owner review in Business
+
+Add the company's official publisher URL, registry identifier, jurisdiction, edition and as-of date. Attach a permitted official CSV export and map its company number, legal name and optional fields. The example uses `number` and `legalName` headers. The publisher and edition remain next to readback history. The file is parsed locally and only allowlisted company fields can be retained. No lookup is sent to the publisher. The owner attests to the export's provenance, so a locally copied file cannot establish the authenticity of the source on its own.
+
+Registry joins require exact registration and exact current or former name evidence. Similar names and legal-form differences enter the human review queue. Divergent values with the same source date remain visible. Review records a local owner role, timestamp, cited evidence and note. An accepted candidate can be compared again against the approved extract. Neither a website nor a registry operation completes KYB or individual verification. Add an individual review reminder to leave an unresolved item for an authorized human reviewer. This stores only a local item ID and the open state. Use a separately approved verification provider for the actual check and keep personal information outside the workspace.

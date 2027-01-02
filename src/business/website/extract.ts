@@ -14,7 +14,9 @@ import { hostKey } from './address';
 import type { CapturedLine, PageCapture } from './capture';
 import { words, type PageKind } from './pages';
 
-export type FactField = 'registered_name' | 'trading_name' | 'registration_number' | 'vat_number' | 'address' | 'email' | 'phone' | 'offering' | 'market' | 'price';
+import { businessModel } from '../models';
+
+export type FactField = 'registered_name' | 'trading_name' | 'registration_number' | 'vat_number' | 'address' | 'email' | 'phone' | 'offering' | 'industry' | 'market' | 'business_model' | 'price';
 
 /** Fields with one true value per entity: two different values are a contradiction, and both are kept. */
 export const SINGLE_VALUED: ReadonlySet<FactField> = new Set(['registered_name', 'registration_number', 'vat_number', 'address']);
@@ -395,11 +397,17 @@ export function extractFacts(page: PageCapture, ctx: ExtractContext): Extraction
         } else if (identity) add({ field: 'phone', value: collapse(m[2]!), normalized: n, method: 'visible_text', locator: at(m[0]) });
       }
 
+      const industry = /^(?:industry|industrie|branche|settore|sector|secteur)\s*:\s*([^:;]{2,100})$/iu.exec(text)?.[1]?.trim();
+      if (industry) add({ field: 'industry', value: industry, normalized: normName(industry), method: 'visible_text', locator: at(industry) });
+      const modelLabel = /^(?:business model|revenue model|modèle économique|modèle d’affaires|geschäftsmodell|ertragsmodell|modello di business|modello di ricavi|modelo de negocio)\s*:\s*([^:;]{2,100})$/iu.exec(text)?.[1];
+      const model = modelLabel && businessModel(modelLabel);
+      if (model) add({ field: 'business_model', value: model, normalized: model, method: 'visible_text', locator: at(text) });
+
       for (const sentence of text.split(/(?<=[.!?])\s+/)) {
         if (MARKET_RE.test(sentence) && !NEGATED.test(sentence)) for (const code of countriesIn(sentence)) add({ field: 'market', value: code, normalized: code, method: 'visible_text', locator: at(sentence) });
       }
 
-      if (ctx.page === 'products' && heading && text.length <= 80 && !GENERIC_HEADING.exec(text)?.[0].includes(text) && !/[?!]$/.test(text) && !PRICE_RE.test(text) && !namesIn(text).length && i > firstHeading(lines)) add({ field: 'offering', value: text, normalized: normName(text), method: 'visible_text', locator: at(text) });
+      if (ctx.page === 'products' && heading && !modelLabel && !industry && text.length <= 80 && !GENERIC_HEADING.exec(text)?.[0].includes(text) && !/[?!]$/.test(text) && !PRICE_RE.test(text) && !namesIn(text).length && i > firstHeading(lines)) add({ field: 'offering', value: text, normalized: normName(text), method: 'visible_text', locator: at(text) });
     }
 
     if (!foreign && (ctx.page === 'pricing' || ctx.page === 'products')) {
@@ -438,21 +446,22 @@ export function extractFacts(page: PageCapture, ctx: ExtractContext): Extraction
   if (page.siteName) add({ field: 'trading_name', value: page.siteName, normalized: normName(page.siteName), method: 'structured_data', locator: { path: 'og:site_name' } });
   for (const { node, path } of jsonLdNodes(page.jsonLd)) {
     const t = types(node);
+    const about = str(node['url']) ?? str(node['@id']);
+    // Explicit links to another business identify third-party markup.
+    if (about) {
+      try {
+        const address = new URL(about, page.url);
+        if (/^https?:$/.test(address.protocol) && !own(address.hostname)) continue;
+      } catch {
+        continue;
+      }
+    }
     if (t.some((x) => OFFERING_TYPES.has(x))) {
       const name = str(node['name']);
       if (name) add({ field: 'offering', value: name, normalized: normName(name), method: 'structured_data', locator: { path: `${path}.name` } });
       continue;
     }
     if (!t.some((x) => ORG.test(x))) continue;
-    // Markup about another organisation (a customer, a review site) names its own address.
-    const about = str(node['url']) ?? str(node['@id']);
-    if (about && /^https?:/i.test(about)) {
-      try {
-        if (!own(new URL(about).hostname)) continue;
-      } catch {
-        continue;
-      }
-    }
     const put = (field: FactField, value: string | undefined, norm: (v: string) => string | undefined, key: string, extra: Partial<WebsiteFact> = {}) => {
       const normalized = value && norm(value);
       if (value && normalized) add({ field, value, normalized, method: 'structured_data', locator: { path: `${path}.${key}` }, ...extra });

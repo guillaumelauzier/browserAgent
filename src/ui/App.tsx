@@ -6,6 +6,7 @@ import { AgentPage } from './pages/AgentPage';
 import { HistoryPage } from './pages/HistoryPage';
 import { DataPage } from './pages/DataPage';
 import { CrmPage } from './pages/CrmPage';
+import { BusinessPage } from './pages/BusinessPage';
 import { ApplicationsPage } from './pages/ApplicationsPage';
 import { ResearchPage } from './pages/ResearchPage';
 import { LoopPage } from './pages/LoopPage';
@@ -30,6 +31,7 @@ function Shell() {
         {page === 'data' && <DataPage />}
         {page === 'crm' && <CrmPage />}
         {page === 'applications' && <ApplicationsPage />}
+        {page === 'business' && <BusinessPage />}
         {page === 'research' && <ResearchPage />}
         {page === 'loop' && <LoopPage />}
         {page === 'workflows' && <WorkflowsPage />}

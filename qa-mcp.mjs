@@ -23,7 +23,7 @@ const REQUEST_ID = '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9
 const requestIdPattern = new RegExp(REQUEST_ID);
 const requestSchema = { type: 'object', properties: { requestId: { type: 'string', pattern: REQUEST_ID } }, additionalProperties: false };
 const TOOLS = [
-  { name: 'browser_agent_qa_status', description: 'Read sanitized synthetic QA progress and results. Omit requestId for the latest run.',
+  { name: 'browser_agent_qa_status', description: 'Read aggregate synthetic QA progress and result counts. Omit requestId for the latest run.',
     inputSchema: requestSchema, annotations: { readOnlyHint: true, openWorldHint: false } },
   { name: 'browser_agent_qa_start', description: 'Start the fixed synthetic suite if locally enabled. Supply a UUID v4 requestId to safely replay a request in the same connector process.',
     inputSchema: requestSchema, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } },
@@ -375,6 +375,16 @@ export function createQaTools({ enabled = false, run = (progress, signal) => run
   };
 }
 
+/** The private MCP client receives summary counts. Test locations stay in the local dashboard. */
+function aggregateToolResult(result) {
+  const value = result.structuredContent;
+  const pick = (record, fields) => Object.fromEntries(fields.filter((key) => Object.hasOwn(record, key)).map((key) => [key, record[key]]));
+  const summary = pick(value, ['state', 'reason', 'requestId', 'fixtureRunsEnabled', 'durationMs', 'exitCode', 'globalErrors', 'diagnosticsComplete']);
+  if (object(value.counts)) summary.counts = pick(value.counts, OUTCOMES);
+  if (object(value.progress)) summary.progress = pick(value.progress, ['phase', 'total', 'testsFinished', 'attemptsFinished', 'elapsedMs']);
+  return toolResult(summary, result.isError);
+}
+
 /** Minimal legacy MCP stdio JSON-RPC: no resources, prompts, sampling or browser tools. */
 export function createRpc(tools, { stateless = false } = {}) {
   let initialized = stateless;
@@ -412,7 +422,7 @@ export function createRpc(tools, { stateless = false } = {}) {
       if (!object(p) || typeof p.name !== 'string' || p.name.length > 100 || Object.keys(p).some((key) => !['name', 'arguments', '_meta'].includes(key))) {
         return error(-32602, 'Invalid tool parameters');
       }
-      return reply(tools.call(p.name, p.arguments));
+      return reply(aggregateToolResult(tools.call(p.name, p.arguments)));
     }
     return error(-32601, 'Method not found');
   };

@@ -23,9 +23,9 @@ const report = (records = cohort(), over = {}, corrections = [] as Parameters<ty
 
 describe('aggregation', () => {
   it('counts groups with sample size, dates, unknown rate, overlap and confidence', () => {
-    const a = report([...cohort().filter((x) => x.role !== 'Lawyer'), ...many(7, {})]).projects[0]!;
-    expect(a).toMatchObject({ status: 'ready', sample: 77, ruleVersion: 'v2', unknownFitRate: 0, staleRate: 0, sourceMonths: { from: '2026-11', to: '2026-11' }, overlap: [{ projectId: 'p-b', count: 27 }, { projectId: 'p-c', count: 0 }] });
-    expect(a.distributions.find((d) => d.dimension === 'industry')).toEqual({ dimension: 'industry', groups: [{ value: 'Software', count: 40 }, { value: 'Finance', count: 30 }], hidden: 0, unknownRate: 9 });
+    const a = report([...cohort().filter((x) => x.role !== 'Lawyer'), ...many(10, {})]).projects[0]!;
+    expect(a).toMatchObject({ status: 'ready', sample: 80, ruleVersion: 'v2', unknownFitRate: 0, staleRate: 0, sourceMonths: { from: '2026-11', to: '2026-11' }, overlap: [{ projectId: 'p-b', count: 27 }, { projectId: 'p-c', count: 0 }] });
+    expect(a.distributions.find((d) => d.dimension === 'industry')).toEqual({ dimension: 'industry', groups: [{ value: 'Software', count: 40 }, { value: 'Finance', count: 30 }], hidden: 0, unknownRate: 13 });
     expect(a.findings.find((f) => f.value === 'CFO')).toMatchObject({ sample: 30, strongShare: 90, lowerBound: 74, confidence: 'high', contestedBy: ['p-b'], changing: false });
   });
   it('hides a small group, and one more so that it cannot be worked out by subtraction', () => {
@@ -44,11 +44,26 @@ describe('aggregation', () => {
   });
   it('leaves excluded contacts out and names the reason, with small numbers hidden', () => {
     const a = report([...many(30, { role: 'CFO' }, 20), ...many(12, { role: 'CFO', excluded: 'opted_out' }), ...many(2, { role: 'CFO', excluded: 'duplicate' })]).projects[0]!;
-    expect([a.sample, a.excluded]).toEqual([30, [{ reason: 'opted_out', count: 12 }, { reason: 'duplicate' }]]);
+    expect([a.sample, a.excluded]).toEqual([30, [{ reason: 'opted_out', count: 12 }]]);
   });
 });
 
 describe('privacy', () => {
+  it('suppresses missing and stale minorities plus a complementary category in serialized output', () => {
+    const { projects: [a] } = report([
+      ...many(30, { role: 'CFO' }, 15), ...many(20, { role: 'Engineer' }, 10),
+      ...many(1, { fit: undefined, sourceDate: '2026-01-01' }), ...many(1, { excluded: 'opted_out' }),
+    ]);
+    expect(a?.sample).toBe(51);
+    expect(a).not.toHaveProperty('unknownFitRate');
+    expect(a).not.toHaveProperty('staleRate');
+    expect(a?.distributions[0]).toEqual({ dimension: 'role', groups: [{ value: 'CFO', count: 30 }] });
+    expect(a?.excluded).toEqual([]);
+    const sparse = report([...many(4, { role: 'CFO' }), ...many(12, { excluded: 'not_reviewed' })]).projects[0]!;
+    expect(sparse).toMatchObject({ sample: 0, excluded: [], distributions: [], findings: [] });
+    expect(sparse).not.toHaveProperty('unknownFitRate');
+  });
+
   it('never puts a contact or contact details into the report', () => {
     const rows = [...cohort(), ...many(15, { role: 'write to ada@example.test' }), ...many(15, { industry: '+41 44 555 01 00' }), ...many(15, { region: 'https://example.test/ada' })];
     const text = modelInput(report(rows));
@@ -88,7 +103,7 @@ describe('recommendations', () => {
     expect(c).toMatchObject({ status: 'insufficient_data', sample: 0, distributions: [], findings: [] });
     expect(rankOpportunities(r, projects).some((o) => o.projectId === 'p-c')).toBe(false);
     const unjudged = buildMarketingReport({ records: many(60, { role: 'CFO' }).map(({ fit, ...x }, i): FitRecord => (i < 20 ? { ...x, fit: fit! } : x)), projects: [projects[0]!], ruleVersion: 'v2' }, opts).projects[0]!;
-    expect(unjudged).toMatchObject({ status: 'insufficient_data', unknownFitRate: 67, reason: 'Only 20 contacts have a reviewed fit; 30 are needed.' });
+    expect(unjudged).toMatchObject({ status: 'insufficient_data', unknownFitRate: 67, reason: '30 contacts with reviewed fit are needed for recommendations.' });
   });
   it('warns about a group whose share is changing, and lowers confidence for old sources', () => {
     const old = '2026-01-10';
@@ -114,5 +129,7 @@ describe('review', () => {
     const v2 = v1.map((r, i): FitRecord => ({ ...r, ruleVersion: 'v2', fit: i < 10 ? 'possible' : r.fit! }));
     expect(compareRuleVersions([...v1, ...v2], 'p-a', 'v1', 'v2')).toEqual({ from: 'v1', to: 'v2', sample: 40, same: 75, stricter: 25, looser: 0 });
     expect(compareRuleVersions([...v1.slice(0, 4), ...v2.slice(0, 4)], 'p-a', 'v1', 'v2')).toEqual({ from: 'v1', to: 'v2' });
+    expect(compareRuleVersions([...v1, { ...v1[0]!, ruleVersion: 'v2', fit: 'none' }, ...v1.slice(1).map((r) =>
+      ({ ...r, ruleVersion: 'v2' }))], 'p-a', 'v1', 'v2')).toEqual({ from: 'v1', to: 'v2', sample: 40 });
   });
 });

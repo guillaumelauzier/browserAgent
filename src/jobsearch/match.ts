@@ -107,7 +107,9 @@ function checkRequirement(text: string, kind: RequirementResult['kind'], all: re
   }
   const years = durations[0];
   if (years) {
-    const own = Math.max(0, ...verified.map((f) => f.years ?? 0));
+    const experience = verified.filter((f) => f.kind === 'skill' || f.kind === 'experience');
+    if (experience.length > 1) return result('uncertain', 'Check which skill or experience the duration applies to.');
+    const own = experience[0]?.years ?? 0;
     if (!own) return result('uncertain', `Asks for ${years} years; your profile states no duration.`);
     if (own < years) return result('no_evidence', `Asks for ${years} years; your profile shows ${own}.`);
   }
@@ -123,7 +125,7 @@ function checkRequirement(text: string, kind: RequirementResult['kind'], all: re
   if (parts.length > 1 && !ALTERNATIVE.test(flat) && parts.some((p) => !verified.some((f) => terms.some((t) => t.fact === f && t.re.test(p))))) return result('uncertain', 'Your profile covers part of this.');
   return result('met');
 }
-const AUTHORIZATION = /\b(?:work (?:permit|authori[sz]ation|visa)|right to work|eligible to work|citizen\w*|visa|arbeitsbewilligung|arbeitserlaubnis|permis de travail|permesso di lavoro|security clearance)\b|ت[اأإآ]شيرة|كفالة|الاقامة/;
+const AUTHORIZATION = /\b(?:work (?:permit|authori[sz]ation|visa)|right to work|eligible to work|citizen\w*|sponsor\w*|visa|arbeitsbewilligung|arbeitserlaubnis|permis de (?:travail|sejour)|autorise a travailler|permesso di (?:lavoro|soggiorno)|security clearance)\b|ت[اأإآ]شيرة|كفالة|الاقامة|تصريح عمل/;
 
 function salaryPreference(salary: Salary | undefined, min: NonNullable<JobPreferences['minSalary']>): PreferenceResult {
   const y = yearly(salary);

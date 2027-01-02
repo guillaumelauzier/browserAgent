@@ -34,6 +34,7 @@ const settle = (ms = 10) => act(async () => { await new Promise((r) => setTimeou
 beforeEach(async () => {
   w = await world({ emit: (run) => send({ type: 'capabilityRun', run }) });
   sent.length = 0;
+  opened.length = 0;
   activeTab.tab.id = 1;
   host = document.createElement('div');
   document.body.appendChild(host);
@@ -72,6 +73,27 @@ const waitForRun = async (text: string) => {
 };
 
 describe('RunPanel', () => {
+  it('shows finalization until the project tab is released', async () => {
+    const end = w.service.end.bind(w.service);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    w.service.end = async (...args) => {
+      await held;
+      return end(...args);
+    };
+
+    try {
+      await press('Review the plan');
+      await press('Approve and start in the active tab');
+      await waitForRun('Finalizing');
+      expect(button('Pause')).toBeUndefined();
+      expect(button('Stop run')).toBeUndefined();
+    } finally {
+      release();
+    }
+    await waitForRun('Finished');
+  });
+
   it('goes from a goal to a finished run without writing any settings by hand', async () => {
     w.pages['/'] = { failed: ['/app.js'] };
     await fill('Goal', 'Quick check of this site for first-time buyers and draft issues');
@@ -180,6 +202,11 @@ describe('RunPanel', () => {
     expect(host.textContent).toContain('CRM review: Not available in this version.');
     expect(button('Review the plan')!.disabled).toBe(true);
     expect(host.textContent).not.toContain('Pages to check');
+    const before = [...sent];
+    await press('Open CRM review and marketing');
+    expect(opened).toEqual(['crm']);
+    expect(sent).toEqual(before);
+    expect(w.visits).toEqual([]);
   });
 
   it('takes the plan away after any change, and after another project is chosen', async () => {

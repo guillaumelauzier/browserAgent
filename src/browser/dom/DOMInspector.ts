@@ -60,6 +60,7 @@ export class RefRegistry {
   }
   private readonly byRef = new Map<string, RefRecord>();
   private readonly byEl = new WeakMap<Element, string>();
+  private readonly observed = new WeakSet<Element>();
 
   refFor(el: Element, fp?: RefFingerprint, page?: string): string {
     let ref = this.byEl.get(el);
@@ -89,9 +90,13 @@ export class RefRegistry {
     return this.byRef.has(ref);
   }
 
-  /** The ref already issued for an element, without issuing one. */
-  peek(el: Element): string | undefined {
-    return this.byEl.get(el);
+  /** Omitted controls still count as previously seen for conservative ref rebinding. */
+  markObserved(el: Element): void {
+    this.observed.add(el);
+  }
+
+  wasObserved(el: Element): boolean {
+    return this.byEl.has(el) || this.observed.has(el);
   }
 
   /** Starts a new snapshot generation. */
@@ -447,6 +452,15 @@ function sectionsOf(el: Element, cache: Map<Element, HeadingMark | null>): strin
   return out;
 }
 
+type Placement = Pick<ResolvedElement, 'box' | 'visible' | 'inViewport'>;
+
+function placementOf(el: Element): Placement {
+  const label = standInLabel(el);
+  const box = rectOf(label ?? el);
+  const visible = label !== undefined || isVisible(el);
+  return { box, visible, inViewport: visible && inViewport(box, el.ownerDocument.defaultView ?? window) };
+}
+
 export class DOMInspector {
   readonly documentId: string;
 
@@ -486,13 +500,10 @@ export class DOMInspector {
    * up to QUERY_VALUE_MAX characters (marked when it is longer), and the length of a sensitive field's value (never the
    * value).
    */
-  describe(el: Element, details = false, headings: Map<Element, HeadingMark | null> = new Map()): ResolvedElement {
-    const label = standInLabel(el);
-    // A hidden control has no useful place of its own.
-    const box = rectOf(label ?? el);
+  describe(el: Element, details = false, headings: Map<Element, HeadingMark | null> = new Map(), placement = placementOf(el)): ResolvedElement {
     reads?.live.set(el, liveState(el));
+    const { visible } = placement;
     const tag = el.tagName.toLowerCase();
-    const visible = label !== undefined || isVisible(el);
     const role = getRole(el);
     const name = accessibleName(el).slice(0, LIMITS.elementTextLength);
     const d: ResolvedElement = {
@@ -501,9 +512,7 @@ export class DOMInspector {
       name,
       tag,
       editable: isEditable(el),
-      visible,
-      inViewport: visible && inViewport(box, this.doc.defaultView ?? window),
-      box,
+      ...placement,
     };
     const text = contentText(el, LIMITS.elementTextLength);
     // A query compares values, so it reads them whole up to a bound; the snapshots a model sees keep the short form.
@@ -633,30 +642,41 @@ export class DOMInspector {
   snapshot(options: SnapshotOptions = {}): PageSnapshot {
     this.scans++;
     const generation = this.refs.nextGeneration();
-    const max = Math.max(1, Math.min(options.maxElements ?? LIMITS.snapshotMaxElements, 2000));
+    const max = Math.trunc(Math.max(1, Math.min(options.maxElements ?? LIMITS.snapshotMaxElements, 2000)));
     const win = this.doc.defaultView ?? window;
-    const headingMarks = new Map<Element, HeadingMark | null>();
-    const all = this.interactiveElements()
-      .map((el) => this.describe(el, options.includeHidden === true, headingMarks))
-      .filter((d) => (d.visible || options.includeHidden === true) && (!options.viewportOnly || d.inViewport));
-    // Prefer what the user can see: viewport elements first, then document order. A query snapshot (#238) keeps
-    // document order, hidden elements included (marked visible: false), so "first", "2nd" and "last" are positions.
-    const ordered = options.includeHidden ? all : [...all.filter((d) => d.inViewport), ...all.filter((d) => !d.inViewport)];
-    const elements = ordered.slice(0, max);
-    const frames = this.framesAmong(walkElements(this.doc));
+    const includeHidden = options.includeHidden === true;
+    const first: { el: Element; placement: Placement }[] = [];
+    const outside: typeof first = [];
+    const frameElements: Element[] = [];
+    const sensitive: NonNullable<PageSnapshot['sensitive']> = [];
+    let eligible = 0;
+    for (const el of walkElements(this.doc)) {
+      if (el.localName === 'iframe' || el.localName === 'frame') frameElements.push(el);
+      // Redaction covers every sensitive field in the viewport, including omitted controls.
+      const kind = sensitiveFieldKind(el);
+      if (kind && isVisible(el)) {
+        const box = rectOf(el);
+        if (inViewport(box, win)) sensitive.push({ kind, box });
+      }
+      const listed = isListed(el);
+      reads?.listed.set(el, listed);
+      if (!listed) continue;
+      this.refs.markObserved(el);
+      const placement = placementOf(el);
+      if ((!includeHidden && !placement.visible) || (options.viewportOnly && !placement.inViewport)) continue;
+      eligible++;
+      // Query snapshots keep document order. Other snapshots prefer the viewport in document order.
+      const group = includeHidden || placement.inViewport ? first : outside;
+      if (group.length < max) group.push({ el, placement });
+    }
+    const headingsCache = new Map<Element, HeadingMark | null>();
+    const selected = first.concat(outside.slice(0, max - first.length));
+    const elements = selected.map(({ el, placement }) => this.describe(el, includeHidden, headingsCache, placement));
+    const frames = this.framesAmong(frameElements);
     const headings = Array.from(this.doc.querySelectorAll('h1, h2, h3'))
       .filter((h) => isVisible(h))
       .slice(0, 30)
       .map((h) => `${h.tagName.toLowerCase()}: ${contentText(h, 120)}`);
-    // Every visible sensitive field in the viewport, interactive or not and
-    // regardless of maxElements: screenshots black these out (Milestone 4).
-    const sensitive: NonNullable<PageSnapshot['sensitive']> = [];
-    for (const el of walkElements(this.doc)) {
-      const kind = sensitiveFieldKind(el);
-      if (!kind || !isVisible(el)) continue;
-      const box = rectOf(el);
-      if (inViewport(box, win)) sensitive.push({ kind, box });
-    }
     // Human-verification challenge (#157): reported with every snapshot, so the agent sees it before any decision.
     const challenge = detectChallenge(this.doc);
     return {
@@ -666,7 +686,7 @@ export class DOMInspector {
       generation,
       viewport: this.viewport(),
       elements,
-      truncated: Math.max(0, ordered.length - elements.length),
+      truncated: eligible - elements.length,
       frames,
       headings,
       sensitive,

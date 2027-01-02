@@ -7,7 +7,7 @@ import { detectDelimiter, parseCsv } from '../../integrations/table/csv';
 import { fold } from '../locale';
 import { normalizeListing, type ImportMethod, type JobListing, type Market, type RawField, type RawListing } from '../listing';
 import { sourceOf, type JobSource } from './contract';
-import { jobSourceLocales, sourceMarketMismatch } from './index';
+import { JOB_SOURCES, jobSourceLocales, sourceMarketMismatch } from './index';
 
 export const MAX_IMPORT_CHARS = 2_000_000;
 export const MAX_IMPORT_LISTINGS = 200;
@@ -89,6 +89,7 @@ function fromPosting(p: Json): Found {
   const fields: Fields = {
     jobId: str(obj(p.identifier)?.value) ?? str(p.identifier), employer: named(p.hiringOrganization), title: str(p.title), location: place || undefined, country: [...new Set(places.map((a) => named(a?.addressCountry)).filter(Boolean))].join(' / ') || undefined,
     remote: str(p.jobLocationType)?.toUpperCase() === 'TELECOMMUTE' ? 'remote' : undefined, deadline: str(p.validThrough), skills: Array.isArray(p.skills) ? p.skills.flatMap((s) => named(s) ?? []).join(', ') : str(p.skills),
+    applyUrl: str(p.applicationUrl),
     salary: amount && [str(pay?.currency), amount, unit && `per ${unit}`].filter(Boolean).join(' '),
   };
   return { fields: defined(fields), ...(str(p.description) && { description: plain(p.description as string) }), ...(str(p.url) && { url: str(p.url)! }) };
@@ -157,6 +158,8 @@ export function importListings(input: ImportInput): ImportResult {
   if (source.aliasOf) return none(source.note ?? `${source.name} is now another source.`);
   if (!source.markets.includes(market)) return none(`${source.name} is not set up for this market.`);
   if (input.url && !sourceOf(input.url, [source])) return none(`This address does not belong to ${source.name}.`);
+  const wrongMarket = 'The listing address belongs to another market. Change the market and import it again.';
+  if (input.url && sourceMarketMismatch(source, market, input.url)) return none(wrongMarket);
   if (!input.content.trim()) return none('There is nothing to import.');
   if (input.content.length > MAX_IMPORT_CHARS) return none('The file is too large. Import fewer listings at a time.');
   const got = read(input.content);
@@ -168,11 +171,16 @@ export function importListings(input: ImportInput): ImportResult {
       return;
     }
     // A listing's own address counts only when it is on the source; elsewhere it is where to apply.
+    const reported = sourceOf(f.url, JOB_SOURCES);
+    if (reported && reported.id !== source.id) {
+      result.rejected.push({ at: i + 1, reason: `This entry reports ${reported.name} as its source. Import it under that source.` });
+      return;
+    }
     const own = sourceOf(f.url, [source]) ? f.url : undefined;
     const fields = f.url && !own && !f.fields.applyUrl ? { ...f.fields, applyUrl: f.url } : f.fields;
     const url = own ?? (got.found.length === 1 ? input.url : undefined);
     if (url && sourceMarketMismatch(source, market, url)) {
-      result.rejected.push({ at: i + 1, reason: 'The listing address belongs to another market. Change the market and import it again.' });
+      result.rejected.push({ at: i + 1, reason: wrongMarket });
       return;
     }
     const locale = input.locale ?? jobSourceLocales(source, market, url)[0] ?? source.locale;

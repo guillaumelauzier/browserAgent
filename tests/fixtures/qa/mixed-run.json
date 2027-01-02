@@ -5,6 +5,7 @@
     "The run stopped before its end.",
     "1 planned item was not run.",
     "1 planned item was blocked.",
+    "1 planned item was unsupported.",
     "1 check did not run."
   ],
   "filter": {},

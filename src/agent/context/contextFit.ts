@@ -35,7 +35,15 @@ function escape(s: string): string {
 
 /** Conservative estimate of a request's prompt tokens: every message's text and tool calls, the tool definitions and images. */
 export function estimatePromptTokens(messages: readonly ChatMessage[], tools: readonly ToolDefinition[] = []): number {
-  let n = tools.length ? estimateTokens(JSON.stringify(tools)) : 0;
+  return estimateMessageTokens(messages) + estimateToolTokens(tools);
+}
+
+function estimateToolTokens(tools: readonly ToolDefinition[]): number {
+  return tools.length ? estimateTokens(JSON.stringify(tools)) : 0;
+}
+
+function estimateMessageTokens(messages: readonly ChatMessage[]): number {
+  let n = 0;
   for (const m of messages) {
     const content = m.content;
     n += MESSAGE_OVERHEAD_TOKENS;
@@ -106,7 +114,9 @@ function rewrite(text: string, bodies: ReadonlyMap<number, string>): string {
  * unchanged when they already fit.
  */
 export function fitToContext(messages: readonly ChatMessage[], tools: readonly ToolDefinition[], budgetTokens: number): ContextFit {
-  const estimatedTokens = estimatePromptTokens(messages, tools);
+  // Only message bodies can change between passes. Tool definitions stay fixed in this request.
+  const toolTokens = estimateToolTokens(tools);
+  const estimatedTokens = estimateMessageTokens(messages) + toolTokens;
   const base = { estimatedTokens, budgetTokens, originalChars: 0, keptChars: 0 };
   if (estimatedTokens <= budgetTokens) return { ...base, messages: [...messages], fittedTokens: estimatedTokens, fits: true };
 
@@ -155,7 +165,7 @@ export function fitToContext(messages: readonly ChatMessage[], tools: readonly T
       });
       return changed ? { ...m, content: parts } : m;
     });
-    fittedTokens = estimatePromptTokens(current, tools);
+    fittedTokens = estimateMessageTokens(current) + toolTokens;
   }
   return { messages: current, estimatedTokens, fittedTokens, budgetTokens, fits: fittedTokens <= budgetTokens, originalChars, keptChars };
 }

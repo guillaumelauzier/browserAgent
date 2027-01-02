@@ -65,13 +65,14 @@ export function assessPage(page: SourcePage, sources: readonly JobSource[]): Pag
   const source = sourceOf(page.url, sources);
   if (page.challenge) return deny('challenge', 'The site asks for a human check. Complete it yourself.');
   if (page.status === 429) return deny('throttled', 'The site asks to slow down. Try again later.');
-  if (!source) return asked
-    ? deny('left_source', `${asked.name} led to ${canonicalUrl(page.url) ? new URL(page.url).hostname : 'an unreadable address'}. Check that it is the employer before going on.`)
-    : deny('unknown_origin', 'This site is not a known source. Copy the listing instead.');
+  if (!asked) return deny('unknown_origin', 'The original address is not a known source. Copy the listing yourself.');
+  if (!source || (asked.aliasOf ?? asked.id) !== (source.aliasOf ?? source.id)) {
+    return deny('left_source', `${asked.name} led to another site. Check the destination before continuing by hand.`);
+  }
   if (page.status === 404 || page.status === 410 || CLOSED.test(fold(page.text))) return deny('gone', 'The listing is closed.');
   if (page.status !== undefined && (page.status < 200 || page.status >= 400)) return deny('unavailable', `${source.name} answered with ${page.status}.`);
-  // An old name, or a redirect to another known source, is recorded under the source that really served the page.
-  if (source.aliasOf) return { ok: true, source: sources.find((s) => s.id === source.aliasOf) ?? source, alias: source.name };
+  // An explicitly recorded former name can resolve to its successor only after a redirect.
+  if (source.aliasOf) return deny('gone', source.note ?? 'This source has moved. Open the successor yourself.');
   return { ok: true, source, ...(asked && asked.id !== source.id && { alias: asked.name }) };
 }
 

@@ -155,6 +155,8 @@ export interface CapabilityRunView {
   environmentLabel: string;
   roleId?: string;
   status: RunViewStatus;
+  /** While running, the page work has ended and the report or tab release is pending. */
+  finalizing?: true;
   message?: string;
   items: ItemView[];
   /** Working time, without pauses and waiting. */

@@ -12,6 +12,7 @@
  * cached at all, so a server that was just started is seen at once.
  */
 import { AgentError } from '../../shared/types/results';
+import { clearRoutingUnavailable } from './routing';
 import type { ModelProviderConfig } from '../types';
 import { detectLocalProvider, listLocalModels, probeProvider, type LocalModelList, type LocalProviderKind, type ProbeFetch, type ProbeStatus, type ProviderProbe } from './localProviders';
 
@@ -24,6 +25,7 @@ export interface ProviderStatusView {
   model?: string;
   localOnly: boolean;
   status: ProbeStatus | 'not_configured';
+  failure?: ProviderProbe['failure'];
   problems: string[];
   checkedAt?: number;
   serverVersion?: string;
@@ -133,6 +135,7 @@ export class ProviderHealth {
       kind: probe.kind,
       status: probe.status ?? (probe.reachable ? 'ready' : 'not_running'),
       problems: probe.problems,
+      ...(probe.failure && { failure: probe.failure }),
       checkedAt: t,
       ...(probe.serverVersion && { serverVersion: probe.serverVersion }),
       ...(probe.supportsTools !== undefined && { supportsTools: probe.supportsTools }),
@@ -156,9 +159,11 @@ export class ProviderHealth {
     if (c.localOnly && c.baseUrl && !detectLocalProvider(c.baseUrl)) throw new AgentError('PROVIDER_NOT_CONFIGURED', localOnlyRefusal(c.baseUrl));
     if (!c.baseUrl || !detectLocalProvider(c.baseUrl)) return;
     const v = await this.statusFor(c, opts.fresh === true);
+    // An explicit successful reconnect can reconsider previously failed role models on this server.
+    if (opts.fresh && v.status === 'ready') clearRoutingUnavailable(c.baseUrl);
     if (v.status !== 'not_configured' && BLOCKING.has(v.status as ProbeStatus)) {
       // A failed check is never cached: the next attempt probes again.
-      throw preflightError({ status: v.status as ProbeStatus, problems: v.problems });
+      throw preflightError({ status: v.status as ProbeStatus, problems: v.problems, ...(v.failure && { failure: v.failure }) });
     }
   }
 

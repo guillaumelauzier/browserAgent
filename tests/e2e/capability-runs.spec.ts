@@ -49,6 +49,28 @@ test('from a goal to findings with the keyboard, in a narrow panel; a second run
   await expect(panel.getByTestId('run-changes').first()).toContainText('Still there: Page answers with an error', { timeout: 30_000 });
 });
 
+test('workflow handoffs open owner review without starting a browser run', async ({ panel, send, openFixture }) => {
+  const { page } = await openFixture('/index.html');
+  const cases = [
+    ['retest', 'Open QA reports and retests', 'QA'],
+    ['crm_review', 'Open CRM review and marketing', 'CRM'],
+    ['job_shortlist', 'Open job discovery and applications', 'Applications'],
+    ['business_research', 'Open Business research', 'Business'],
+  ];
+  for (const [kind, button, tab] of cases) {
+    await panel.getByRole('tab', { name: 'Workflows' }).click();
+    await panel.getByLabel('Kind of run').selectOption(kind!);
+    await expect(panel.getByTestId('capability-review')).toHaveCount(0);
+    await panel.getByRole('button', { name: button! }).click();
+    await expect(panel.getByRole('tab', { name: tab!, exact: true })).toHaveAttribute('aria-selected', 'true');
+  }
+  await panel.getByRole('tab', { name: 'Workflows' }).click();
+  await panel.getByRole('button', { name: 'Open research loop' }).click();
+  await expect(panel.getByRole('tab', { name: 'Loop', exact: true })).toHaveAttribute('aria-selected', 'true');
+  expect(page.url()).toBe(`${FIXTURE}/index.html`);
+  expect(await send<CapabilityOverview>({ type: 'capabilityOverview' })).toMatchObject({ ok: true, data: { runs: [] } });
+});
+
 test('a worker that is stopped mid-run continues without repeating a finished page', async ({ context, panel, send, openFixture }) => {
   const { page, tabId } = await openFixture('/index.html');
   const loads: string[] = [];

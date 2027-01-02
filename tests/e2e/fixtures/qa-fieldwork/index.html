@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fieldwork bicycle repair</title>
+  <style>
+    body { font: 16px system-ui, sans-serif; color: #17233c; background: white; margin: 0; }
+    header, main { padding: 1.25rem; max-width: 62rem; margin-inline: auto; }
+    nav { padding-block: 0.75rem; }
+    a { color: #103c91; }
+    button, input { font: inherit; margin: 0.25rem; min-height: 36px; }
+    :focus-visible { outline: 3px solid #1b3886; outline-offset: 3px; }
+    #schedule { border: 1px solid #6b7891; background: #e7edf7; box-sizing: border-box; padding: 1rem; }
+    dialog { max-width: 80vw; padding: 1.25rem; }
+    @media (max-width: 820px) { .seeded #schedule { width: 900px; } }
+  </style>
+</head>
+<body>
+  <header>
+    <button id="menu-toggle" aria-expanded="false" aria-controls="workshop-nav">Workshop menu</button>
+    <button id="other-action">Show visiting hours</button>
+    <nav id="workshop-nav" aria-label="Workshop sections" hidden><a href="#schedule">Workshop schedule</a> <a href="#visit">Visit the workshop</a></nav>
+    <p id="hours" hidden>Visiting hours are Tuesday through Friday.</p>
+  </header>
+  <main>
+    <h1>Book a bicycle repair assessment</h1>
+    <p>Our workshop explains the expected turnaround and labour costs before a repair begins.</p>
+    <a class="btn" id="booking" href="#schedule">View repair slots</a>
+    <h2>Repair schedule</h2>
+    <section id="schedule" aria-label="Available repair assessment slots">Tuesday morning or Thursday afternoon</section>
+    <h2 id="visit">Visiting the workshop</h2>
+    <p>Workshop access is step free. You can compare assessment times before leaving your bicycle.</p>
+    <button id="details">Show visit details</button>
+    <dialog id="visit-dialog" aria-labelledby="dialog-title">
+      <h2 id="dialog-title">Visit details</h2>
+      <label id="code-label" for="booking-code">Booking reference</label>
+      <input id="booking-code" autocomplete="off" placeholder="Reference from your ticket">
+      <button id="close" autofocus>Close details</button>
+    </dialog>
+  </main>
+  <script>
+    const seeded = new URLSearchParams(location.search).get('build') === 'seeded';
+    const opener = document.getElementById('menu-toggle');
+    const other = document.getElementById('other-action');
+    const menu = document.getElementById('workshop-nav');
+    const dialog = document.getElementById('visit-dialog');
+    if (seeded) {
+      document.body.classList.add('seeded');
+      document.getElementById('booking').href = '#missing-schedule';
+      document.getElementById('code-label').removeAttribute('for');
+      document.getElementById('booking-code').setAttribute('aria-labelledby', 'missing-label');
+    }
+    other.addEventListener('click', () => {
+      sessionStorage.setItem('synthetic-unrelated-activation', 'yes');
+      document.getElementById('hours').hidden = false;
+    });
+    opener.addEventListener('keydown', (event) => {
+      if (seeded && event.key === 'Enter' && menu.hidden) {
+        event.preventDefault();
+        other.focus();
+      }
+    });
+    opener.addEventListener('click', () => {
+      menu.hidden = false;
+      opener.setAttribute('aria-expanded', 'true');
+      menu.querySelector('a').focus();
+    });
+    menu.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        menu.hidden = true;
+        opener.setAttribute('aria-expanded', 'false');
+        opener.focus();
+      }
+    });
+    document.getElementById('details').addEventListener('click', () => dialog.showModal());
+    document.getElementById('close').addEventListener('click', () => dialog.close());
+    dialog.addEventListener('keydown', (event) => {
+      if (seeded && event.key === 'Tab') {
+        event.preventDefault();
+        dialog.close();
+      }
+    });
+    window.checkAvailability = () => fetch(`/qa-fieldwork/availability?build=${seeded ? 'seeded' : 'working'}`).then((res) => res.status);
+    window.requestOptionalBrochure = () => fetch('/qa-fieldwork/optional').then((res) => res.status);
+    window.renderLocalPreview = () => { if (seeded) throw new TypeError('Workshop timetable failed to render'); };
+  </script>
+</body>
+</html>

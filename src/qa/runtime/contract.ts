@@ -186,6 +186,8 @@ export interface RuntimeSample {
   steps: { name: string; ms: number }[];
   contributors: Contributor[];
   assets: { seen: number; cached: number; failed: AssetRef[] };
+  /** Fetch/XHR HTTP errors observed by Resource Timing. Whether a request was required is unknown. */
+  requestErrors?: { asset: AssetRef; status: number }[];
   errors: { type: string; message: string; file: string; line: number }[];
   targets: (Omit<PageCapture['targets'][number], 'signal'> & { signal?: 'ready' | 'failed' | 'other' })[];
   images: { target?: number; asset: AssetRef; state: 'shown' | 'broken' | 'loading' }[];

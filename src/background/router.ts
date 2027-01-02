@@ -35,6 +35,9 @@ import { isCapabilityRequest, routeCapability } from './capabilityRoutes';
 import type { CapabilityRuns } from '../capabilities/CapabilityRuns';
 import { isQaRequest, routeQa, type QaDeps } from './qaRoutes';
 import { isApplicationSheetRequest, routeApplicationSheet, type ApplicationSheetDeps } from './applicationSheetRoutes';
+import { isBusinessRequest, routeBusiness } from './businessRoutes';
+import type { BusinessDirectory } from '../business/sheets/directory';
+import type { BusinessWorkbench } from '../business/workbench';
 import { isCandidateRequest, routeCandidate, type CandidateDeps } from './candidateRoutes';
 import type { Diagnostics } from './diagnostics';
 import { BUILD_INFO, type BuildInfo } from '../shared/buildInfo';
@@ -83,6 +86,8 @@ export interface RouterDeps {
   qaJourneys?: import('../qa/journeys/JourneyService').JourneyService;
   /** Candidate profile (#342). Absent: candidate requests are refused. */
   candidate?: CandidateDeps;
+  business?: BusinessWorkbench;
+  companyDirectory?: BusinessDirectory;
   /** Browser self-test and diagnostics export (#144). Absent: those requests are refused. */
   diagnostics?: Pick<Diagnostics, 'selfTest' | 'export'>;
   /** Human verification (#157): shows a waiting task's tab. Absent: refused. */
@@ -152,6 +157,10 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
   if (isQaRequest(req)) {
     if (!d.qa) throw new AgentError('INVALID_STATE', 'QA reports are not available.', false);
     return routeQa(req, d.qa);
+  }
+  if (isBusinessRequest(req)) {
+    if (!d.business) throw new AgentError('INVALID_STATE', 'Business research is not available.', false);
+    return routeBusiness(req, d.business, d.companyDirectory);
   }
   if (isCandidateRequest(req)) {
     if (!d.candidate) throw new AgentError('INVALID_STATE', 'The candidate profile is not available.', false);

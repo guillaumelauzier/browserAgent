@@ -10,7 +10,7 @@ import { accountBindingStatus, type AccountBindingStatus } from '../integrations
 import { toCsv } from '../integrations/table/csv';
 import type { AuditEntry } from '../shared/types/messages';
 import { AgentError } from '../shared/types/results';
-import { clampRetention, purgeExpired, validateCapture, type CaptureInput, type ContactCapture, type FieldError } from './capture';
+import { clampRetention, expireCaptureHistory, purgeExpired, reviseCapture, validateCapture, type CaptureInput, type ContactCapture, type FieldError } from './capture';
 import type { IcpTaxonomy } from './icp';
 import { assessContact, currentRuleVersion, evidenceOf, isFitStatus, subjectOf, validateIcpSettings, describeFit, type ContactFit, type ContactInputs } from './projectIcp';
 import type { FitStatus } from './fitRules';
@@ -113,14 +113,16 @@ const sameSheet = (a: CrmSheetRef | undefined, b: CrmSheetRef) => !!a && a.sprea
  */
 function applyRetention(s: CrmState, now: number): number {
   const { kept, purged } = purgeExpired(s.captures, now);
+  const captures = kept.map((capture) => expireCaptureHistory(capture, now, s.config.retention.days));
   const ids = new Set(purged.map((c) => c.contactId));
   const queued = new Set(s.queue.map((q) => q.id));
   const staleInputs = Object.keys(s.inputs).filter((id) => ids.has(id) || !queued.has(id));
   const jobs = expireJobs(scrubJobs(s.jobs, ids), now, s.config.retention.days);
   const assessments = s.assessments.filter((a) => queued.has(a.contactId) && a.reviewedAt + s.config.retention.days * 86_400_000 > now);
-  if (!purged.length && !staleInputs.length && jobs.length === s.jobs.length && assessments.length === s.assessments.length) return -1;
+  if (!purged.length && !staleInputs.length && jobs.length === s.jobs.length && assessments.length === s.assessments.length &&
+      captures.every((capture, i) => capture === kept[i])) return -1;
   s.assessments = assessments;
-  s.captures = kept;
+  s.captures = captures;
   for (const id of staleInputs) delete s.inputs[id];
   s.jobs = jobs;
   return purged.length;
@@ -495,12 +497,12 @@ export class CrmService {
     // its saved value; a field sent as null is removed. The new save's
     // provenance and retention apply to the merged record (the owner
     // confirmed it as a whole).
-    const cleared = Object.entries(input.fields ?? {}).filter(([, v]) => v === null).map(([k]) => k);
+    const cleared = CONTACT_FIELDS.filter((field) => input.fields?.[field] === null);
     await this.d.store.update((st) => {
+      if (!st.queue.some((q) => q.id === input.contactId)) throw new AgentError('NOT_FOUND', 'Contact not in the review queue.', false);
       const prev = st.captures.find((c) => c.contactId === input.contactId);
-      const fields = { ...prev?.fields, ...r.capture.fields };
-      for (const k of cleared) delete fields[k as keyof typeof fields];
-      st.captures = [...st.captures.filter((c) => c.contactId !== input.contactId), { ...r.capture, fields }];
+      const capture = reviseCapture(r.capture, prev, cleared);
+      st.captures = [...st.captures.filter((c) => c.contactId !== input.contactId), capture];
     });
     return { ok: true, view: await this.view() };
   }
@@ -636,8 +638,7 @@ export class CrmService {
         if (!item?.profileUrl || item.status === 'skipped' || item.status === 'unavailable') return [];
         const cap = captured.get(item.id);
         const { fits, tags } = this.assess(s, item.id, cap);
-        const fields = (['role', 'company', 'location', ...ICP_INPUT_FIELDS] as const).filter((field) =>
-          s.config.schema.columns[field] && !((field === 'role' || field === 'company' || field === 'location') && cap?.fields[field]));
+        const fields = (['role', 'company', 'location', ...ICP_INPUT_FIELDS] as const).filter((field) => s.config.schema.columns[field]);
         const sourceEvidence = { fields, hash: rowHash(fields.map((field) => s.inputs[item.id]?.[field] ?? '')) };
         return [{
           contactId: item.id, source: item.rowHint, url: item.profileUrl, matches: tags, sourceEvidence,

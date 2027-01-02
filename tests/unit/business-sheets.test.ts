@@ -143,6 +143,7 @@ describe('rows', () => {
     const same = { ...c, record: { ...c.record, id: 'copy' } };
     const reason = (list: Company[]) => buildRows('partners', list, NOW).unplaced.map((u) => u.reason);
     expect(reason([c, same])).toEqual(['same_key_as_another_record', 'same_key_as_another_record']);
+    expect(reason([c, { ...same, classifications: [] }])).toEqual(['same_key_as_another_record']);
     expect(buildRows('partners', [c, same], NOW).rows).toEqual([]);
     expect(reason([{ ...c, classifications: [because('partners', 'elsewhere')] }])).toEqual(['evidence_not_in_record']);
     expect(reason([{ ...c, record: { ...c.record, fields: { products: c.record.fields.products } } }])).toEqual(['no_identity']);
