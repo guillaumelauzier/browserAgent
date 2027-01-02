@@ -25,7 +25,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
 import { STEP_LEASE_TTL_MS } from '../../src/research/loop/durability';
-import type { ChatTurn, LoopProject } from '../../src/research/loop/types';
+import type { ChatTurn, LoopProject, LoopRound } from '../../src/research/loop/types';
 import { pool } from './poolHarness';
 import { WorkerControl, probe, type CallInfo } from './portProbe';
 
@@ -90,6 +90,10 @@ const BOUNDARIES: Boundary[] = [
       return ph === 'before' && c.op.startsWith('drive.') && (m.sent ?? 0) >= 4;
     },
   },
+  ...(['before', 'after'] as const).flatMap((point): Boundary[] => [
+    { name: `${point} the atomic receipt checkpoint`, at: (ph, c) => ph === point && c.op === 'repo.putCoordinatorCheckpoint' && (c.args[2] as ChatTurn).kind === 'receipts' },
+    { name: `${point} the atomic next-wave checkpoint`, at: (ph, c) => ph === point && c.op === 'repo.putCoordinatorCheckpoint' && (c.args[1] as LoopRound).seq === 2 && (c.args[2] as ChatTurn).kind === 'next' },
+  ]),
   { name: 'after the verified receipts reached the coordinator, before the ack', at: (ph, c) => ph === 'after' && c.op === 'chat.submit' && isReceipts(c) },
   { name: 'during the master register check', at: (ph, c) => ph === 'before' && c.op.startsWith('sheets.') },
   { name: 'before "Next" (wave 2) is typed, after its write-ahead record', at: (ph, c) => ph === 'before' && c.op === 'chat.insert' && isNext2(c) },
@@ -146,6 +150,7 @@ async function run(s: S, arm: (c: WorkerControl) => void = () => undefined, maxS
   };
 
   await call((e) => e.linkRegistry(s.id, s.rp.id));
+  await call((e) => e.command({ projectId: s.id, action: 'continuous', limit: WAVES }));
   await call((e) => e.start(s.id));
   let idle = 0;
   let lastCalls = -1;
@@ -216,6 +221,10 @@ async function assertExactlyOnce(s: S) {
   expect(new Set(s.nexts).size).toBe(WAVES + 1);
   expect(coord.filter((t) => t.includes('verified_receipts'))).toHaveLength(WAVES);
   expect(new Set(coord).size).toBe(coord.length);
+  // Durable history must correspond to the actual browser sends, including the final Next.
+  expect(v.rounds.map((r) => r.seq)).toEqual([1, 2, 3]);
+  expect(v.turns.filter((t) => t.kind === 'next')).toHaveLength(WAVES + 1);
+  expect(v.turns.filter((t) => t.kind === 'receipts')).toHaveLength(WAVES);
   // No lost or duplicated assignment.
   const ids = v.assignments.map((a) => a.v2!.assignmentId);
   expect(ids).toHaveLength(WAVES * s.rp.researchers.length);
@@ -247,7 +256,7 @@ describe('MV3 worker termination at every step boundary of a wave (synthetic)', 
     expect(r.humans).toEqual([]);
     expect(r.stalledMs).toBe(0);
     await assertExactlyOnce(s);
-  });
+  }, 20_000);
 
   for (const b of BOUNDARIES) {
     it(`killed ${b.name}: a new worker recovers; nothing is sent twice or lost`, async () => {
@@ -277,6 +286,42 @@ describe('MV3 worker termination at every step boundary of a wave (synthetic)', 
       await assertExactlyOnce(s);
     });
   }
+
+  it('rechecks the preceding wave before a recovered Next can be typed', async () => {
+    const s = seeded(await pool({ waves: 2, tag: 'mv3-stale-gate' }));
+    let fileId: string | undefined;
+    let interrupted = false;
+    const r = await run(s, (ctl) => {
+      if (interrupted) return;
+      ctl.hook = (phase, call) => {
+        if (phase !== 'after' || call.op !== 'repo.putCoordinatorCheckpoint' ||
+            (call.args[1] as LoopRound).seq !== 2 || (call.args[2] as ChatTurn).kind !== 'next') return;
+        interrupted = true;
+        fileId = s.sheet.values[1]![3]!;
+        s.drive.trash(fileId);
+        ctl.kill();
+      };
+    }).catch((error: unknown) => error);
+    expect(interrupted).toBe(true);
+    expect(s.nexts).toHaveLength(1);
+    expect(r).toBeInstanceOf(Error);
+    expect(await s.repo.getProject(s.id)).toMatchObject({
+      status: 'awaiting_user',
+      phase: 'requesting_next',
+      blockedReason: expect.stringContaining('wave W-001 could not be reconciled'),
+    });
+    expect(s.world.userTexts(s.coord).filter((text) => text.includes('verified_receipts'))).toHaveLength(1);
+
+    // Repair the existing delivery. The same saved Next can proceed after Resume.
+    s.drive.nodes.get(fileId!)!.trashed = false;
+    const engine = s.restart();
+    await engine.resume(s.id);
+    for (let i = 0; i < 80 && (await s.repo.getProject(s.id))?.status !== 'completed'; i++) {
+      s.clock.tick(1_000);
+      await engine.tick();
+    }
+    await assertExactlyOnce(s);
+  }, 20_000);
 
   it('a worker that dies at the next boundary every time it starts still sends exactly once', async () => {
     const s = seeded(await pool({ waves: WAVES, tag: 'mv3-many' }));

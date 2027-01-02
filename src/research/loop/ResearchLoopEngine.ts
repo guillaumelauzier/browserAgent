@@ -24,7 +24,7 @@ import { DEFAULT_QUOTA_COOLDOWN_MS, MAX_PUBLICATION_FOLLOWUPS, dispatchHold, obs
 import { detectQuota, MAX_NOTICE_REPLY_CHARS, quietSince } from '../orchestration/adapters/common';
 import { findErrorNotice } from '../orchestration/adapters/notices';
 import { detectPerplexityQuota } from '../orchestration/adapters/perplexity';
-import { acknowledge, intentProblem, mayTypeWithoutConfirmation, recordAttempt, sealIntent } from './dispatch';
+import { acknowledge, intentProblem, mayTypeWithoutConfirmation, previousUserMatches, recordAttempt, sealIntent } from './dispatch';
 import { ExactLoop, resolved as exactResolved, submittedMatches, type ExactOwnerAction } from './exactLoop';
 import { ExactScheduling, isInUseMessage } from './exactScheduling';
 import type { ConversationLease } from '../orchestration/leases';
@@ -57,7 +57,7 @@ import {
   type LoopOrchestrationDeps,
 } from './orchestrationLink';
 import { FAILED_ASSIGNMENT } from './overview';
-import { COORDINATOR_IN_FLIGHT, neverTyped, rolloverCarry, rolloverTrigger, rolloverView, ROLLOVER_STATE_LABEL, type RolloverView } from './rolloverFlow';
+import { COORDINATOR_IN_FLIGHT, latestHandoffPosted, neverTyped, readdressUnsent, rolloverCarry, rolloverTrigger, rolloverView, ROLLOVER_STATE_LABEL, type RolloverView } from './rolloverFlow';
 import { RolloverError, TERMINAL_ROLLOVER, type RolloverIntent, type RolloverState } from '../orchestration/rollover';
 import {
   NEXT_MESSAGE,
@@ -228,6 +228,7 @@ const fnv = (s: string) => {
 /** Strong evidence of a new message since the saved attempt, not merely an increased count. */
 function newPromptInHistory(turn: ChatTurn, ins: ChatInspection): boolean {
   if (!turn.baseline || ins.userCount !== turn.baseline.userCount + 1) return false;
+  if (turn.session !== 'coordinator' && !previousUserMatches(turn.baseline, ins)) return false;
   if (turn.marker) {
     if (!ins.markers.includes(turn.marker)) return false;
     if (turn.session === 'coordinator') return ins.lastUserFingerprint !== undefined
@@ -236,6 +237,13 @@ function newPromptInHistory(turn: ChatTurn, ins: ChatInspection): boolean {
   }
   // A full-message fingerprint detects long-message changes beyond the preview.
   return submittedMatches(ins.lastUserText, turn.text, ins.lastUserFingerprint);
+}
+
+function replyMatchesTurn(turn: ChatTurn, ins: ChatInspection): boolean {
+  if (turn.kind !== 'adopt' || turn.session !== 'coordinator') return newPromptInHistory(turn, ins);
+  const base = turn.baseline;
+  return !!base && ins.userCount === base.userCount &&
+    (base.adoptedUserFingerprint === undefined || ins.lastUserFingerprint === base.adoptedUserFingerprint);
 }
 const clampMinutes = (m: number | undefined, def: number, min: number, max: number) => (m === undefined || !Number.isFinite(m) ? def : Math.min(max, Math.max(min, m)) * 60_000);
 
@@ -774,11 +782,11 @@ export class ResearchLoopEngine {
       if (round && round.state !== 'completed') throw new AgentError('INVALID_STATE', 'The coordinator has already been asked; wait for its reply.');
       const gate = await this.deliveryGate(p);
       if (gate) throw new AgentError('INVALID_STATE', gate);
-      await this.newRound(p);
       // The owner asked: the continuous-mode budget starts again from this round.
       p.autoRoundsStarted = 0;
       p.status = 'running';
       delete p.blockedReason;
+      await this.newRound(p);
       await this.save(p);
       return this.step(p);
     });
@@ -795,10 +803,12 @@ export class ResearchLoopEngine {
       const turn = await this.coordinatorTurn(p);
       if (!turn) throw new AgentError('INVALID_STATE', 'The coordinator has nothing to retry.');
       const exactRound = turn.roundId ? await this.d.repo.getRound(turn.roundId) : undefined;
-      if (turn.state === 'replied' && exactRound?.exact) {
+      if (exactRound?.exact?.source === 'rollover' && !sameConversation(turn.url, p.config.coordinatorUrl)) {
+        if (!(await this.exactLoop().rereadLatest(p, exactRound))) return p;
+      } else if (turn.state === 'replied' && exactRound?.exact) {
         // EXACT MODE HOOK: no correction is typed; the coordinator's latest finished reply is read again.
         if (!turn.error) throw new AgentError('INVALID_STATE', 'The coordinator has nothing to retry.');
-        await this.exactLoop().rereadLatest(p, exactRound);
+        if (!(await this.exactLoop().rereadLatest(p, exactRound))) return p;
       } else if (turn.state === 'replied') {
         if (!turn.error) throw new AgentError('INVALID_STATE', 'The coordinator has nothing to retry.');
         p.corrections = 0;
@@ -1655,12 +1665,12 @@ export class ResearchLoopEngine {
     const detail = (await this.d.repo.detail(p.id))!;
     const round: LoopRound = { id: this.newId(), projectId: p.id, seq: detail.rounds.length + 1, state: 'requesting', turnIds: [], warnings: [], startedAt: this.now() };
     const text = p.orchestration ? await this.prepareWave(p, round) : await this.prepareLegacyNext(p, round);
-    const turn = await this.newTurn(p, 'coordinator', 'next', text, { roundId: round.id, noMarker: true });
+    const turn = await this.buildTurn(p, 'coordinator', 'next', text, { roundId: round.id, noMarker: true });
     round.turnIds.push(turn.id);
-    await this.d.repo.putRound(round);
     p.currentRoundId = round.id;
     p.phase = 'requesting_next';
     p.corrections = 0;
+    await this.saveCoordinatorCheckpoint(p, round, turn);
     await this.event(p, 'info', `Requesting the next assignments from ChatGPT ("${NEXT_MESSAGE}").`, { session: 'coordinator', roundId: round.id });
   }
 
@@ -1696,6 +1706,7 @@ export class ResearchLoopEngine {
         : localRolloverHolds(p)
           ? `"${NEXT_MESSAGE}" was not sent: a coordinator rollover is in progress. It is sent once the new coordinator is active or the rollover is cancelled.`
           : await this.deliveryGate(p, round.id);
+      if (p.orchestration && gate === 'busy') return;
       if (gate) return this.block(p, gate);
     }
     await this.stepTurn(p, turn);
@@ -1911,8 +1922,8 @@ export class ResearchLoopEngine {
         p.phase = 'ready';
         return this.block(p, gate);
       }
-      await this.newRound(p);
       p.autoRoundsStarted = (p.autoRoundsStarted ?? 0) + 1;
+      await this.newRound(p);
       await this.save(p);
       return;
     }
@@ -2327,7 +2338,8 @@ export class ResearchLoopEngine {
     if (observeInspection(p, turn.session, seen, this.now())) await this.save(p);
     if (attention) return this.needsObservedAttention(p, turn, attention, { tabId, url: ins.url });
     // A full coordinator conversation (#31) only proposes a rollover to the owner; it never starts one.
-    const full = exhaustionProposal(p, turn, turn.session === 'coordinator' && turn.state === 'submitted' && turn.kind !== 'adopt' && !newPromptInHistory(turn, ins)
+    const boundReply = turn.state === 'submitted' && replyMatchesTurn(turn, ins);
+    const full = exhaustionProposal(p, turn, turn.session === 'coordinator' && turn.state === 'submitted' && !boundReply
       ? { ...ins, lastAssistantText: '' } : ins, this.now());
     if (full) {
       await this.save(p);
@@ -2465,7 +2477,6 @@ export class ResearchLoopEngine {
     const base = turn.baseline ?? { userCount: 0, assistantCount: 0 };
     const text = ins.lastAssistantText;
     // A reply count alone is not evidence that the reply answers the saved prompt.
-    const boundReply = turn.kind === 'adopt' && !researcher || newPromptInHistory(turn, ins);
     const newQuietAnswer = ins.assistantCount > base.assistantCount && !ins.generating && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000);
     if (!researcher && !boundReply && newQuietAnswer && ins.lastUserText && text.trim()) {
       return this.blockTurn(p, turn, '[COORDINATOR_REPLY_UNBOUND] The newest reply could not be tied to the submitted prompt. Check the latest exchange in the saved conversation, then resume to read again.', 'other');
@@ -2509,7 +2520,7 @@ export class ResearchLoopEngine {
       await save();
       return;
     }
-    if (hasReply && !ins.generating && (!researcher || (!researching && ins.research?.state !== 'plan' && !ins.blocker && !providerError))) {
+    if (hasReply && !ins.generating && !ins.blocker && (!researcher || (!researching && ins.research?.state !== 'plan' && !providerError))) {
       const links = replyDriveLinks(ins);
       const hash = fnv(researcher ? JSON.stringify([text, links]) : ins.codeBlocks?.length ? JSON.stringify([text, ins.codeBlocks]) : text);
       // The page has not changed for `quietMs`, so this text has been there at least that long (#174):
@@ -2582,7 +2593,11 @@ export class ResearchLoopEngine {
     // Checkpoint (#265): nothing is typed once the owner's stop was requested.
     await this.checkpoint(p.id);
     // Write-ahead: recorded before anything is typed.
-    turn.baseline = { userCount: ins.userCount, assistantCount: ins.assistantCount };
+    turn.baseline = {
+      userCount: ins.userCount,
+      assistantCount: ins.assistantCount,
+      ...(researcher && ins.lastUserText && ins.lastUserFingerprint && { lastUserFingerprint: ins.lastUserFingerprint }),
+    };
     turn.state = 'submitting';
     turn.attempts += 1;
     delete turn.error;
@@ -2597,7 +2612,7 @@ export class ResearchLoopEngine {
     };
     let typed;
     try {
-      typed = researcher ? await chat.insert(tabId, platform, turn.text, turn.url) : await chat.insert(tabId, platform, turn.text);
+      typed = await chat.insert(tabId, platform, turn.text, turn.url);
     } catch (e) {
       if (isStopRequested(e)) return cancelled();
       typed = { verified: false, error: toActionError(e) };
@@ -2665,20 +2680,25 @@ export class ResearchLoopEngine {
       if (isStopRequested(e)) return cancelled();
       throw e;
     }
+    const verifyPosted = async () => {
+      const observed = await this.d.chat.inspect(tabId, platform).catch(() => undefined);
+      return !!observed && (!researcher || !observed.blocker) && sameConversation(observed.url, turn.url) && newPromptInHistory(turn, observed);
+    };
     try {
-      const sent = researcher ? await chat.submit(tabId, platform, turn.text, turn.url) : await chat.submit(tabId, platform, turn.text);
+      const sent = await chat.submit(tabId, platform, turn.text, turn.url);
       if (sent.sent === 'verified') {
         turn.state = 'submitted';
         recordAttempt(turn, 'sent', this.now());
         acknowledge(turn, 'send_verified', this.now());
       } else {
         // A read only, so it is not stopped: it can still show that the message went out.
-        const again = await this.d.chat.inspect(tabId, platform).catch(() => undefined);
-        const seen = again && sameConversation(again.url, turn.url) && newPromptInHistory(turn, again);
+        const seen = await verifyPosted();
         turn.state = seen ? 'submitted' : 'uncertain';
         recordAttempt(turn, seen ? 'sent' : 'unclear', this.now());
         if (seen) acknowledge(turn, 'page_confirmed', this.now());
-        if (!seen) turn.error = 'Send was clicked, but the conversation did not show the message. It may or may not have been sent: check the conversation before sending again.';
+        if (!seen) turn.error = researcher
+          ? '[PROVIDER_SEND_UNCONFIRMED] The newest message could not confirm Send. Check the conversation before sending again.'
+          : 'Send was clicked, but the conversation did not show the message. It may or may not have been sent: check the conversation before sending again.';
       }
     } catch (e) {
       // Stopped while Send was being pressed (#265): it may or may not have gone out, so it is reconciled, never resent.
@@ -2694,10 +2714,18 @@ export class ResearchLoopEngine {
       if (isStopRequested(e)) return cancelled();
       const err = toActionError(e);
       // Refusals before the click (box changed, button disabled or missing) sent nothing.
-      const beforeClick = err.code === 'INVALID_STATE' || err.code === 'TARGET_NOT_FOUND' || err.code === 'TARGET_NOT_INTERACTABLE';
-      turn.state = beforeClick ? (turn.attempts >= this.t.maxTypingAttempts ? 'failed' : 'pending') : 'uncertain';
-      recordAttempt(turn, beforeClick ? 'not_sent' : 'unclear', this.now(), err.message);
-      turn.error = beforeClick ? `${err.message} Nothing was sent.` : `Sending was interrupted (${err.message}). It may or may not have been sent: check the conversation before sending again.`;
+      if (researcher && err.code === 'TIMEOUT') {
+        const seen = await verifyPosted();
+        turn.state = seen ? 'submitted' : 'uncertain';
+        recordAttempt(turn, seen ? 'found_in_history' : 'unclear', this.now(), 'Provider Send confirmation timed out.');
+        if (seen) acknowledge(turn, 'page_confirmed', this.now());
+        else turn.error = '[PROVIDER_SEND_TIMEOUT] Confirmation timed out and the newest message could not prove Send. Check the conversation before retrying.';
+      } else {
+        const beforeClick = err.code === 'INVALID_STATE' || err.code === 'TARGET_NOT_FOUND' || err.code === 'TARGET_NOT_INTERACTABLE';
+        turn.state = beforeClick ? (turn.attempts >= this.t.maxTypingAttempts ? 'failed' : 'pending') : 'uncertain';
+        recordAttempt(turn, beforeClick ? 'not_sent' : 'unclear', this.now(), err.message);
+        turn.error = beforeClick ? `${err.message} Nothing was sent.` : `Sending was interrupted (${err.message}). It may or may not have been sent: check the conversation before sending again.`;
+      }
     }
     if (turn.state === 'submitted') {
       turn.submittedAt = this.now();
@@ -2929,6 +2957,12 @@ export class ResearchLoopEngine {
    * anything is stored, so the stored intent is exactly what may be typed.
    */
   private async newTurn(p: LoopProject, session: LoopSessionKey, kind: TurnKind, text: string | ((marker: string) => string), o: { roundId?: string; assignmentId?: string; key?: string; noMarker?: boolean; researcherId?: string }): Promise<ChatTurn> {
+    const turn = await this.buildTurn(p, session, kind, text, o);
+    await this.d.repo.putTurn(turn);
+    return turn;
+  }
+
+  private async buildTurn(p: LoopProject, session: LoopSessionKey, kind: TurnKind, text: string | ((marker: string) => string), o: Parameters<ResearchLoopEngine['newTurn']>[4]): Promise<ChatTurn> {
     const url = o.researcherId ? await this.researcherUrl(p, o.researcherId) : urlOf(p.config, session);
     if (!url) throw new AgentError('INVALID_STATE', o.researcherId ? `Researcher ${o.researcherId} has no enabled conversation in the pool.` : `No ${SESSION_LABEL[session]} conversation is configured.`);
     const id = this.newId();
@@ -2940,7 +2974,6 @@ export class ResearchLoopEngine {
     if (o.assignmentId) turn.assignmentId = o.assignmentId;
     if (o.researcherId) turn.researcherId = o.researcherId;
     sealIntent(turn);
-    await this.d.repo.putTurn(turn);
     return turn;
   }
 
@@ -3159,8 +3192,7 @@ export class ResearchLoopEngine {
     if (!sameConversation(ins.url, url)) throw new AgentError('INVALID_STATE', 'The tab does not show the captured conversation, so nothing was sent.');
     let out: RolloverIntent;
     // EXACT MODE HOOK: a verbatim master prompt carries no marker; the page's newest user message (after the write-ahead counts) shows it.
-    const verbatim = !!i.handoff?.verbatim;
-    const shown = (x: ChatInspection) => (verbatim ? !!run.baseline && x.userCount > run.baseline.userCount && submittedMatches(x.lastUserText, i.handoff!.text, x.lastUserFingerprint) : x.markers.includes(i.marker));
+    const shown = (x: ChatInspection) => latestHandoffPosted(x, i.handoff!.text) && (!run.baseline || x.userCount === run.baseline.userCount + 1);
     if (shown(ins)) {
       out = await rolloverCall(() => r.recordSubmit(i.id, 'sent'));
       run.baseline = { userCount: ins.userCount - 1, assistantCount: Math.min(ins.assistantCount, ins.userCount - 1) };
@@ -3179,7 +3211,7 @@ export class ResearchLoopEngine {
     delete run.poll;
     await this.save(p);
     await rolloverCall(() => r.recordSubmit(i.id, 'unclear'));
-    const typed = await this.d.chat.insert(tabId, 'chatgpt', text).catch((e: unknown) => ({ verified: false, length: 0, expected: text.length, error: toActionError(e).message }));
+    const typed = await this.d.chat.insert(tabId, 'chatgpt', text, url).catch((e: unknown) => ({ verified: false, length: 0, expected: text.length, error: toActionError(e).message }));
     if (!typed.verified) {
       await rolloverCall(() => r.recordSubmit(i.id, 'not_sent'));
       throw new AgentError('INVALID_STATE', `The handoff could not be typed completely (${typed.length} of ${typed.expected} characters). Nothing was sent.`);
@@ -3199,7 +3231,7 @@ export class ResearchLoopEngine {
     }
     let shownAfterSend: boolean;
     try {
-      const sent = await this.d.chat.submit(tabId, 'chatgpt', text);
+      const sent = await this.d.chat.submit(tabId, 'chatgpt', text, url);
       const again = sent.sent === 'verified' ? undefined : await this.d.chat.inspect(tabId, 'chatgpt').catch(() => undefined);
       shownAfterSend = sent.sent === 'verified' || (!!again && shown(again));
     } catch (e) {
@@ -3278,8 +3310,8 @@ export class ResearchLoopEngine {
       if (i.state === 'submit_uncertain') {
         // EXACT MODE HOOK: a verbatim master prompt is reconciled by the page's newest user message, never re-sent blindly.
         const base = run.baseline;
-        const verbatimSeen = !i.handoff?.verbatim ? undefined : base && ins.userCount > base.userCount && submittedMatches(ins.lastUserText, i.handoff.text, ins.lastUserFingerprint) ? 'shown' : 'unclear';
-        i = await rolloverCall(() => (verbatimSeen ? r.reconcileVerbatim(i!.id, verbatimSeen) : r.reconcileSubmit(i!.id, ins.markers)));
+        const shown = latestHandoffPosted(ins, i.handoff?.text ?? '') && (!base || ins.userCount === base.userCount + 1);
+        i = await rolloverCall(() => (i!.handoff?.verbatim ? r.reconcileVerbatim(i!.id, shown ? 'shown' : 'unclear') : r.reconcileSubmit(i!.id, shown ? ins.markers : [])));
         if (i.state === 'submit_uncertain') {
           this.d.schedule?.(this.t.pollIntervalMs);
           return;
@@ -3290,19 +3322,19 @@ export class ResearchLoopEngine {
       } else {
         const base = run.baseline ?? { userCount: 0, assistantCount: 0 };
         const text = ins.lastAssistantText;
-        const masterPresent = !i.handoff?.verbatim || (ins.userCount > base.userCount && submittedMatches(ins.lastUserText, i.handoff.text, ins.lastUserFingerprint));
-        if (masterPresent && ins.assistantCount > base.assistantCount && text.trim() && !ins.generating) {
+        const masterPresent = latestHandoffPosted(ins, i.handoff?.text ?? '') && ins.userCount === base.userCount + 1;
+        if (masterPresent && ins.assistantCount > base.assistantCount && text.trim() && !ins.generating && !ins.blocker && !coordinatorReplyCutOff(ins)) {
           const hash = fnv(text);
-          if (run.poll?.hash === hash && this.now() - run.poll.since >= this.t.replyQuietMs) {
+          if (run.poll?.hash === hash && this.now() - run.poll.since >= this.t.replyQuietMs && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000)) {
             // EXACT MODE HOOK: the new coordinator's finished reply to the verbatim master prompt confirms it (no coordinator_ready object is asked for).
             i = await rolloverCall(() => (i!.handoff?.verbatim ? r.acceptVerbatim(i!.id) : r.verify(i!.id, text)));
             delete run.poll;
             if (i.state === 'handoff_submitted') {
               // A reply that is not the confirmation: the next reply is checked, up to the limit.
-              run.baseline = { userCount: ins.userCount, assistantCount: ins.assistantCount };
-              await this.event(p, 'warning', `The new coordinator's reply is not a valid confirmation: ${i.error} (attempt ${i.verifyAttempts}). Ask it, in that conversation, to reply with the coordinator_ready JSON from the handoff, or roll back.`, { session: 'coordinator' });
+              run.poll = { hash: `rejected:${hash}`, since: this.now() };
+              await this.event(p, 'warning', `The new coordinator's reply is not a valid confirmation: ${i.error} (attempt ${i.verifyAttempts}). Regenerate or correct the reply to the handoff in that conversation, or roll back.`, { session: 'coordinator' });
             }
-          } else if (run.poll?.hash !== hash) run.poll = { hash, since: this.now() };
+          } else if (run.poll?.hash !== hash && run.poll?.hash !== `rejected:${hash}`) run.poll = { hash, since: this.now() };
         }
         await this.save(p);
       }
@@ -3340,14 +3372,7 @@ export class ResearchLoopEngine {
     // EXACT MODE HOOK: nothing queued for the old coordinator is typed to the new one; the open wave reads the new coordinator's reply.
     if (isExactMode(p.config)) await this.exactLoop().afterRollover(p);
     else for (const t of (await this.d.repo.detail(p.id))!.turns) {
-      if (t.session !== 'coordinator' || !neverTyped(t) || sameConversation(t.url, i.newUrl!)) continue;
-      t.url = i.newUrl!;
-      sealIntent(t);
-      if (t.state === 'blocked') {
-        t.state = 'pending';
-        delete t.error;
-        delete t.blockKind;
-      }
+      if (t.session !== 'coordinator' || !readdressUnsent(t, i.newUrl!)) continue;
       t.updatedAt = this.now();
       await this.d.repo.putTurn(t);
       moved++;
@@ -3467,10 +3492,26 @@ export class ResearchLoopEngine {
   private async waveHold(p: LoopProject, round: LoopRound): Promise<string | undefined> {
     const rp = await this.pool(p);
     if (await this.d.orchestration?.rollover?.isFrozen(rp.id)) return `"${NEXT_MESSAGE}" was not sent: a coordinator rollover is in progress. It is sent once the new coordinator is activated or the rollover is rolled back.`;
-    const detail = (await this.d.repo.detail(p.id))!;
+    const detail = (await this.d.repo.detail(p.id, 0))!;
     const open = detail.rounds.find((r) => r.id !== round.id && r.state === 'reconciling');
     if (open) return `"${NEXT_MESSAGE}" was not sent: the master register does not yet record wave ${open.researchId ?? ''}.`;
-    return undefined;
+    const previous = detail.rounds.find((r) => r.seq === round.seq - 1 && r.state === 'completed');
+    const wave = previous?.wave;
+    if (!previous || !wave?.waveId) return undefined;
+    const held = await this.accountHold(p, rp.id);
+    if (held) return held;
+    // The verified wave may have changed while Next was pending or while the browser was closed.
+    const pass = this.d.verification?.beginPass?.(rp.id);
+    try {
+      const mine = detail.assignments.filter((a) => a.roundId === previous.id && a.v2);
+      const gate = await this.readPoolRegister(p, rp, wave.waveId, mine);
+      wave.gate = { open: gate.open, at: this.now(), problems: gate.problems.map((problem) => problem.message) };
+      await this.d.repo.putRound(previous);
+      if (!gate.open) return `"${NEXT_MESSAGE}" was not sent: wave ${wave.waveId} could not be reconciled in Drive and the register. ${wave.gate.problems.slice(0, 3).join(' ')} Restore the verified delivery or correct the register, then select Resume.`;
+      return undefined;
+    } finally {
+      pass?.end();
+    }
   }
 
   /** Validates the coordinator's v2 reply and records the wave (idempotent: safe to repeat after a crash). */
@@ -3834,19 +3875,21 @@ export class ResearchLoopEngine {
   /** Every document of the wave is verified: the receipts go to the coordinator, then the register gate decides. */
   private async beginReconcile(p: LoopProject, round: LoopRound, after: LoopAssignment[]): Promise<void> {
     const wave = round.wave!;
-    if (!wave.receiptsTurnId) {
+    p.phase = 'reconciling';
+    round.state = 'reconciling';
+    if (wave.receiptsTurnId) {
+      // Recover rounds saved before the project, including records from older builds.
+      await this.save(p);
+    } else {
       const rp = await this.pool(p);
       const receipts = after.filter((a) => a.v2?.receipt).map((a) => a.v2!.receipt!);
       const missing = after.filter((a) => a.v2 && !a.v2.receipt).map((a) => a.v2!.assignmentId);
       const body = receiptsMessage(rp.id, wave.waveId!, receipts, { requireAcknowledgement: true }) + (missing.length ? `\nNot delivered (optional researchers, do not record): ${missing.join(', ')}.` : '');
-      const turn = await this.newTurn(p, 'coordinator', 'receipts', (m) => `[Browser Agent · ref ${m}]\n${body}`, { roundId: round.id, key: `${round.id}:receipts` });
+      const turn = await this.buildTurn(p, 'coordinator', 'receipts', (m) => `[Browser Agent · ref ${m}]\n${body}`, { roundId: round.id, key: `${round.id}:receipts` });
       wave.receiptsTurnId = turn.id;
       round.turnIds.push(turn.id);
+      await this.saveCoordinatorCheckpoint(p, round, turn);
     }
-    round.state = 'reconciling';
-    await this.d.repo.putRound(round);
-    p.phase = 'reconciling';
-    await this.save(p);
     await this.event(p, 'success', `Wave ${wave.waveId}: every required document is verified in Google Drive. Sending the verified receipts to the coordinator.`, { roundId: round.id });
     await this.stepReconcile(p);
   }
@@ -3902,7 +3945,6 @@ export class ResearchLoopEngine {
   }
 
   private async runGateIn(p: LoopProject, round: LoopRound, rp: Awaited<ReturnType<ResearchLoopEngine['pool']>>): Promise<void> {
-    const o = this.orch();
     const wave = round.wave!;
     const detail = (await this.d.repo.detail(p.id))!;
     const mine = detail.assignments.filter((a) => a.roundId === round.id && a.v2);
@@ -3922,20 +3964,8 @@ export class ResearchLoopEngine {
       otherClaimedFiles: claimedFiles(others.filter((x): x is LoopProjectDetail => !!x)),
       policy: { requireIndependent: true, requireContent: true, requireMarker: true },
     });
-    const register = await runRegisterGate({
-      projectId: rp.id,
-      waveId: wave.waveId!,
-      receipts: mine.filter((a) => a.v2!.receipt).map((a) => a.v2!.receipt!),
-      requiredAssignmentIds: mine.filter((a) => a.v2!.required).map((a) => a.v2!.assignmentId),
-      ...(p.orchestration!.registerSnapshot && { previousSnapshot: p.orchestration!.registerSnapshot }),
-      requireContentVerification: true,
-      drive: rp.drive,
-      sheets: o.sheets,
-      drivePort: o.drive,
-    });
-    const hook = this.d.verification;
-    const scoped = hook ? await hubRegisterProblems(hook, rp.id, { waveId: wave.waveId!, receipts: mine.filter((a) => a.v2!.receipt).map((a) => a.v2!.receipt!), requiredAssignmentIds: mine.filter((a) => a.v2!.required).map((a) => a.v2!.assignmentId), ...(p.orchestration!.registerSnapshot && { previousSnapshot: p.orchestration!.registerSnapshot }), requireContentVerification: true }) : [];
-    const g: GateResult = withScopeHolds(waveCheck.ok ? register : { open: false, problems: [...waveCheck.gaps.map((x) => ({ kind: 'unverified_receipt' as const, message: x.message, ...(x.assignmentId && { assignmentId: x.assignmentId }) })), ...register.problems], snapshot: register.snapshot }, scoped);
+    const register = await this.readPoolRegister(p, rp, wave.waveId!, mine);
+    const g: GateResult = waveCheck.ok ? register : { ...register, open: false, problems: [...waveCheck.gaps.map((x) => ({ kind: 'unverified_receipt' as const, message: x.message, ...(x.assignmentId && { assignmentId: x.assignmentId }) })), ...register.problems] };
     wave.gate = { open: g.open, at: this.now(), problems: g.problems.map((x) => x.message) };
     if (!g.open) {
       await this.d.repo.putRound(round);
@@ -3948,6 +3978,20 @@ export class ResearchLoopEngine {
     await this.d.repo.putRound(round);
     await this.event(p, 'success', `Wave ${wave.waveId} complete: the master register records every verified document.`, { roundId: round.id });
     await this.afterRound(p);
+  }
+
+  private async readPoolRegister(p: LoopProject, rp: RegistryProject, waveId: string, mine: LoopAssignment[]): Promise<GateResult> {
+    const { sheets, drive: drivePort } = this.orch();
+    const input = {
+      waveId,
+      receipts: mine.flatMap((a) => a.v2?.receipt ? [a.v2.receipt] : []),
+      requiredAssignmentIds: mine.flatMap((a) => a.v2?.required ? [a.v2.assignmentId] : []),
+      ...(p.orchestration?.registerSnapshot && { previousSnapshot: p.orchestration.registerSnapshot }),
+      requireContentVerification: true,
+    };
+    const register = await runRegisterGate({ ...input, projectId: rp.id, drive: rp.drive, sheets, drivePort });
+    const scoped = this.d.verification ? await hubRegisterProblems(this.d.verification, rp.id, input) : [];
+    return withScopeHolds(register, scoped);
   }
 
   /** Compare-and-set update of the shared scheduler state (#174 D3): serialised here, jittered retries across workers, transient on exhaustion. */
@@ -4117,12 +4161,22 @@ export class ResearchLoopEngine {
     return p;
   }
 
+  private async saveCoordinatorCheckpoint(p: LoopProject, round: LoopRound, turn: ChatTurn): Promise<void> {
+    this.stampProject(p);
+    await this.d.repo.putCoordinatorCheckpoint(p, round, turn);
+    this.d.emit?.(p);
+  }
+
   private async save(p: LoopProject): Promise<void> {
+    this.stampProject(p);
+    await this.d.repo.putProject(p);
+    this.d.emit?.(p);
+  }
+
+  private stampProject(p: LoopProject): void {
     // A step that was running when the stop was requested keeps the stored intent (#265).
     if (this.stops.requested(p.id)) p.stopRequestedAt ??= this.now();
     p.updatedAt = this.now();
-    await this.d.repo.putProject(p);
-    this.d.emit?.(p);
   }
 
   /**

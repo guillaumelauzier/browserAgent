@@ -294,19 +294,20 @@ const LAYOUT = {
 /** `id` null: the new-chat page, which gets its /c/ address with the first message (as ChatGPT assigns one). */
 function page(platform, id) {
   const L = LAYOUT[platform];
-  const accessible = platform === 'chatgpt' && state.scenario.coordinatorLayout === 'accessible';
+  const coordinatorLayout = platform === 'chatgpt' ? state.scenario.coordinatorLayout : undefined;
   // Model a provider SPA whose accessible editor is temporarily hidden while
   // the thread hydrates. Synthetic, no real provider identifiers.
   const composerDelay = platform === 'perplexity' ? Number(state.scenario.perplexityComposerDelayMs ?? 0) : 0;
-  const composer = composerDelay > 0 ? L.composer.replace('<textarea id="ask-input" placeholder="Ask a follow-up"></textarea>', '<div id="ask-input" class="composer-editable" contenteditable="true" role="textbox" aria-label="Ask a follow-up"></div>') : L.composer;
+  const composer = composerDelay > 0 ? L.composer.replace('<textarea id="ask-input" placeholder="Ask a follow-up"></textarea>',
+    '<form><span id="follow-up-label">Ask a follow-up</span><div id="ask-input" class="composer-editable" contenteditable="true" role="textbox" aria-labelledby="follow-up-label"></div></form>') : L.composer;
   return `<!doctype html><html><head><meta charset="utf-8"><title>Mock ${platform} · ${id ?? 'new chat'}</title>
 <style>body{font:14px system-ui;margin:16px}.msg{white-space:pre-wrap;border:1px solid #ccc;margin:6px 0;padding:6px}
 [data-message-author-role=user] .msg,[data-testid=user-query],user-query{display:block;background:#eef}model-response{display:block}
 #prompt-textarea,.ql-editor,#ask-input{display:block;min-height:40px;width:90%;border:1px solid #888;padding:4px;white-space:pre-wrap}</style></head>
-<body><h3>Mock ${platform} ${id ? `conversation ${id}` : 'new chat'} (test fixture)</h3><main><div id="thread"></div><div id="composer"${composerDelay > 0 ? ' style="visibility:hidden"' : ''}>${composer}</div></main>
+<body><h3>Mock ${platform} ${id ? `conversation ${id}` : 'new chat'} (test fixture)</h3><main><div id="thread"></div><div id="composer"${composerDelay > 0 ? ' data-testid="follow-up-composer" style="visibility:hidden"' : ''}>${composer}</div></main>
 <script>
 const PLATFORM=${JSON.stringify(platform)};let ID=${JSON.stringify(id)};
-const ACCESSIBLE=${accessible};
+const COORDINATOR_LAYOUT=${JSON.stringify(coordinatorLayout)};
 if(${composerDelay}>0)setTimeout(()=>document.getElementById('composer').style.visibility='visible',${composerDelay});
 const esc=(s)=>s.replace(/[&<>]/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;'})[c]);
 const T={user:${L.user.toString()},assistant:${L.assistant.toString()}};
@@ -330,9 +331,16 @@ const CONFIRM=(t)=>'<div data-testid="confirmation-request"><p>'+t+'</p> <button
 document.getElementById('thread').addEventListener('click',async(e)=>{const a=e.target.closest('[data-answer]')?.dataset.answer;if(a)render(await (await fetch('/mock-chat-api/'+PLATFORM+'/'+ID+'?answer='+a,{method:'POST'})).json());});
 function render(s){const k=JSON.stringify(s);if(k===last)return;last=k;
  let ai=0;const thread=document.getElementById('thread');
- thread.innerHTML=s.messages.map((m,i)=>ACCESSIBLE
- ? '<section data-testid="conversation-turn-'+i+'"><h5 class="sr-only" style="position:absolute;width:1px;height:1px;overflow:hidden">'+(m.role==='user'?'You said:':'ChatGPT said:')+'</h5><div class="msg">'+esc(m.text)+'</div></section>'
- : m.role==='user'?T.user(esc(m.text)):T.assistant(m.confirm?CONFIRM(esc(m.text)):esc(m.text),ai++)).join('');
+ thread.innerHTML=s.messages.map((m,i)=>{
+   const text=esc(m.text);
+   if(COORDINATOR_LAYOUT){
+     const body=COORDINATOR_LAYOUT==='mixed'&&i<2
+       ? T[m.role](text)
+       : '<h5 class="sr-only" style="position:absolute;width:1px;height:1px;overflow:hidden">'+(m.role==='user'?'You said:':'ChatGPT said:')+'</h5><div class="msg">'+text+'</div>';
+     return '<section data-testid="conversation-turn-'+i+'">'+body+'</section>';
+   }
+   return m.role==='user'?T.user(text):T.assistant(m.confirm?CONFIRM(text):text,ai++);
+ }).join('');
  if(rotateResearchers&&s.generating){
    const status=PLATFORM==='gemini'?'data-test-id="research-in-progress"':'data-testid="research-progress"';
    thread.insertAdjacentHTML('beforeend',T.assistant('A synthetic working draft',ai)+'<div '+status+'>Researching in the background</div>');

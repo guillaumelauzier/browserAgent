@@ -31,6 +31,34 @@ describe('ChatPage: synthetic Perplexity thread', () => {
     expect(ins.canSend).toBe(true);
   });
 
+  it('finds the accessible editor across a nested form and waits for its delayed posted bubble', async () => {
+    document.body.innerHTML = `<main><div data-testid="user-query">Earlier question</div><div data-testid="answer">Earlier answer</div>
+      <div data-testid="follow-up-composer"><label id="editor-name">Ask a follow-up</label>
+        <form><div role="textbox" contenteditable="true" aria-labelledby="editor-name"></div></form>
+        <button type="button" data-testid="submit-button">Send</button>
+      </div></main>`;
+    const button = document.querySelector('button')!;
+    button.addEventListener('click', () => setTimeout(() => {
+      button.closest('[data-testid="follow-up-composer"]')!.insertAdjacentHTML('beforebegin', '<div data-testid="user-query">Full prompt</div>');
+    }, 40));
+    expect(page.inspect('perplexity')).toMatchObject({ composer: { found: true }, canSend: true });
+    expect((await page.insert('perplexity', 'Full prompt')).verified).toBe(true);
+    expect(await page.submit('perplexity', 'Full prompt')).toMatchObject({ sent: 'verified', userCount: 2 });
+    expect(clicks).toEqual(['Send']);
+  });
+
+  it('holds a verification dialog over an existing conversation and checks the actual page after the owner clears it', async () => {
+    document.body.innerHTML = pplxAnswerPage();
+    document.body.insertAdjacentHTML('beforeend', '<div role="dialog" aria-labelledby="verify-heading"><h2 id="verify-heading">Verify you are human</h2><button>Continue</button></div>');
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(page.inspect('perplexity').blocker?.kind).toBe('captcha');
+    await expect(page.insert('perplexity', 'Full prompt')).rejects.toThrow(/Human verification/);
+    expect(clicks).toEqual([]);
+    dialog.remove();
+    expect((await page.insert('perplexity', 'Full prompt')).verified).toBe(true);
+    expect(clicks).toEqual([]);
+  });
+
   it('reads sources (https only), related questions, mode and model of the latest answer as evidence', () => {
     document.body.innerHTML = pplxAnswerPage({ mode: 'Labs', model: 'Synthetic Model B' });
     const ins = page.inspect('perplexity');

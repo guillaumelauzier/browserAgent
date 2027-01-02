@@ -464,6 +464,7 @@ export async function verifyDelivery(port: DriveReadPort, input: VerifyDeliveryI
       notes.push(`${c.message} Searching the assignment folder instead.`);
     }
     if (f) {
+      if (r.fileId !== f.id) return { status: 'inaccessible', reason: 'error', message: '[DRIVE_FILE_IDENTITY] The returned metadata does not identify the reported document. Check the original document link.' };
       const j = await judgeMeta(port, f, input, maxDepth);
       if (!j.ok) return j.check;
       const c = await judgeContent(port, j, input, now);
@@ -487,7 +488,7 @@ export async function verifyDelivery(port: DriveReadPort, input: VerifyDeliveryI
   const named = listed.filter((f) => f.mimeType !== FOLDER_MIME && nameMatches(f.name, a)).slice(0, RECEIPT_LIMITS.maxCandidates);
   if (!named.length) {
     if (cutOff) return cutOff;
-    if (r?.fileId) return { status: 'missing', reason: 'reported_file_not_found', message: `The reported document for ${a.assignmentId} does not exist in Google Drive, and nothing named for it is in the folder.` };
+    if (r?.fileId) return { status: 'missing', reason: 'reported_file_not_found', message: `The reported document for ${a.assignmentId} was not found or is inaccessible to this account. No matching document was found in the authorized folder.` };
     const claimed = r?.status === 'published' ? ' The researcher reported it as published, but no file was found.' : '';
     return { status: 'missing', reason: 'no_file', message: `No document for ${a.assignmentId} in the assignment folder yet.${claimed}` };
   }

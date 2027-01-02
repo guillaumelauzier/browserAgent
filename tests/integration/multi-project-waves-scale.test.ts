@@ -20,11 +20,12 @@
  */
 import { describe, expect, it } from 'vitest';
 import { conversationKeyOf } from '../../src/research/orchestration/registry';
-import { applyCooldown, emptySchedulerState } from '../../src/research/orchestration/scheduler';
+import { applyCooldown, DEFAULT_SCHEDULER_CONFIG, emptySchedulerState } from '../../src/research/orchestration/scheduler';
 import { REGISTER_COLUMNS } from '../../src/research/orchestration/registerGate';
 import { ProjectAdmission } from '../../src/research/loop/projectAdmission';
 import type { LoopProject } from '../../src/research/loop/types';
-import { pool } from './poolHarness';
+import { openDatabase } from '../../src/storage/indexeddb/db';
+import { pool, type PoolOptions } from './poolHarness';
 
 type Pool = Awaited<ReturnType<typeof pool>>;
 
@@ -41,7 +42,10 @@ const markdownPrompt = (project: string, wave: number, i: number) =>
  * register rows (a shared worksheet with a project_id column), linked to the
  * registry. Each coordinator writes Markdown prompts.
  */
-async function projects(n: number, opts: { deliverInto?: (tag: string, agentId: string) => string | undefined } = {}): Promise<Pool[]> {
+async function projects(n: number, opts: Pick<PoolOptions, 'waves' | 'getDb'> & {
+  deliverInto?: (tag: string, agentId: string) => string | undefined;
+  nestedDeliveries?: boolean;
+} = {}): Promise<Pool[]> {
   const out: Pool[] = [];
   for (let i = 0; i < n; i++) {
     const tag = `mw${n}p${i}`;
@@ -53,13 +57,19 @@ async function projects(n: number, opts: { deliverInto?: (tag: string, agentId: 
         gemini: 4,
         folderId,
         integrate: false,
-        ...(opts.deliverInto && { deliverInto: (agentId: string) => opts.deliverInto!(tag, agentId) ?? folderId }),
+        waves: opts.waves,
+        getDb: opts.getDb,
+        deliverInto: (agentId) => opts.deliverInto?.(tag, agentId) ?? (opts.nestedDeliveries ? `${folderId}Sub` : folderId),
         ...(out[0] && { shared: out[0].shared }),
       }),
     );
   }
   out[0]!.sheet.values = [[...REGISTER_COLUMNS, 'project_id']];
-  for (const s of out) out[0]!.legacyDrive.folders.set(s.rp.drive.folderId!, `Folder ${s.rp.id}`);
+  for (const s of out) {
+    const folderId = s.rp.drive.folderId!;
+    out[0]!.legacyDrive.folders.set(folderId, `Folder ${s.rp.id}`);
+    if (opts.nestedDeliveries) s.drive.folder(`${folderId}Sub`, folderId);
+  }
   for (const s of out) {
     s.world.conv(s.coord).respond = (text) => {
       const r = s.coordinatorScript(text);
@@ -91,10 +101,11 @@ const projectOfUrl = (ps: Pool[]) => {
 };
 
 /** Drives every project through the one engine until `done` (default: every project back at "ready"). */
-async function run(ps: Pool[], opts: { max?: number; done?: (all: LoopProject[]) => boolean; each?: (i: number) => Promise<void> | void } = {}) {
+async function run(ps: Pool[], opts: { max?: number; advanceQuotaClock?: boolean; done?: (all: LoopProject[]) => boolean; each?: (i: number) => Promise<void> | void } = {}) {
   const a = ps[0]!;
   const keyOwner = new Map<string, string>();
   let maxLive = 0;
+  const maxLiveByProvider = { gemini: 0, perplexity: 0 };
   let windowJumps = 0;
   let lastSubmits = -1;
   let idle = 0;
@@ -108,8 +119,23 @@ async function run(ps: Pool[], opts: { max?: number; done?: (all: LoopProject[])
     const submits = a.world.calls.filter((c) => c.op === 'submit').length;
     idle = submits === lastSubmits ? idle + 1 : 0;
     lastSubmits = submits;
-    // The provider budget (20 starts per provider per hour) can hold queued work: let the window roll over.
-    if (idle >= 30 && ((await a.schedulerStore.load())?.queue.length ?? 0) > 0) {
+    // The synthetic clock can pass an exhausted sliding window without changing the quota.
+    if (opts.advanceQuotaClock && idle >= 6) {
+      const state = await a.schedulerStore.load();
+      if (state?.queue.length && ![...a.world.convs.values()].some((c) => c.pending)) {
+        const eligibleAt = [...new Set(state.queue.map((item) => item.provider))].map((provider) => {
+          const budget = DEFAULT_SCHEDULER_CONFIG.budgets[provider];
+          const starts = state.starts.filter((x) => x.provider === provider && x.at + budget.windowMs > a.clock.t);
+          return starts.length >= budget.maxPerWindow ? Math.min(...starts.map((x) => x.at)) + budget.windowMs : a.clock.t;
+        });
+        const wait = Math.min(...eligibleAt) - a.clock.t;
+        if (wait > 0) {
+          a.clock.tick(wait);
+          windowJumps++;
+          idle = 0;
+        }
+      }
+    } else if (idle >= 30 && ((await a.schedulerStore.load())?.queue.length ?? 0) > 0) {
       a.clock.tick(600_000);
       windowJumps++;
       idle = 0;
@@ -124,6 +150,9 @@ async function run(ps: Pool[], opts: { max?: number; done?: (all: LoopProject[])
     seenCalls = a.world.calls.length;
     const live = await a.leases.live(a.clock.t);
     maxLive = Math.max(maxLive, live.length);
+    for (const provider of ['gemini', 'perplexity'] as const) {
+      maxLiveByProvider[provider] = Math.max(maxLiveByProvider[provider], live.filter((l) => l.conversationKey.startsWith(`${provider}:`)).length);
+    }
     expect(new Set(live.map((l) => l.conversationKey)).size, 'one live lease per conversation').toBe(live.length);
     for (const l of live) {
       const prev = keyOwner.get(l.conversationKey);
@@ -131,7 +160,7 @@ async function run(ps: Pool[], opts: { max?: number; done?: (all: LoopProject[])
       keyOwner.set(l.conversationKey, l.projectId);
     }
     const all = (await Promise.all(ps.map((s) => a.repo.getProject(s.id)))) as LoopProject[];
-    if (done(all)) return { ticks: i + 1, maxLive, keyOwner, windowJumps, firstPromptTick };
+    if (done(all)) return { ticks: i + 1, maxLive, maxLiveByProvider, keyOwner, windowJumps, firstPromptTick };
   }
   const views = await Promise.all(ps.map((s) => a.engine.view(s.id)));
   throw new Error(`not done: ${views.map((v) => `${v.project.status}/${v.project.phase}:${v.project.blockedReason ?? ''}`).join(' | ')}`);
@@ -160,6 +189,136 @@ function assertWaves(all: Pool[], finished: Pool[], waves = 1) {
 }
 
 describe('multi-project waves at the target roster (1 coordinator + 4 Perplexity + 4 Gemini each)', () => {
+  it('three projects complete ten continuous waves through browser and IndexedDB restart', async () => {
+    const waves = 10;
+    const dbName = 'research-acceptance-three-projects';
+    let db = await openDatabase(dbName);
+    try {
+      const ps = await projects(3, { waves, nestedDeliveries: true, getDb: async () => db });
+      const a = ps[0]!;
+      const confirmedFiles = new Set<string>();
+      const receiptsByProject = new Map<string, number>();
+      const sendsByProvider = { gemini: [] as number[], perplexity: [] as number[] };
+      for (const s of ps) {
+        const { id, drive: { folderId } } = s.rp;
+        for (const researcher of s.rp.researchers) {
+          const thread = s.world.conv(researcher.conversationUrl!);
+          const respond = thread.respond;
+          thread.respond = (text, c) => {
+            sendsByProvider[researcher.provider].push(s.clock.t);
+            return respond(text, c);
+          };
+        }
+        const conversation = s.world.conv(s.coord);
+        const respond = conversation.respond;
+        let receipts = 0;
+        let sheetReadsAtReceipt = 0;
+        conversation.respond = (text, c) => {
+          if (text.includes('[bia nonce ')) {
+            expect(s.nexts.length).toBe(receipts);
+            if (receipts) {
+              expect(s.sheet.calls.length).toBeGreaterThan(sheetReadsAtReceipt);
+              expect(s.sheet.values.filter((row) => row[6] === id)).toHaveLength(receipts * 8);
+            }
+          }
+          if (text.includes('verified_receipts')) {
+            receipts++;
+            expect(s.nexts).toHaveLength(receipts);
+            const expectedWave = `W-${String(receipts).padStart(3, '0')}`;
+            const body = JSON.parse(text.slice(text.lastIndexOf('```json') + 7, text.lastIndexOf('```'))) as {
+              project_id: string;
+              wave_id: string;
+              receipts: { assignment_id: string; agent_id: string; file_id: string; evidence_ids: string[] }[];
+            };
+            expect(body.project_id).toBe(id);
+            expect(body.wave_id).toBe(expectedWave);
+            expect(body.receipts.map((r) => r.agent_id).sort()).toEqual(s.rp.researchers.map((r) => r.id).sort());
+            for (const receipt of body.receipts) {
+              const index = s.rp.researchers.findIndex((r) => r.id === receipt.agent_id) + 1;
+              const assignmentId = `${expectedWave}-A${index}`;
+              expect(receipt.assignment_id).toBe(assignmentId);
+              expect(receipt.evidence_ids).toEqual([`EV-${receipts}-${index}`]);
+              expect(confirmedFiles.has(receipt.file_id)).toBe(false);
+              const file = s.drive.nodes.get(receipt.file_id);
+              expect(file).toMatchObject({ name: `${assignmentId}-Report`, parents: [`${folderId}Sub`], trashed: false });
+              expect(file?.text).toContain(assignmentId);
+              expect(file?.text).toContain(receipt.evidence_ids[0]);
+              expect(s.drive.nodes.get(`${folderId}Sub`)?.parents).toEqual([folderId]);
+              expect(s.drive.calls).toContain(`fileMeta:${receipt.file_id}`);
+              expect(s.drive.calls).toContain(`readText:${receipt.file_id}`);
+              confirmedFiles.add(receipt.file_id);
+            }
+            expect(s.drive.calls).toContain(`listFolder:${folderId}`);
+            sheetReadsAtReceipt = s.sheet.calls.length;
+            receiptsByProject.set(id, receipts);
+          }
+          return respond(text, c);
+        };
+        await a.engine.command({ projectId: s.id, action: 'continuous', limit: waves - 1 });
+        await a.engine.start(s.id);
+      }
+      const oldTabIds = new Set<number>();
+      let resumed = false;
+      const stats = await run(ps, {
+        max: 500,
+        advanceQuotaClock: true,
+        each: async () => {
+          const saved = await a.repo.listProjects();
+          const unexpectedHold = saved.find((p) => p.status === 'awaiting_user' && p.phase !== 'ready');
+          if (unexpectedHold) throw new Error(`${unexpectedHold.phase}: ${unexpectedHold.blockedReason}`);
+          if (resumed || !ps.some((s) => receiptsByProject.get(s.rp.id) === 5)) return;
+          expect(saved.every((p) => p.status === 'running')).toBe(true);
+          for (const id of a.world.tabs.keys()) oldTabIds.add(id);
+          expect(oldTabIds.size).toBe(27);
+          a.world.tabs.clear();
+          db.close();
+          db = await openDatabase(dbName);
+          a.restart();
+          await a.engine.recover();
+          resumed = true;
+        },
+      });
+      expect(resumed).toBe(true);
+      expect(a.world.tabs.size).toBe(27);
+      expect([...a.world.tabs.keys()].some((id) => oldTabIds.has(id))).toBe(false);
+      assertWaves(ps, ps, waves);
+      for (const s of ps) {
+        expect(receiptsByProject.get(s.rp.id)).toBe(waves);
+        expect(a.sheet.values.filter((row) => row[6] === s.rp.id)).toHaveLength(waves * 8);
+        const view = await a.engine.view(s.id);
+        expect(view.project).toMatchObject({ phase: 'ready', status: 'awaiting_user', autoRoundsStarted: waves - 1 });
+        expect(view.rounds.map((r) => [r.state, r.wave?.gate?.open])).toEqual(Array.from({ length: waves }, () => ['completed', true]));
+        expect(view.assignments).toHaveLength(waves * 8);
+        expect(view.assignments.every((assignment) => assignment.status === 'completed')).toBe(true);
+        for (const [i, researcher] of s.rp.researchers.entries()) {
+          const sends = a.world.userTexts(researcher.conversationUrl!);
+          const prompts = sends.map((text) => text.slice(text.indexOf('\n\n') + 2, text.indexOf('\n\n---\n')));
+          expect(prompts).toEqual(Array.from({ length: waves }, (_, w) => markdownPrompt(s.rp.id, w + 1, i + 1)));
+        }
+      }
+      expect(confirmedFiles.size).toBe(240);
+      expect(a.drive.nodes.size).toBe(246); // 240 documents plus 3 roots and their subfolders
+      expect(a.sheet.values).toHaveLength(241);
+      expect(a.world.submissions()).toHaveLength(300); // 240 prompts + 30 requests + 30 receipts
+      expect(await a.leases.live(a.clock.t)).toEqual([]);
+      expect(await a.schedulerStore.load()).toMatchObject({ queue: [], running: [] });
+      expect(stats.windowJumps).toBeGreaterThan(0);
+      for (const provider of ['gemini', 'perplexity'] as const) {
+        expect(stats.maxLiveByProvider[provider]).toBeGreaterThan(0);
+        const budget = DEFAULT_SCHEDULER_CONFIG.budgets[provider];
+        expect(stats.maxLiveByProvider[provider]).toBeLessThanOrEqual(budget.maxConcurrent);
+        const sends = sendsByProvider[provider];
+        expect(sends).toHaveLength(120);
+        for (const [i, sentAt] of sends.entries()) {
+          expect(sends.slice(0, i + 1).filter((time) => time > sentAt - budget.windowMs).length).toBeLessThanOrEqual(budget.maxPerWindow);
+        }
+      }
+      console.info(`[research-acceptance] projects=3 waves=30 researcher_sends=240 docs=240 register_rows=240 coordinator_requests=30 receipts=30 browser_restarts=1 engine_ticks=${stats.ticks} max_gemini=${stats.maxLiveByProvider.gemini} max_perplexity=${stats.maxLiveByProvider.perplexity} quota_clock_jumps=${stats.windowJumps}`);
+    } finally {
+      db.close();
+    }
+  }, 240_000);
+
   for (const n of [1, 3, 5]) {
     it(`${n} project(s), ${n * 8} researchers: one wave each, Markdown prompts verbatim, fair start, exclusive leases, every gate opens`, async () => {
       const ps = await projects(n);

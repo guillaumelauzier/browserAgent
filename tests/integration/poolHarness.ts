@@ -3,15 +3,15 @@
  * so the unified gate tests (#8) drive the same pool). Synthetic only: fake
  * chat pages, fake Drive, fake register.
  */
-import { MemoryLoopRepository } from '../../src/research/loop/LoopRepository';
+import { IndexedDbLoopRepository, MemoryLoopRepository, type LoopRepository } from '../../src/research/loop/LoopRepository';
 import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
 import type { LoopProject } from '../../src/research/loop/types';
-import { MemoryLeaseStore } from '../../src/research/orchestration/leases';
+import { IndexedDbLeaseStore, MemoryLeaseStore, type LeaseStore } from '../../src/research/orchestration/leases';
 import { REGISTER_COLUMNS } from '../../src/research/orchestration/registerGate';
 import { createProject, type NewResearcherInput, type RegistryProject } from '../../src/research/orchestration/registry';
-import { MemoryRegistryStore } from '../../src/research/orchestration/RegistryStore';
-import { MemoryRolloverStore, RolloverManager } from '../../src/research/orchestration/rollover';
-import { MemorySchedulerStateStore } from '../../src/research/orchestration/scheduler';
+import { IndexedDbRegistryStore, MemoryRegistryStore, type RegistryStore } from '../../src/research/orchestration/RegistryStore';
+import { IndexedDbRolloverStore, MemoryRolloverStore, RolloverManager, type RolloverStore } from '../../src/research/orchestration/rollover';
+import { IndexedDbSchedulerStateStore, MemorySchedulerStateStore, type SchedulerStateStore } from '../../src/research/orchestration/scheduler';
 import { FakeDrive, FakeSheet } from '../orchestrationDriveFakes';
 import { FOLDER_ID, SHEET_ID, T0, chatgptUrl, fixtureProject, geminiUrl, perplexityUrl, seqRandom } from '../orchestrationFixtures';
 import { Clock, FakeChatWorld, FakeDrive as LegacyDrive, type Conversation, type Scripted } from './loopFakes';
@@ -30,6 +30,8 @@ export interface PoolOptions {
   tag?: string;
   /** Another harness's world and stores: a second project in the same browser (cross-project tests). */
   shared?: PoolShared;
+  /** Persist through the production IndexedDB stores when supplied. */
+  getDb?: () => Promise<IDBDatabase>;
   /** A custom roster instead of the default counts. */
   researchers?: NewResearcherInput[];
   /** The project's own Drive root and register worksheet (default the shared fixture folder and `Register!A1:H`). */
@@ -45,11 +47,11 @@ export interface PoolShared {
   world: FakeChatWorld;
   drive: FakeDrive;
   sheet: FakeSheet;
-  registry: MemoryRegistryStore;
-  leases: MemoryLeaseStore;
-  schedulerStore: MemorySchedulerStateStore;
-  intents: MemoryRolloverStore;
-  repo: MemoryLoopRepository;
+  registry: RegistryStore;
+  leases: LeaseStore;
+  schedulerStore: SchedulerStateStore;
+  intents: RolloverStore;
+  repo: LoopRepository;
 }
 
 export async function pool(o: PoolOptions = {}) {
@@ -60,18 +62,18 @@ export async function pool(o: PoolOptions = {}) {
   drive.folder(folderId);
   const sheet = o.shared?.sheet ?? new FakeSheet();
   if (!o.shared) sheet.values = [[...REGISTER_COLUMNS]];
-  const registry = o.shared?.registry ?? new MemoryRegistryStore();
+  const registry = o.shared?.registry ?? (o.getDb ? new IndexedDbRegistryStore(o.getDb) : new MemoryRegistryStore());
   const tag = o.tag ?? 'pool';
   const project = o.researchers
     ? createProject({ id: `prj-${tag}`, name: 'Fixture pool', coordinatorUrl: chatgptUrl(`${tag}-coord-1`), researchers: o.researchers, drive: { folderId, registerSpreadsheetId: SHEET_ID, registerRange: o.registerRange ?? 'Register!A1:H' } }, T0, seqRandom(`${tag}x`))
     : fixtureProject({ id: `prj-${tag}`, tag, perplexity: o.perplexity ?? 2, gemini: o.gemini ?? 2 });
   if (o.folderId || o.registerRange) project.drive = { ...project.drive, folderId, ...(o.registerRange && { registerRange: o.registerRange }) };
   const rp: RegistryProject = await registry.save(project, null);
-  const leases = o.shared?.leases ?? new MemoryLeaseStore();
-  const schedulerStore = o.shared?.schedulerStore ?? new MemorySchedulerStateStore();
-  const intents = o.shared?.intents ?? new MemoryRolloverStore();
+  const leases = o.shared?.leases ?? (o.getDb ? new IndexedDbLeaseStore(o.getDb) : new MemoryLeaseStore());
+  const schedulerStore = o.shared?.schedulerStore ?? (o.getDb ? new IndexedDbSchedulerStateStore(o.getDb) : new MemorySchedulerStateStore());
+  const intents = o.shared?.intents ?? (o.getDb ? new IndexedDbRolloverStore(o.getDb) : new MemoryRolloverStore());
   const rollover = new RolloverManager({ intents, registry, now: clock.now });
-  const repo = o.shared?.repo ?? new MemoryLoopRepository();
+  const repo = o.shared?.repo ?? (o.getDb ? new IndexedDbLoopRepository(o.getDb) : new MemoryLoopRepository());
   const coord = rp.coordinator.active.conversationUrl;
 
   let waveNo = 0;
@@ -84,7 +86,7 @@ export async function pool(o: PoolOptions = {}) {
       const echo = staleLeft-- > 0 ? 'n-stale0000000000' : nonce;
       if (waveNo >= (o.waves ?? 1)) return { text: '```json\n' + JSON.stringify({ type: 'research_complete', protocol: 'bia.assignments/v2', project_id: rp.id, nonce: echo, final_summary: 'Done', final_deliverables: [] }) + '\n```', polls: 1 };
       const w = waveNo + 1;
-      const waveId = `W-00${w}`;
+      const waveId = `W-${String(w).padStart(3, '0')}`;
       if (echo === nonce) waveNo = w;
       const assignments = rp.researchers.map((r, i) => ({ assignment_id: `${waveId}-A${i + 1}`, agent_id: r.id, provider: r.provider, objective: `Objective ${i + 1}`, prompt: `Research topic ${i + 1} of wave ${w}.`, deliverables: ['Doc'], expected_file: `${waveId}-A${i + 1}-Report`, evidence_ids: [`EV-${w}-${i + 1}`], completion_requirements: [] }));
       return { text: '```json\n' + JSON.stringify({ type: 'research_assignments', protocol: 'bia.assignments/v2', project_id: rp.id, wave_id: waveId, wave: w, nonce: echo, assignments, completion: false }) + '\n```', polls: 1 };
