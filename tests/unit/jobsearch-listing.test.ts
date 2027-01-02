@@ -190,6 +190,7 @@ describe('shortlist evidence filters', () => {
     expect(review[0]?.review).toEqual(expect.arrayContaining([expect.stringContaining('work arrangement'), expect.stringContaining('visa sponsorship')]));
     expect(review[0]?.match.requirements[0]?.status).toBe('uncertain');
     expect(listing({}, { description: 'Visa sponsorship is available. Visa sponsorship is not offered for this intake.' }).sponsorship).toBe('unknown');
+    expect(listing({}, { description: 'An existing work visa is required and training is available.' }).sponsorship).toBe('unknown');
   });
 });
 

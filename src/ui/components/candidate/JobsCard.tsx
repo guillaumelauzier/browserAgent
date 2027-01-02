@@ -120,11 +120,13 @@ export function JobsCard({ view, applied, onDraft, onApply }: { view: CandidateV
   }), [location, remote, excludedEmployer, salary, currency]);
   const result = useMemo(() => buildShortlist({
     listings, facts, preferences, today, duplicates: decisions, ...(applied && { applied }),
-    ...((filterLocationAndWork || publishedLanguage || requireSponsorship) && { filters: {
-      ...(filterLocationAndWork && { location: preferences.locations?.[0], remote: preferences.remote }),
-      ...(publishedLanguage && { language: publishedLanguage }),
-      requireSponsorship,
-    } }),
+    ...((filterLocationAndWork || publishedLanguage || requireSponsorship) && {
+      filters: {
+        ...(filterLocationAndWork && { location: preferences.locations?.[0], remote: preferences.remote }),
+        ...(publishedLanguage && { language: publishedLanguage }),
+        requireSponsorship,
+      },
+    }),
   }), [listings, facts, preferences, today, decisions, applied, filterLocationAndWork, publishedLanguage, requireSponsorship]);
   const fact = (id: string) => factLabel(view.facts.find((f) => f.id === id));
   const title = (id: string) => {
