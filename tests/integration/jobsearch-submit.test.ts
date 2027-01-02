@@ -58,6 +58,16 @@ describe('review', () => {
     await expect(port.click(form!.ref, form!.guard)).rejects.toMatchObject({ code: 'APPROVAL_STALE' });
     expect(sends()).toEqual([]);
   });
+  it('a session countdown does not block the approved click, a changed applicant still does', async () => {
+    const { port } = world();
+    document.body.insertAdjacentHTML('beforeend', '<p id="clock">Your session ends in 14:59</p>');
+    const form = (await port.read()).nativeApplications![0]!;
+    el('clock').textContent = 'Your session ends in 14:58. Signed in as other@example.test';
+    await expect(port.click(form.ref, form.guard)).rejects.toMatchObject({ code: 'APPROVAL_STALE' });
+    el('clock').textContent = 'Your session ends in 14:57';
+    await port.click(form.ref, form.guard);
+    expect(sends()).toEqual(['submit']);
+  });
   it('shows exactly what the page would send, the owner’s own entries included', async () => {
     const { port } = world();
     el('salary').value = '100000';
@@ -288,6 +298,29 @@ describe('receipts', () => {
     expect(status('Thank you for applying. Example Robotics Data Engineer\nRequisition: REQ-12\nJob reference: REQ-99')).toBe('submitted');
     expect(status('Your application for Data Engineer at Example Robotics was received. Application number A-1234. Application number B-5678.')).toBe('uncertain');
     expect(status('تم استلام طلبك لوظيفة Accountant لدى Example Robotics.\nExample Robotics Data Engineer')).toBe('uncertain');
+  });
+});
+
+describe('receipts on a page that lists several applications', () => {
+  const record = { employer: 'Example Robotics GmbH', title: 'Data Engineer', requisitionId: 'REQ-12', origins: ['https://jobs.example.test'] };
+  const read = (text: string) => readReceipt({ url: 'https://jobs.example.test/status', title: 'My applications', text, fields: [], buttons: [] }, record);
+
+  it.each([
+    'Example Robotics\nData Engineer\nREQ-12\nIn progress\nAccountant\nREQ-99\nApplication received',
+    'Example Robotics\nAccountant\nApplication received\nApplication number: ACC-7777\nData Engineer\nDraft, not finished',
+    'Example Robotics\nData Engineer\nEntwurf\nBuchhaltung\nBewerbung eingegangen',
+    'Example Robotics\nData Engineer\nمسودة\nAccountant\nتم استلام الطلب',
+  ])('does not credit another entry’s acknowledgement or number: %s', (text) => {
+    expect(read(text)).toEqual({ status: 'uncertain', evidence: expect.any(String) });
+  });
+  it('still confirms an acknowledgement that names the job itself', () => {
+    expect(read('Your application for Data Engineer at Example Robotics has been received.\nAccountant\nDraft').status).toBe('confirmed');
+  });
+  it('reads an employer with its place, and a reference followed by another number', () => {
+    expect(read('Your application for Data Engineer at Example Robotics in Zurich has been received.').status).toBe('confirmed');
+    expect(read('Thank you for applying.\nExample Robotics\nRequisition: REQ-12 80-100%').status).toBe('confirmed');
+    expect(read('Thank you for applying.\nExample Robotics Data Engineer\nRequisition: REQ 12 2 openings').status).toBe('confirmed');
+    expect(read('Your application for Data Engineer at Example Robotics Logistics has been received.').status).toBe('uncertain');
   });
 });
 
