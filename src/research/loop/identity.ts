@@ -96,6 +96,18 @@ export function sameConversation(a: string | undefined, b: string | undefined): 
   return !!x && !!y && x.platform === y.platform && x.key === y.key;
 }
 
+/** Match the assigned conversation or the plain new-chat page of an approved ChatGPT rollover. */
+export function matchesChatWritePage(platform: LoopPlatform, actual: string | undefined, expected: string): boolean {
+  const target = conversationIdentity(expected);
+  if (target) return target.platform === platform && sameConversation(actual, expected);
+  if (platform !== 'chatgpt' || !actual) return false;
+  const page = parse(actual);
+  const bound = parse(expected);
+  if (!page || !bound || page.username || page.password || bound.username || bound.password || page.origin !== bound.origin) return false;
+  if (E2E && bound.origin === E2E_ORIGIN) return bound.pathname === '/mock-chat/chatgpt/new' && page.pathname === bound.pathname;
+  return providerOfUrl(expected) === 'chatgpt' && !bound.port && bound.pathname === '/' && page.pathname === '/';
+}
+
 const PLATFORM_NAME: Record<LoopPlatform, string> = { chatgpt: 'ChatGPT', perplexity: 'Perplexity', gemini: 'Gemini' };
 const EXAMPLE: Record<LoopPlatform, string> = {
   chatgpt: 'https://chatgpt.com/c/…',

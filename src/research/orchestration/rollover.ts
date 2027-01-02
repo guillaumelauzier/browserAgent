@@ -439,7 +439,9 @@ export class RolloverManager {
     const p = await this.d.registry.get(i.projectId);
     if (!p) return this.rollback(id, 'The project was deleted.', i);
     if (this.isActivatedIn(p, i)) return this.save(i, 'activated', 'already active');
-    if (p.coordinator.active.generation !== i.oldGeneration) return this.rollback(id, 'Another coordinator generation became active meanwhile.', i);
+    if (p.coordinator.active.generation !== i.oldGeneration || conversationKeyOf(p.coordinator.active.conversationUrl) !== conversationKeyOf(i.oldUrl)) {
+      return this.rollback(id, 'The previous coordinator binding changed while the successor was being verified.', i);
+    }
     try {
       await this.d.registry.save(activatedProject(p, i, this.d.now()), p.revision);
     } catch (e) {
@@ -485,6 +487,9 @@ export class RolloverManager {
       const p = await this.d.registry.get(i.projectId);
       if (p && this.isActivatedIn(p, i)) out.push(await this.save(i, 'activated', 'recovered'));
       else if (!p) out.push(await this.rollback(i.id, 'The project no longer exists.', i));
+      else if (p.coordinator.active.generation !== i.oldGeneration || conversationKeyOf(p.coordinator.active.conversationUrl) !== conversationKeyOf(i.oldUrl)) {
+        out.push(await this.rollback(i.id, 'The saved predecessor changed before recovery.', i));
+      }
       else out.push(i);
     }
     return out;

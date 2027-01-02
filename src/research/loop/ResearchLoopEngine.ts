@@ -57,7 +57,7 @@ import {
   type LoopOrchestrationDeps,
 } from './orchestrationLink';
 import { FAILED_ASSIGNMENT } from './overview';
-import { COORDINATOR_IN_FLIGHT, neverTyped, rolloverCarry, rolloverTrigger, rolloverView, ROLLOVER_STATE_LABEL, type RolloverView } from './rolloverFlow';
+import { COORDINATOR_IN_FLIGHT, latestHandoffPosted, neverTyped, readdressUnsent, rolloverCarry, rolloverTrigger, rolloverView, ROLLOVER_STATE_LABEL, type RolloverView } from './rolloverFlow';
 import { RolloverError, TERMINAL_ROLLOVER, type RolloverIntent, type RolloverState } from '../orchestration/rollover';
 import {
   NEXT_MESSAGE,
@@ -237,6 +237,14 @@ function newPromptInHistory(turn: ChatTurn, ins: ChatInspection): boolean {
   }
   // A full-message fingerprint detects long-message changes beyond the preview.
   return submittedMatches(ins.lastUserText, turn.text, ins.lastUserFingerprint);
+}
+
+const REPLY_UNBOUND = '[COORDINATOR_REPLY_UNBOUND]';
+function replyMatchesTurn(turn: ChatTurn, ins: ChatInspection): boolean {
+  if (turn.kind !== 'adopt' || turn.session !== 'coordinator') return newPromptInHistory(turn, ins);
+  const base = turn.baseline;
+  return !!base && ins.userCount === base.userCount &&
+    (base.adoptedUserFingerprint === undefined || ins.lastUserFingerprint === base.adoptedUserFingerprint);
 }
 const clampMinutes = (m: number | undefined, def: number, min: number, max: number) => (m === undefined || !Number.isFinite(m) ? def : Math.min(max, Math.max(min, m)) * 60_000);
 
@@ -775,11 +783,11 @@ export class ResearchLoopEngine {
       if (round && round.state !== 'completed') throw new AgentError('INVALID_STATE', 'The coordinator has already been asked; wait for its reply.');
       const gate = await this.deliveryGate(p);
       if (gate) throw new AgentError('INVALID_STATE', gate);
-      await this.newRound(p);
       // The owner asked: the continuous-mode budget starts again from this round.
       p.autoRoundsStarted = 0;
       p.status = 'running';
       delete p.blockedReason;
+      await this.newRound(p);
       await this.save(p);
       return this.step(p);
     });
@@ -796,10 +804,20 @@ export class ResearchLoopEngine {
       const turn = await this.coordinatorTurn(p);
       if (!turn) throw new AgentError('INVALID_STATE', 'The coordinator has nothing to retry.');
       const exactRound = turn.roundId ? await this.d.repo.getRound(turn.roundId) : undefined;
-      if (turn.state === 'replied' && exactRound?.exact) {
+      if (exactRound?.exact?.source === 'rollover' && !sameConversation(turn.url, p.config.coordinatorUrl)) {
+        if (!(await this.exactLoop().rereadLatest(p, exactRound))) return p;
+      } else if (turn.state === 'replied' && exactRound?.exact) {
         // EXACT MODE HOOK: no correction is typed; the coordinator's latest finished reply is read again.
         if (!turn.error) throw new AgentError('INVALID_STATE', 'The coordinator has nothing to retry.');
-        await this.exactLoop().rereadLatest(p, exactRound);
+        if (!(await this.exactLoop().rereadLatest(p, exactRound, true))) return p;
+      } else if (exactRound?.exact && turn.state === 'blocked' && turn.submittedAt && turn.error?.startsWith(REPLY_UNBOUND)) {
+        // The owner wrote in this conversation after the saved prompt, so that prompt can never be the
+        // latest again. They checked the exchange and asked: its latest reply is read. Nothing is typed.
+        if (!(await this.exactLoop().rereadLatest(p, exactRound, true))) return p;
+        turn.state = 'failed';
+        turn.error = `Superseded: you asked to read the coordinator's latest reply instead. ${turn.error}`;
+        turn.updatedAt = this.now();
+        await this.d.repo.putTurn(turn);
       } else if (turn.state === 'replied') {
         if (!turn.error) throw new AgentError('INVALID_STATE', 'The coordinator has nothing to retry.');
         p.corrections = 0;
@@ -2328,7 +2346,8 @@ export class ResearchLoopEngine {
     if (observeInspection(p, turn.session, seen, this.now())) await this.save(p);
     if (attention) return this.needsObservedAttention(p, turn, attention, { tabId, url: ins.url });
     // A full coordinator conversation (#31) only proposes a rollover to the owner; it never starts one.
-    const full = exhaustionProposal(p, turn, turn.session === 'coordinator' && turn.state === 'submitted' && turn.kind !== 'adopt' && !newPromptInHistory(turn, ins)
+    const boundReply = turn.state === 'submitted' && replyMatchesTurn(turn, ins);
+    const full = exhaustionProposal(p, turn, turn.session === 'coordinator' && turn.state === 'submitted' && !boundReply
       ? { ...ins, lastAssistantText: '' } : ins, this.now());
     if (full) {
       await this.save(p);
@@ -2466,10 +2485,9 @@ export class ResearchLoopEngine {
     const base = turn.baseline ?? { userCount: 0, assistantCount: 0 };
     const text = ins.lastAssistantText;
     // A reply count alone is not evidence that the reply answers the saved prompt.
-    const boundReply = turn.kind === 'adopt' && !researcher || newPromptInHistory(turn, ins);
     const newQuietAnswer = ins.assistantCount > base.assistantCount && !ins.generating && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000);
     if (!researcher && !boundReply && newQuietAnswer && ins.lastUserText && text.trim()) {
-      return this.blockTurn(p, turn, '[COORDINATOR_REPLY_UNBOUND] The newest reply could not be tied to the submitted prompt. Check the latest exchange in the saved conversation, then resume to read again.', 'other');
+      return this.blockTurn(p, turn, `${REPLY_UNBOUND} The newest reply could not be tied to the submitted prompt. Check the latest exchange in the saved conversation. ${turn.roundId && isExactMode(p.config) ? 'To use its latest reply, select "Ask coordinator again" (nothing is typed).' : 'Then resume to read again.'}`, 'other');
     }
     const hasReply = boundReply && ins.assistantCount > base.assistantCount && text.trim().length > 0;
     const researching = researcher && ins.research?.state === 'running';
@@ -2510,7 +2528,7 @@ export class ResearchLoopEngine {
       await save();
       return;
     }
-    if (hasReply && !ins.generating && (!researcher || (!researching && ins.research?.state !== 'plan' && !ins.blocker && !providerError))) {
+    if (hasReply && !ins.generating && !ins.blocker && (!researcher || (!researching && ins.research?.state !== 'plan' && !providerError))) {
       const links = replyDriveLinks(ins);
       const hash = fnv(researcher ? JSON.stringify([text, links]) : ins.codeBlocks?.length ? JSON.stringify([text, ins.codeBlocks]) : text);
       // The page has not changed for `quietMs`, so this text has been there at least that long (#174):
@@ -2602,7 +2620,7 @@ export class ResearchLoopEngine {
     };
     let typed;
     try {
-      typed = researcher ? await chat.insert(tabId, platform, turn.text, turn.url) : await chat.insert(tabId, platform, turn.text);
+      typed = await chat.insert(tabId, platform, turn.text, turn.url);
     } catch (e) {
       if (isStopRequested(e)) return cancelled();
       typed = { verified: false, error: toActionError(e) };
@@ -2675,7 +2693,7 @@ export class ResearchLoopEngine {
       return !!observed && (!researcher || !observed.blocker) && sameConversation(observed.url, turn.url) && newPromptInHistory(turn, observed);
     };
     try {
-      const sent = researcher ? await chat.submit(tabId, platform, turn.text, turn.url) : await chat.submit(tabId, platform, turn.text);
+      const sent = await chat.submit(tabId, platform, turn.text, turn.url);
       if (sent.sent === 'verified') {
         turn.state = 'submitted';
         recordAttempt(turn, 'sent', this.now());
@@ -3177,8 +3195,7 @@ export class ResearchLoopEngine {
     if (!sameConversation(ins.url, url)) throw new AgentError('INVALID_STATE', 'The tab does not show the captured conversation, so nothing was sent.');
     let out: RolloverIntent;
     // EXACT MODE HOOK: a verbatim master prompt carries no marker; the page's newest user message (after the write-ahead counts) shows it.
-    const verbatim = !!i.handoff?.verbatim;
-    const shown = (x: ChatInspection) => (verbatim ? !!run.baseline && x.userCount > run.baseline.userCount && submittedMatches(x.lastUserText, i.handoff!.text, x.lastUserFingerprint) : x.markers.includes(i.marker));
+    const shown = (x: ChatInspection) => latestHandoffPosted(x, i.handoff!.text) && (!run.baseline || x.userCount === run.baseline.userCount + 1);
     if (shown(ins)) {
       out = await rolloverCall(() => r.recordSubmit(i.id, 'sent'));
       run.baseline = { userCount: ins.userCount - 1, assistantCount: Math.min(ins.assistantCount, ins.userCount - 1) };
@@ -3197,7 +3214,7 @@ export class ResearchLoopEngine {
     delete run.poll;
     await this.save(p);
     await rolloverCall(() => r.recordSubmit(i.id, 'unclear'));
-    const typed = await this.d.chat.insert(tabId, 'chatgpt', text).catch((e: unknown) => ({ verified: false, length: 0, expected: text.length, error: toActionError(e).message }));
+    const typed = await this.d.chat.insert(tabId, 'chatgpt', text, url).catch((e: unknown) => ({ verified: false, length: 0, expected: text.length, error: toActionError(e).message }));
     if (!typed.verified) {
       await rolloverCall(() => r.recordSubmit(i.id, 'not_sent'));
       throw new AgentError('INVALID_STATE', `The handoff could not be typed completely (${typed.length} of ${typed.expected} characters). Nothing was sent.`);
@@ -3217,7 +3234,7 @@ export class ResearchLoopEngine {
     }
     let shownAfterSend: boolean;
     try {
-      const sent = await this.d.chat.submit(tabId, 'chatgpt', text);
+      const sent = await this.d.chat.submit(tabId, 'chatgpt', text, url);
       const again = sent.sent === 'verified' ? undefined : await this.d.chat.inspect(tabId, 'chatgpt').catch(() => undefined);
       shownAfterSend = sent.sent === 'verified' || (!!again && shown(again));
     } catch (e) {
@@ -3296,8 +3313,8 @@ export class ResearchLoopEngine {
       if (i.state === 'submit_uncertain') {
         // EXACT MODE HOOK: a verbatim master prompt is reconciled by the page's newest user message, never re-sent blindly.
         const base = run.baseline;
-        const verbatimSeen = !i.handoff?.verbatim ? undefined : base && ins.userCount > base.userCount && submittedMatches(ins.lastUserText, i.handoff.text, ins.lastUserFingerprint) ? 'shown' : 'unclear';
-        i = await rolloverCall(() => (verbatimSeen ? r.reconcileVerbatim(i!.id, verbatimSeen) : r.reconcileSubmit(i!.id, ins.markers)));
+        const shown = latestHandoffPosted(ins, i.handoff?.text ?? '') && (!base || ins.userCount === base.userCount + 1);
+        i = await rolloverCall(() => (i!.handoff?.verbatim ? r.reconcileVerbatim(i!.id, shown ? 'shown' : 'unclear') : r.reconcileSubmit(i!.id, shown ? ins.markers : [])));
         if (i.state === 'submit_uncertain') {
           this.d.schedule?.(this.t.pollIntervalMs);
           return;
@@ -3308,19 +3325,19 @@ export class ResearchLoopEngine {
       } else {
         const base = run.baseline ?? { userCount: 0, assistantCount: 0 };
         const text = ins.lastAssistantText;
-        const masterPresent = !i.handoff?.verbatim || (ins.userCount > base.userCount && submittedMatches(ins.lastUserText, i.handoff.text, ins.lastUserFingerprint));
-        if (masterPresent && ins.assistantCount > base.assistantCount && text.trim() && !ins.generating) {
+        const masterPresent = latestHandoffPosted(ins, i.handoff?.text ?? '') && ins.userCount === base.userCount + 1;
+        if (masterPresent && ins.assistantCount > base.assistantCount && text.trim() && !ins.generating && !ins.blocker && !coordinatorReplyCutOff(ins)) {
           const hash = fnv(text);
-          if (run.poll?.hash === hash && this.now() - run.poll.since >= this.t.replyQuietMs) {
+          if (run.poll?.hash === hash && this.now() - run.poll.since >= this.t.replyQuietMs && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000)) {
             // EXACT MODE HOOK: the new coordinator's finished reply to the verbatim master prompt confirms it (no coordinator_ready object is asked for).
             i = await rolloverCall(() => (i!.handoff?.verbatim ? r.acceptVerbatim(i!.id) : r.verify(i!.id, text)));
             delete run.poll;
             if (i.state === 'handoff_submitted') {
               // A reply that is not the confirmation: the next reply is checked, up to the limit.
-              run.baseline = { userCount: ins.userCount, assistantCount: ins.assistantCount };
-              await this.event(p, 'warning', `The new coordinator's reply is not a valid confirmation: ${i.error} (attempt ${i.verifyAttempts}). Ask it, in that conversation, to reply with the coordinator_ready JSON from the handoff, or roll back.`, { session: 'coordinator' });
+              run.poll = { hash: `rejected:${hash}`, since: this.now() };
+              await this.event(p, 'warning', `The new coordinator's reply is not a valid confirmation: ${i.error} (attempt ${i.verifyAttempts}). Regenerate or correct the reply to the handoff in that conversation, or roll back.`, { session: 'coordinator' });
             }
-          } else if (run.poll?.hash !== hash) run.poll = { hash, since: this.now() };
+          } else if (run.poll?.hash !== hash && run.poll?.hash !== `rejected:${hash}`) run.poll = { hash, since: this.now() };
         }
         await this.save(p);
       }
@@ -3358,14 +3375,7 @@ export class ResearchLoopEngine {
     // EXACT MODE HOOK: nothing queued for the old coordinator is typed to the new one; the open wave reads the new coordinator's reply.
     if (isExactMode(p.config)) await this.exactLoop().afterRollover(p);
     else for (const t of (await this.d.repo.detail(p.id))!.turns) {
-      if (t.session !== 'coordinator' || !neverTyped(t) || sameConversation(t.url, i.newUrl!)) continue;
-      t.url = i.newUrl!;
-      sealIntent(t);
-      if (t.state === 'blocked') {
-        t.state = 'pending';
-        delete t.error;
-        delete t.blockKind;
-      }
+      if (t.session !== 'coordinator' || !readdressUnsent(t, i.newUrl!)) continue;
       t.updatedAt = this.now();
       await this.d.repo.putTurn(t);
       moved++;

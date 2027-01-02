@@ -280,8 +280,12 @@ export class ExactLoop {
     const pf = lx?.prefetch && !lx.prefetch.usedByRoundId && sameConversation(lx.prefetch.url, p.config.coordinatorUrl) ? lx.prefetch : undefined;
     const early = lx?.prefetchNext && !lx.prefetchNext.usedByRoundId && !lx.prefetchDiscarded ? lx.prefetchNext : undefined;
     const earlyTurn = early && !pf ? await this.h.repo.getTurn(early.turnId) : undefined;
-    const reuse = earlyTurn && sameConversation(earlyTurn.url, p.config.coordinatorUrl) ? earlyTurn : undefined;
+    const reuse = earlyTurn?.projectId === p.id && earlyTurn.session === 'coordinator' &&
+      earlyTurn.kind === 'next' && sameConversation(earlyTurn.url, p.config.coordinatorUrl) ? earlyTurn : undefined;
     const source: NonNullable<LoopRound['exact']>['source'] = !last ? (briefing ? 'next' : 'latest') : pf ? 'prefetch' : rolled ? 'rollover' : 'next';
+    if (source === 'next' && early && !reuse) {
+      return this.h.block(p, '[COORDINATOR_PREFETCH_UNBOUND] The saved early Next could not be tied to this coordinator. Check the existing conversation and use an approved coordinator rollover to recover. Nothing was sent.');
+    }
     const round: LoopRound = { id: this.h.newId(), projectId: p.id, seq: detail.rounds.length + 1, state: 'requesting', turnIds: [], warnings: [], startedAt: this.h.now(), exact: { source } };
     const turn =
       source === 'prefetch'
@@ -290,7 +294,7 @@ export class ExactLoop {
           ? await this.adoptEarlyNext(reuse, round.id)
           : source === 'next' && !early
             ? await this.h.newTurn(p, 'coordinator', 'next', briefing ?? NEXT_MESSAGE, { roundId: round.id, noMarker: true })
-            : await this.adoptTurn(p, round.id);
+            : await this.adoptTurn(p, round.id, source === 'rollover');
     if (!turn) return;
     if (last?.exact && (pf || early)) {
       if (pf) pf.usedByRoundId = round.id;
@@ -308,9 +312,7 @@ export class ExactLoop {
       prefetch: `Wave ${last?.seq ?? '?'} is verified: dispatching the coordinator's reply to the "${NEXT_MESSAGE}" sent early (prefetch), held locally until now. "${NEXT_MESSAGE}" is not typed again.`,
       next: reuse
         ? `Wave ${last?.seq ?? '?'} is verified: reading the coordinator's reply to the "${NEXT_MESSAGE}" sent early (prefetch). "${NEXT_MESSAGE}" is not typed again.`
-        : early
-          ? `The "${NEXT_MESSAGE}" sent early (prefetch) for this wave cannot be read; the coordinator's latest finished reply is read instead. "${NEXT_MESSAGE}" is not typed again.`
-          : `Requesting the next prompts from ChatGPT ("${NEXT_MESSAGE}").`,
+        : `Requesting the next prompts from ChatGPT ("${NEXT_MESSAGE}").`,
     }[source];
     await this.h.event(p, 'info', briefing ? 'Requesting the first wave of prompts using the approved coordinator preparation.' : said, { session: 'coordinator', roundId: round.id });
   }
@@ -344,7 +346,7 @@ export class ExactLoop {
    * short of the page, so the engine's completion rule reads the latest
    * finished reply (or waits for the one being written).
    */
-  private async adoptTurn(p: LoopProject, roundId: string): Promise<ChatTurn | undefined> {
+  private async adoptTurn(p: LoopProject, roundId: string, fromRollover = false): Promise<ChatTurn | undefined> {
     let ins: ChatInspection | undefined;
     let reads = 0;
     const expected = p.config.coordinatorUrl;
@@ -378,6 +380,11 @@ export class ExactLoop {
       await this.h.block(p, `The coordinator page has a sign-in, verification, or provider error. Resolve it in the saved conversation, then resume. Nothing was typed. ${coordinatorReadQA(ins, reads, 'match')}`);
       return undefined;
     }
+    if (fromRollover && (!p.config.exactMasterPrompt ||
+        !submittedMatches(ins.lastUserText, p.config.exactMasterPrompt, ins.lastUserFingerprint))) {
+      await this.h.block(p, '[COORDINATOR_ROLLOVER_REPLY_UNBOUND] The latest reply in the replacement chat could not be tied to the approved master prompt. Check the replacement conversation before resuming. Nothing was sent.');
+      return undefined;
+    }
     if (!ins.generating && replyNeedsHydration(ins)) {
       const why = ins.assistantCount
         ? 'A coordinator reply turn was detected but its body is not readable.'
@@ -388,9 +395,16 @@ export class ExactLoop {
       return undefined;
     }
     const pendingReply = ins.generating || ins.userCount > ins.assistantCount;
+    // ChatGPT can already count the active assistant bubble while its body
+    // streams. It completes in place with no new assistant element.
+    const activeReplyCounted = ins.generating && ins.userCount > 0 && ins.userCount === ins.assistantCount;
     const turn = await this.h.newTurn(p, 'coordinator', 'adopt', '', { roundId, noMarker: true });
     turn.state = 'submitted';
-    turn.baseline = { userCount: ins.userCount, assistantCount: pendingReply ? ins.assistantCount : ins.assistantCount - 1 };
+    turn.baseline = {
+      userCount: ins.userCount,
+      assistantCount: pendingReply && !activeReplyCounted ? ins.assistantCount : Math.max(0, ins.assistantCount - 1),
+      ...(ins.lastUserFingerprint && { adoptedUserFingerprint: ins.lastUserFingerprint }),
+    };
     turn.submittedAt = this.h.now();
     turn.deadline = this.h.now() + p.config.coordinatorTimeoutMs;
     turn.updatedAt = this.h.now();
@@ -398,14 +412,19 @@ export class ExactLoop {
     return turn;
   }
 
-  /** Again after an unusable reply: reads the coordinator's latest finished reply again (the owner fixed it there). Types nothing. */
-  async rereadLatest(p: LoopProject, round: LoopRound): Promise<void> {
-    const turn = await this.adoptTurn(p, round.id);
-    if (!turn) return;
+  /**
+   * Again after an unusable reply: reads the coordinator's latest finished reply again (the owner fixed it there). Types nothing.
+   * `ownerAsked`: an earlier reply of this round was read from this same conversation and the owner then asked for its latest
+   * one. Their correction is now the latest prompt, so a replacement chat is no longer required to end with the master prompt.
+   */
+  async rereadLatest(p: LoopProject, round: LoopRound, ownerAsked = false): Promise<boolean> {
+    const turn = await this.adoptTurn(p, round.id, round.exact?.source === 'rollover' && !ownerAsked);
+    if (!turn) return false;
     round.turnIds.push(turn.id);
     round.state = 'requesting';
     delete round.error;
     await this.h.repo.putRound(round);
+    return true;
   }
 
   /** Steps 3–7: the coordinator's reply, extracted and recorded before anything is typed. */
@@ -414,6 +433,10 @@ export class ExactLoop {
     if (launchProblem) return this.h.block(p, launchProblem);
     const turn = await this.h.repo.getTurn(round.turnIds.at(-1)!);
     if (!turn) return this.h.block(p, 'The coordinator message is missing.');
+    if (round.exact?.source === 'rollover' && !sameConversation(turn.url, p.config.coordinatorUrl)) {
+      await this.rereadLatest(p, round);
+      return;
+    }
     if ((turn.kind === 'next' && turn.state === 'pending') || (round.exact?.source === 'prefetch' && !round.exact.recordedAt)) {
       // Never premature: every earlier assignment resolved, and nothing holds the coordinator.
       const detail = (await this.h.repo.detail(p.id))!;
@@ -962,6 +985,7 @@ export class ExactLoop {
       await this.h.repo.putTurn(turn);
     }
     round.exact.source = 'rollover';
+    await this.h.repo.putRound(round);
     await this.rereadLatest(p, round);
   }
 
