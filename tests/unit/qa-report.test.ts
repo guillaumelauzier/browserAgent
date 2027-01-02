@@ -86,7 +86,7 @@ describe('a mixed run in every format', () => {
   it('says Incomplete before anything else', async () => {
     const run = await makeRun();
     const v = buildReport(run);
-    expect(renderMarkdown(v).split('\n').slice(0, 3).join('\n')).toMatch(/^# QA report\n\n> \*\*Incomplete\.\*\* The run stopped before its end\. 1 planned item was not run\. 1 planned item was blocked\. 1 check did not run\.$/);
+    expect(renderMarkdown(v).split('\n').slice(0, 3).join('\n')).toMatch(/^# QA report\n\n> \*\*Incomplete\.\*\* The run stopped before its end\. 1 planned item was not run\. 1 planned item was blocked\. 1 planned item was unsupported\. 1 check did not run\.$/);
     expect(htmlOf(renderHtml(v)).querySelector('h1 + p.notice.warning')?.textContent).toMatch(/^Incomplete\./);
     expect(JSON.parse(renderJson(run))).toMatchObject({ runState: 'Incomplete', incompleteBecause: v.incompleteBecause });
     const [head, ...rows] = parseCsv(renderCsv(v));
@@ -99,6 +99,8 @@ describe('a mixed run in every format', () => {
     expect(buildReport(await makeRun({ status: 'completed', coverage: tested }, observations)).complete).toBe(true);
     expect(buildReport(await makeRun({ status: 'completed', coverage: [] }, observations)).incompleteBecause).toEqual(['No plan was recorded, so it is unknown what was left out.']);
     expect(buildReport(await makeRun({ status: 'completed', coverage: tested })).incompleteBecause).toEqual(['1 check did not run.']);
+    const coverage = facts().coverage.filter((c) => c.outcome === 'tested' || c.outcome === 'unsupported');
+    expect(buildReport(await makeRun({ status: 'completed', coverage }, observations)).incompleteBecause).toEqual(['1 planned item was unsupported.']);
   });
 
   it('keeps observed and suggested apart, and resolves every link inside the page', async () => {
@@ -137,6 +139,19 @@ describe('a mixed run in every format', () => {
     const run = await makeRun();
     expect(buildReport(run, [], { audience: 'staff', device: '1280x800' }).shown.findings).toBe(1);
     expect(buildReport(run, [], { audience: 'staff', device: '390x844' }).shown.findings).toBe(0);
+  });
+
+  it('uses the filtered condition for reproduction steps and exported evidence', async () => {
+    const run = await makeRun(facts(), [
+      kept({ actual: 'Mobile receipt missing', steps: ['Open the mobile form'], evidence: [{ kind: 'text', ref: 'mobile', text: 'Mobile receipt missing' }] }),
+      kept({ id: 'obs-2', viewport: { width: 1280, height: 800 }, actual: 'Desktop receipt missing', steps: ['Open the desktop form'], evidence: [{ kind: 'text', ref: 'desktop', text: 'Desktop receipt missing' }] }),
+      kept({ id: 'obs-3', viewport: { width: 1280, height: 800 }, failures: 0 }),
+    ]);
+    const view = buildReport(run, [], { device: '1280x800' });
+    expect(view.passedObservations).toBe(1);
+    expect(view.findings[0]).toMatchObject({ actual: 'Desktop receipt missing', steps: ['Open the desktop form'], devices: ['1280x800'] });
+    expect(view.findings[0]!.occurrences.map((o) => o.device)).toEqual(['1280x800', '1280x800']);
+    expect(renderMarkdown(view)).not.toContain('Mobile receipt missing');
   });
 });
 

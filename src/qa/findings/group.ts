@@ -70,7 +70,10 @@ const viewportText = (o: ObservationData) => `${o.viewport.width}x${o.viewport.h
 const highest = <T extends string>(order: readonly T[], xs: readonly T[]): T => order.find((x) => xs.includes(x))!;
 
 /** Observations made under the same conditions, where a mix of pass and fail means flaky. */
-const conditions = (o: ObservationData) => JSON.stringify([o.build, o.route, viewportText(o), o.userState, o.locale ?? '']);
+export const observationCondition = (o: ObservationData): string => JSON.stringify([
+  o.build, o.route, viewportText(o), o.userState, o.locale ?? '', o.audience.label,
+  o.journey?.id, o.journey?.version, o.journey?.digest, o.journey?.step,
+]);
 
 /** The state, and the observations it rests on; undefined when the check ran and never failed. */
 function judge(group: readonly RedactedObservation[]): { state: FindingState; reason: string; deciding: readonly RedactedObservation[] } | undefined {
@@ -78,8 +81,9 @@ function judge(group: readonly RedactedObservation[]): { state: FindingState; re
   if (observed.some((o) => o.failures > 0)) {
     const totals = new Map<string, { failures: number; attempts: number }>();
     for (const o of observed) {
-      const t = totals.get(conditions(o)) ?? { failures: 0, attempts: 0 };
-      totals.set(conditions(o), { failures: t.failures + o.failures, attempts: t.attempts + o.attempts });
+      const key = observationCondition(o);
+      const t = totals.get(key) ?? { failures: 0, attempts: 0 };
+      totals.set(key, { failures: t.failures + o.failures, attempts: t.attempts + o.attempts });
     }
     const flaky = [...totals.values()].some((t) => t.failures > 0 && t.failures < t.attempts);
     return flaky

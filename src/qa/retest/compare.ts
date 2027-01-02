@@ -31,8 +31,19 @@ export interface Comparison {
 /** The project of a run; undefined when it holds no observation. */
 export const projectOf = (run: QaRun): string | undefined => run.snapshot.observations[0]?.projectKey;
 
+const inRunWindow = (o: RedactedObservation, run: QaRun): boolean =>
+  o.runId === run.facts.id && o.observedAt >= run.facts.startedAt && o.observedAt <= (run.facts.endedAt ?? Infinity);
+
+function sameJourneyStep(item: ReplayItem, o: RedactedObservation): boolean {
+  const a = item.journey;
+  const b = o.journey;
+  if (!a || !b) return a === b;
+  return a.id === b.id && a.version === b.version && a.digest === b.digest && a.step === b.step;
+}
+
 function measure(item: ReplayItem, seen: readonly RedactedObservation[], { run, conditions }: ComparedRun): Measured {
-  const here = seen.filter((o) => o.route === item.route).map((o) => ({ o, differs: pinProblems(item.before, pinsOf(o, conditions)).length }));
+  const attempts = seen.filter((o) => o.route === item.route && sameJourneyStep(item, o));
+  const here = attempts.filter((o) => inRunWindow(o, run)).map((o) => ({ o, differs: pinProblems(item.before, pinsOf(o, conditions)).length }));
   // Without the same conditions, the nearest ones tell what differs.
   const least = Math.min(...here.map((h) => h.differs));
   const found = here.filter((h) => h.differs === least).map((h) => h.o);
@@ -40,7 +51,9 @@ function measure(item: ReplayItem, seen: readonly RedactedObservation[], { run, 
   const build = found.reduce((longest, o) => o.build.length > longest.length ? o.build : longest, '');
   const oneBuild = isKnownBuild(build) && found.every((o) => sameBuild(build, o.build));
   const route = run.facts.coverage.find((c) => c.area === 'route' && c.name === item.route && c.outcome !== 'tested');
-  const problem: Problem | undefined = run.leftOut > 0 ? 'records-missing' : route ? 'path-blocked' : found.some((o) => o.attempts > 0) ? undefined : 'not-run';
+  // An inconsistent timestamp can block a green result. It cannot prove a fresh failure or a flaky check.
+  const inconsistent = attempts.some((o) => o.failures > 0 && !inRunWindow(o, run) && !pinProblems(item.before, pinsOf(o, conditions)).length);
+  const problem: Problem | undefined = run.leftOut > 0 || inconsistent ? 'records-missing' : route ? 'path-blocked' : found.some((o) => o.attempts > 0) ? undefined : 'not-run';
   const kept = (o: RedactedObservation) => o.evidence.filter((e) => e.kind !== 'withheld');
   const sum = (of: (o: RedactedObservation) => number) => found.reduce((n, o) => n + of(o), 0);
   const passed = (o: RedactedObservation) => o.attempts - o.failures;
@@ -61,13 +74,13 @@ function measure(item: ReplayItem, seen: readonly RedactedObservation[], { run, 
 export function compareRuns(before: ComparedRun, after: ComparedRun, history: readonly HistoryEntry[]): Comparison {
   const projectKey = projectOf(before.run);
   if (!projectKey || projectOf(after.run) !== projectKey) throw new AgentError('INVALID_ACTION', 'Choose two runs of the same project.', false);
-  const { defects } = before.run.snapshot;
+  const defects = before.run.snapshot.defects.map((f) => ({ ...f, occurrences: f.occurrences.filter((o) => inRunWindow(o, before.run)) }))
+    .filter((f) => f.occurrences.some((o) => o.basis === 'observed' && o.failures > 0));
   const failedAt = Math.max(0, ...defects.flatMap((f) => f.occurrences.map((o) => o.observedAt)));
   const { startedAt } = after.run.facts;
   if (startedAt <= Math.max(before.run.facts.startedAt, failedAt)) throw new AgentError('INVALID_ACTION', 'The second run must have been tested after the first one.', false);
   // Snapshots may hold observations of other runs. A timestamp alone cannot attribute a result to this run.
-  const later = after.run.snapshot.observations.filter((o) => o.basis === 'observed' && o.runId === after.run.facts.id &&
-    ((o.observedAt >= startedAt && o.observedAt <= (after.run.facts.endedAt ?? Infinity)) || o.failures > 0));
+  const later = after.run.snapshot.observations.filter((o) => o.basis === 'observed' && o.runId === after.run.facts.id);
   const known = new Set(defects.map((f) => f.fingerprint));
   return {
     before: before.run.facts.id,
@@ -76,12 +89,12 @@ export function compareRuns(before: ComparedRun, after: ComparedRun, history: re
     rows: defects.map((f): ComparisonRow => {
       const key = identityText(f);
       const seen = later.filter((o) => identityText(o) === key);
-      const testedAt = Math.max(startedAt, ...seen.map((o) => o.observedAt));
+      const testedAt = Math.max(startedAt, ...seen.filter((o) => inRunWindow(o, after.run)).map((o) => o.observedAt));
       const measured = failingItems(f, before.conditions).map((item) => measure(item, seen, after));
       return { fingerprint: f.fingerprint, title: f.title, testedAt, ...judgeFinding(measured, 0, history.filter((h) => h.projectKey === projectKey && h.fingerprint === f.fingerprint && h.afterRunId !== after.run.facts.id), testedAt) };
     }),
     added: after.run.snapshot.defects.filter((f) => !known.has(f.fingerprint) &&
-      f.occurrences.some((o) => o.runId === after.run.facts.id && o.basis === 'observed' && o.failures > 0))
+      f.occurrences.some((o) => inRunWindow(o, after.run) && o.basis === 'observed' && o.failures > 0))
       .map(({ fingerprint, title }) => ({ fingerprint, title })),
   };
 }

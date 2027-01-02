@@ -37,10 +37,10 @@ export interface HistoryEntry extends Decision {
 /** What earlier retests of this finding say about these conditions. */
 export function earlierResults(history: readonly HistoryEntry[], route: string, after: Pins, testedAt: number): Facts['earlier'] {
   const out = { fixed: false, passes: 0, failures: 0 };
-  for (const e of history)
+  for (const e of history.filter((entry) => entry.testedAt < testedAt))
     for (const c of e.conditions) {
       if (c.route !== route || pinProblems(c.after, after).length) continue;
-      if (c.outcome === 'fixed' && e.testedAt < testedAt && !sameBuild(c.after.build, after.build)) out.fixed = true;
+      if (c.outcome === 'fixed' && !sameBuild(c.after.build, after.build)) out.fixed = true;
       if (!c.confirmed || !sameBuild(c.after.build, after.build)) continue;
       // A failure that was seen counts even when the run was stopped after it.
       out.failures += c.failures;
