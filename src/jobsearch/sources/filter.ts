@@ -44,11 +44,11 @@ type Criterion = 'location' | 'canton' | 'work arrangement' | 'published languag
 export function filterEvidence(l: JobListing, f: ListingFilter): Partial<Record<Criterion, boolean | null>> {
   const checks: Partial<Record<Criterion, boolean | null>> = {};
   const words = (value: string) => fold(value).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-  const location = f.location && words(f.location);
-  if (location) {
+  const wantedLocation = f.location && words(f.location);
+  if (wantedLocation) {
     const published = words([l.location.raw, l.location.country].filter(Boolean).join(' '));
     const wantedCantons = l.provenance.market === 'switzerland' ? cantonsOf(f.location) : [];
-    const matches = ` ${published} `.includes(` ${location} `) || cantonsOf(l.location.raw).some((canton) => wantedCantons.includes(canton));
+    const matches = ` ${published} `.includes(` ${wantedLocation} `) || cantonsOf(l.location.raw).some((canton) => wantedCantons.includes(canton));
     checks.location = matches ? true : !published || l.remote === 'remote' ? null : false;
   }
   if (f.cantons?.length) {
