@@ -107,7 +107,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Local recovery validation](LOCAL-RECOVERY-VALIDATION.md) | Owner | Owner checklist and results template (#134); owner run NOT EXECUTED, scripted container run recorded | Repository owner |
 | [Live retest of #144](LIVE-TESTING-144.md) | Owner | Instructions; live results pending the owner's retest | Repository owner |
 | [Research protocol schemas](schemas/README.md) | Developers | Implemented contract and validator (v1); not yet used by the engine | Repository owner |
-| [Research quality and provenance](RESEARCH-QUALITY.md) | Developers, researchers | Implemented pure functions; not yet wired into reports | Repository owner |
+| [Research quality and provenance](RESEARCH-QUALITY.md) | Developers, researchers | Implemented; in reports and the coordinator hand-off | Repository owner |
 | [M6 report](MILESTONE-6-REPORT.md), [M7 report](MILESTONE-7-REPORT.md) | Reviewers | Historical | Repository owner |
 
 ## Security
