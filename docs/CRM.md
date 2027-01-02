@@ -72,11 +72,13 @@ not open profiles, call a model or write to a Sheet.
 
 - The report shares no contact names, IDs, links, direct contact details, raw
   professional descriptions or organization records. Professional categories
-  come from configured terms that matched the contact's supplied evidence.
+  come from terms configured in that project's rules that matched the
+  contact's supplied evidence.
 - Below the selected cohort minimum (10 by default, minimum 5), groups are
-  hidden. The report also hides a complementary group when needed to prevent
-  calculation by subtraction. Treat repeated reports with different settings
-  as private because they can still be compared.
+  hidden. Small exclusion groups, unknown and stale rates, and rule-change
+  breakdowns are withheld when they would reveal a subgroup below the minimum.
+  The report can also withhold a complementary category to limit inference by
+  subtraction. Treat repeated reports with different settings as private.
 - Results are generated on demand. The panel has no report upload or contact list export.
 
 **Suggestions.** At least 30 reviewed fits are required before the report can
@@ -86,6 +88,14 @@ The observed sample is the reviewed list. Channel, copy changes and CTA
 choices are hypotheses. An earlier owner assessment under changed rules is
 excluded from the current fit counts. If there are enough paired records, the
 report compares those earlier decisions with the current rule outcomes.
+
+**Synthetic acceptance.** Run `npx vitest run tests/unit/crm-marketing.test.ts
+tests/unit/crm-marketing-view.test.ts tests/integration/run02-marketing.test.ts`.
+The fixtures check competing projects with overlapping role terms, owner
+corrections and prior rule versions, cohorts with sparse and changing evidence,
+and matching observed QA evidence. A project can surface a category only
+when its own rules match it. Lowering a visible report's cohort threshold
+requires a new local report.
 
 **QA evidence.** Link the exact current ICP version to an active project
 under Project Settings and finish an approved Full UX audit. The report

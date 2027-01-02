@@ -1,7 +1,6 @@
 /**
  * RUN-02 (#373): an aggregate marketing plan per project without personal data.
- * Nothing in the extension builds these inputs from the CRM review yet (#361),
- * so the test does; it checks the report, not that hand-over.
+ * The fixture feeds labeled cohorts directly to the report generator.
  */
 import { describe, expect, it } from 'vitest';
 import { buildMarketingReport, modelInput, rankOpportunities, type FitRecord } from '../../src/crm/marketing';
@@ -42,7 +41,14 @@ describe('RUN-02 marketing plan', () => {
         continue;
       }
       const roles = p.distributions.find((d) => d.dimension === 'role')!;
-      expect({ status: p.status, sample: p.sample, shown: roles.groups.length, hidden: roles.hidden }, p.projectId).toEqual({ status: 'ready', ...want });
+      expect({ status: p.status, sample: p.sample, shown: roles.groups.length }, p.projectId).toEqual({
+        status: 'ready', sample: want.sample, shown: want.shown,
+      });
+      // The fixture has one refused role. The combined complement is safe,
+      // while publishing either component would reveal the small remainder.
+      expect(p.sample - roles.groups.reduce((n, group) => n + group.count, 0)).toBe(want.hidden + 1);
+      expect(roles.hidden).toBeUndefined();
+      expect(roles.unknownRate).toBeUndefined();
     }
     const findings = report.projects.flatMap((p) => p.findings);
     expect(tests.map((t) => {
