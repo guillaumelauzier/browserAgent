@@ -47,6 +47,18 @@ describe('local CRM marketing report', () => {
     await expect(buildCrmMarketingView(state, NOW, 4)).rejects.toThrow(/minimum cohort/);
   });
 
+  it('uses the project’s own category even when another project matches a different term in the same role', async () => {
+    const state = crm();
+    for (const contact of state.queue.slice(0, 30)) state.inputs[contact.id]!.role = 'Design Engineer';
+    const withOther = await buildCrmMarketingView(state, NOW, 10);
+    state.config.taxonomy.projects = [alpha, { ...beta, include: [{ attribute: 'role', match: { anyOf: ['Design'] } }] }];
+    const overlapping = await buildCrmMarketingView(state, NOW, 10);
+    const technical = (view: Awaited<ReturnType<typeof buildCrmMarketingView>>) => view.report.projects[0]?.distributions;
+    expect(technical(overlapping)).toEqual(technical(withOther));
+    expect(technical(overlapping)?.find((d) => d.dimension === 'role')?.groups).toEqual([{ value: 'Engineer', count: 30 }]);
+    expect(JSON.stringify(technical(overlapping))).not.toContain('"Design"');
+  });
+
   it('honours current owner decisions and compares an earlier version without treating it as current approval', async () => {
     const state = crm();
     const old = 'older-version';
