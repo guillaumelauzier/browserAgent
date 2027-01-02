@@ -412,9 +412,13 @@ export class ExactLoop {
     return turn;
   }
 
-  /** Again after an unusable reply: reads the coordinator's latest finished reply again (the owner fixed it there). Types nothing. */
-  async rereadLatest(p: LoopProject, round: LoopRound): Promise<boolean> {
-    const turn = await this.adoptTurn(p, round.id, round.exact?.source === 'rollover');
+  /**
+   * Again after an unusable reply: reads the coordinator's latest finished reply again (the owner fixed it there). Types nothing.
+   * `ownerAsked`: an earlier reply of this round was read from this same conversation and the owner then asked for its latest
+   * one. Their correction is now the latest prompt, so a replacement chat is no longer required to end with the master prompt.
+   */
+  async rereadLatest(p: LoopProject, round: LoopRound, ownerAsked = false): Promise<boolean> {
+    const turn = await this.adoptTurn(p, round.id, round.exact?.source === 'rollover' && !ownerAsked);
     if (!turn) return false;
     round.turnIds.push(turn.id);
     round.state = 'requesting';

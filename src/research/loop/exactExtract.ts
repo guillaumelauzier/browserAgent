@@ -297,7 +297,17 @@ function structured(text: string, blocks: Segment[], from: 'page' | 'text'): Rec
   return jsonCandidates(text.trim(), isAssignmentList);
 }
 
+/**
+ * `number`/`index` keys that only count the list: every item of a list of two or more holds its own
+ * position (from 0 or from 1). They say nothing about the researcher, so they cannot contradict its name.
+ */
+function listNumbering(list: readonly unknown[]): ReadonlySet<string> {
+  const counts = (key: string, from: number) => list.every((item, i) => isRecord(item) && item[key] === i + from);
+  return new Set(list.length > 1 ? ['number', 'index'].filter((key) => counts(key, 0) || counts(key, 1)) : []);
+}
+
 function fromJson(list: readonly unknown[], roster: readonly ExactRosterEntry[], warnings: string[]): ExtractedPrompt[] {
+  const numbering = listNumbering(list);
   return list.map((item, index) => {
     if (!isRecord(item)) return { index, text: '', source: 'json' as const, problem: 'This structured assignment is not an object.' };
     const pk = PROMPT_KEYS.find((k) => typeof item[k] === 'string');
@@ -312,8 +322,10 @@ function fromJson(list: readonly unknown[], roster: readonly ExactRosterEntry[],
     // In particular, picking the first alias is unsafe when the coordinator
     // returns both a name and a conflicting session number.
     const referencesAgree = (entry: ExactRosterEntry) => {
-      const named = WHO_KEYS.filter(key => !ID_KEYS.includes(key) && typeof item[key] === 'string');
-      const numeric = NUMERIC_WHO_KEYS.filter(key => typeof item[key] === 'number');
+      // An empty field names nobody, and a bare provider ("Gemini") only has to be the researcher's own.
+      const named = WHO_KEYS.filter(key => !ID_KEYS.includes(key) && typeof item[key] === 'string' &&
+        !!(item[key] as string).trim() && (item[key] as string).trim().toLowerCase() !== entry.provider);
+      const numeric = NUMERIC_WHO_KEYS.filter(key => typeof item[key] === 'number' && !numbering.has(key));
       return [...named, ...numeric].every(key => {
         const value = item[key];
         const refs = resolveField(String(value), roster, typeof value === 'number' ? (provider ?? entry.provider) : provider);
