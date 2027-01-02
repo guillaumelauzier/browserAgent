@@ -2,7 +2,9 @@ name: Combined QA benchmark evidence
 on:
   push:
     branches: [verify/351-357-combined-qa]
-    paths: ['.github/workflows/combined-qa-evidence.yml']
+concurrency:
+  group: combined-qa-benchmark-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
