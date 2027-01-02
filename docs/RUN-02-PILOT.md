@@ -24,6 +24,7 @@ npx vitest run tests/integration/run02
 | Applications: approved and received are the same, never twice, also after a restart | Pass, 12 of 12 cases (simulated employer) | Same test |
 | Company website, register check and review list | Pass, 6 of 6 cases (synthetic site and register) | `run02-business.test.ts` |
 | Partner and competitor sheets, worker stopped during the write | Pass, 4 of 4 cases (fake sheet) | Same test |
+| The same writes started from the Business page of the installed extension, worker stopped while Google has or has not applied one | Pass, 4 of 4 cases (mock Google) | `tests/e2e/run02-business-restart.spec.ts`; every cell exact and written once, the open page offers the check, a lost write waits five minutes before it can be approved again. The test moves that time forward |
 | Launch from the panel in the installed extension | Blocked | #370: the [run panel](RUN-PANEL.md) lists CRM review, job shortlist and business research as unavailable |
 
 The marketing, application and business rows test the modules only. None of the three can be started in the extension yet, and nothing passes the result of a CRM review to the marketing plan: the test does that itself.

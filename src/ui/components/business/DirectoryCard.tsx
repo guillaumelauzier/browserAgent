@@ -30,7 +30,11 @@ export function DirectoryCard({ ventureId, evidenceRevision }: { ventureId: stri
 
   async function run(action: () => Promise<void>) {
     setBusy(true); setError(''); setMessage('');
-    try { await action(); } catch (e) { setError(e instanceof Error ? e.message : 'The directory action could not be completed.'); }
+    try { await action(); } catch (e) {
+      setError(e instanceof Error ? e.message : 'The directory action could not be completed.');
+      // The worker may have stopped during a write: show what is stored now, so that the check is offered.
+      reset(); update();
+    }
     finally { setBusy(false); }
   }
   function brief(event: FormEvent<HTMLFormElement>) {
