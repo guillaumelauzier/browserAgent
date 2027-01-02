@@ -38,7 +38,7 @@ export interface ListingFilter extends LocationFilter {
   requireSponsorship?: boolean;
 }
 
-type Criterion = 'location' | 'canton' | 'work arrangement' | 'published language' | 'visa sponsorship';
+type Criterion = 'published location' | 'canton' | 'work arrangement' | 'published language' | 'visa sponsorship';
 
 /** Returns each selected criterion and what this listing actually states. */
 export function filterEvidence(l: JobListing, f: ListingFilter): Partial<Record<Criterion, boolean | null>> {
@@ -49,7 +49,7 @@ export function filterEvidence(l: JobListing, f: ListingFilter): Partial<Record<
     const published = words([l.location.raw, l.location.country].filter(Boolean).join(' '));
     const wantedCantons = l.provenance.market === 'switzerland' ? cantonsOf(f.location) : [];
     const matches = ` ${published} `.includes(` ${wantedLocation} `) || cantonsOf(l.location.raw).some((canton) => wantedCantons.includes(canton));
-    checks.location = matches ? true : !published || l.remote === 'remote' ? null : false;
+    checks['published location'] = matches ? true : !published || l.remote === 'remote' ? null : false;
   }
   if (f.cantons?.length) {
     const cantons = cantonsOf(l.location.raw);
