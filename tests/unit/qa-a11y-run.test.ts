@@ -184,6 +184,28 @@ describe('runKeyboardChecks', () => {
     expect(outcomes(await runKeys(greedy.driver), 'a11y.keyboard.trap')).toEqual(['fail']);
   });
 
+  /** A dialog that keeps the focus; `next` says where Tab goes inside it. */
+  const dialog = async (inside: string[], next = (at: string, step: number) => inside[(inside.indexOf(at) + step + inside.length) % inside.length]!) => {
+    let open = false;
+    const f = fakeDriver(['opener'], (key, at) => {
+      if (key === 'Escape') { open = false; return 'opener'; }
+      if (at === 'opener' && (key === 'Enter' || key === 'Space')) { open = true; return inside[0]!; }
+      return open && at !== null && key.endsWith('Tab') ? next(at, key === 'Tab' ? 1 : -1) : undefined;
+    });
+    const driver: KeyboardDriver = {
+      ...f.driver,
+      reset: async () => { open = false; await f.driver.reset(); },
+      state: async (s) => (s === 'box' ? { exists: true, visible: open, hasFocus: false, containsFocus: open && inside.includes((await f.driver.active())?.selector ?? ''), focusAfter: false, invalid: false } : f.driver.state(s)),
+    };
+    const r = await runKeyboardChecks({ overlays: [{ kind: 'dialog', opener: 'opener', overlay: 'box' }] }, { driver, scope: allow, now: () => 1, sleep: async () => {} });
+    return r.results.find((x) => x.checkId === 'a11y.keyboard.overlay-focus')!.outcome;
+  };
+  it('a dialog keeps the focus on its only control or around several; a control that holds Tab halfway proves nothing', async () => {
+    expect(await dialog(['close'])).toBe('pass');
+    expect(await dialog(['close', 'ok'])).toBe('pass');
+    expect(await dialog(['close', 'editor', 'ok'], (at) => (at === 'close' ? 'editor' : at))).toBe('untested');
+  });
+
   it('asks the scope before every key; a refusal or a cancel stops at once and is untested', async () => {
     const f = fakeDriver(['a', 'b', 'c']);
     let left = 2;
