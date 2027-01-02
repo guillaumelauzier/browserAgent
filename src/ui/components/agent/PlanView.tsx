@@ -22,6 +22,8 @@ function Steps({ task, steps, prefix }: { task: TaskRecord; steps: PlanStep[]; p
             <span className="plan-mark" aria-label={st} />
             <div className="plan-body">
               <div className="plan-desc">{s.description}</div>
+              {s.kind === 'subgoal' && s.needs && <div className="plan-meta">{s.needs.length ? `needs ${s.needs.join(', ')}` : 'needs no other step'}</div>}
+              {task.setAside?.[key] && <div className="plan-meta">set aside: you will be asked about it</div>}
               {s.kind === 'condition' && <div className="plan-meta">if: {s.when}</div>}
               {s.kind === 'loop' && (
                 <div className="plan-meta">

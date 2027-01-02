@@ -272,6 +272,8 @@ export type PlanStep =
   | (StepBase & {
       kind: 'subgoal';
       idempotent?: boolean;
+      /** #538: ids of the earlier steps this one needs; `[]` for none. Absent: all of them. Top-level steps only. */
+      needs?: string[];
       /** A read-only action carried out directly, without a model decision (deterministic fast path, #144). */
       direct?: BrowserAction;
       /**
@@ -682,6 +684,8 @@ export interface TaskRecord {
   clarifications?: Record<string, number>;
   /** #538: why each step the model reported as done was accepted or not, oldest first (bounded). Kept on this device. */
   decisions?: StepDecision[];
+  /** #538: stuck steps whose question to the owner waits until the steps that do not need them are done, by step key. */
+  setAside?: Record<string, { question: string; confirmStep?: string }>;
   /** #538: what could not be confirmed on the page; the report names it. */
   unconfirmed?: string[];
   /** #538: second readings of a page used so far (bounded per task). */

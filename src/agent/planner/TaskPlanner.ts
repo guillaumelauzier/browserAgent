@@ -1,4 +1,5 @@
-import { INTERPRET_AND_PLAN_SYSTEM, PLANNER_SYSTEM } from '../prompts';
+import { checkedNeeds } from './dependencies';
+import { INTERPRET_AND_PLAN_SYSTEM, NEEDS_RULE, PLANNER_SYSTEM } from '../prompts';
 import { requestToolCall } from '../llm';
 import { ToolArgumentError } from '../tools/browserTools';
 import { SUBMIT_TASK_TOOL, describeActivePage, parseTaskSpec } from '../interpreter/TaskInterpreter';
@@ -22,6 +23,9 @@ const STEP_SCHEMA = {
   required: ['id', 'kind', 'description'],
 };
 
+/** With `needs` (#538); the plan of a table job is asked for without it. */
+const STEP_SCHEMA_WITH_NEEDS = { ...STEP_SCHEMA, properties: { ...STEP_SCHEMA.properties, needs: { type: 'array', items: { type: 'string' } } } };
+
 export const SUBMIT_PLAN_TOOL: ToolDefinition = {
   name: 'submit_plan',
   description: 'Submit the execution plan. Nested steps (then/else/body) use the same step shape.',
@@ -35,6 +39,8 @@ const VAR = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** Validates and normalises model output into a well-formed plan. Throws ToolArgumentError. */
 export function validatePlan(raw: unknown): PlanStep[] {
   const seen = new Set<string>();
+  /** Ids of the top-level steps so far: what a later one can name in `needs`. */
+  const top: string[] = [];
   let count = 0;
   const walk = (list: unknown, depth: number, path: string): PlanStep[] => {
     if (!Array.isArray(list) || list.length === 0) throw new ToolArgumentError(`${path} must be a non-empty array of steps.`);
@@ -47,11 +53,15 @@ export function validatePlan(raw: unknown): PlanStep[] {
       let id = typeof o.id === 'string' && /^[A-Za-z0-9_-]{1,24}$/.test(o.id) ? o.id : `s${count}`;
       while (seen.has(id)) id = `${id}_${count}`;
       seen.add(id);
+      const before = top.slice();
+      if (depth === 0) top.push(id);
+      let needs: string[] | undefined;
       const description = typeof o.description === 'string' && o.description.trim() ? o.description.trim().slice(0, 500) : '';
       if (!description) throw new ToolArgumentError(`${where}.description is required.`);
       switch (o.kind) {
         case 'subgoal':
-          return { id, kind: 'subgoal', description, ...(typeof o.idempotent === 'boolean' && { idempotent: o.idempotent }) };
+          needs = depth === 0 ? checkedNeeds(o.needs, before) : undefined;
+          return { id, kind: 'subgoal', description, ...(typeof o.idempotent === 'boolean' && { idempotent: o.idempotent }), ...(needs && { needs }) };
         case 'condition': {
           if (typeof o.when !== 'string' || !o.when.trim()) throw new ToolArgumentError(`${where}.when is required for condition steps.`);
           const step: PlanStep = { id, kind: 'condition', description, when: o.when.trim(), then: walk(o.then, depth + 1, `${where}.then`) };
@@ -97,11 +107,13 @@ export function outlinePlan(steps: PlanStep[], indent = ''): string {
         case 'ask_user':
           return `${head} (ask user: ${s.question})`;
         default:
-          return head;
+          return s.needs ? `${head} (${s.needs.length ? `needs ${s.needs.join(', ')}` : 'needs no other step'})` : head;
       }
     })
     .join('\n');
 }
+
+const SUBMIT_PLAN_WITH_NEEDS: ToolDefinition = { ...SUBMIT_PLAN_TOOL, parameters: { type: 'object', properties: { steps: { type: 'array', items: STEP_SCHEMA_WITH_NEEDS } }, required: ['steps'] } };
 
 /** TaskSpec → Plan. */
 export class TaskPlanner {
@@ -115,6 +127,7 @@ export class TaskPlanner {
       spec.successCriteria.length ? `Success criteria:\n- ${spec.successCriteria.join('\n- ')}` : '',
       spec.readOnly ? 'READ-ONLY TASK: plan only steps that read (inspect_page, extract_text, scroll). Never plan clicking, typing, submitting or navigating.' : '',
       spec.outputs?.length ? `Required outputs: the plan must remember these values (exact variable names): ${spec.outputs.join(', ')}. Placeholders like {{name}} refer to per-row input variables.` : '',
+      spec.outputs?.length ? '' : NEEDS_RULE,
       context.activeUrl ? `Current page: ${context.activeUrl}` : '',
       context.previous ? `Previous plan (revise it):\n${outlinePlan(context.previous.steps)}` : '',
       context.feedback ? `Why it needs revising: ${context.feedback}` : '',
@@ -125,7 +138,7 @@ export class TaskPlanner {
         { role: 'system', content: PLANNER_SYSTEM },
         { role: 'user', content: parts.join('\n\n') },
       ],
-      tools: [SUBMIT_PLAN_TOOL],
+      tools: [spec.outputs?.length ? SUBMIT_PLAN_TOOL : SUBMIT_PLAN_WITH_NEEDS],
       parse: parsePlan,
       maxTokens: 2048,
       ...(signal && { signal }),
@@ -145,7 +158,7 @@ const TASK_PARAMS = SUBMIT_TASK_TOOL.parameters as { properties: Record<string, 
 export const SUBMIT_TASK_AND_PLAN_TOOL: ToolDefinition = {
   name: 'submit_task_and_plan',
   description: 'Submit the structured task specification and its execution plan in one call. Nested steps (then/else/body) use the same step shape.',
-  parameters: { type: 'object', properties: { ...TASK_PARAMS.properties, steps: { type: 'array', items: STEP_SCHEMA } }, required: [...TASK_PARAMS.required, 'steps'] },
+  parameters: { type: 'object', properties: { ...TASK_PARAMS.properties, steps: { type: 'array', items: STEP_SCHEMA_WITH_NEEDS } }, required: [...TASK_PARAMS.required, 'steps'] },
 };
 
 /** Both halves are validated exactly as the separate calls validate them (parseTaskSpec, validatePlan). */

@@ -23,6 +23,7 @@ import { assessClaim, newLines } from '../verification/claims';
 import { closesTask, goesNowhere, happenedRefusal, isConfirmation, MAX_REVIEWS_PER_TASK, recordDecision, reviewCriteria, seenSoFar, startClaims, type StepClaims } from './claimState';
 import { reviewStep, type ReviewedCriterion } from '../verification/StepReviewer';
 import { TaskInterpreter } from '../interpreter/TaskInterpreter';
+import { othersCanGoOn, readySteps } from '../planner/dependencies';
 import { TaskPlanner, interpretAndPlan, singleStepSpecAndPlan, outlinePlan, outlinePlanProgress } from '../planner/TaskPlanner';
 import { PAGE_ANSWER_SYSTEM, SUMMARY_SYSTEM } from '../prompts';
 import { summaryFromVerifiedLog } from './logSummary';
@@ -169,6 +170,9 @@ export interface OrchestratorDeps {
    */
   verifyClaims?: boolean;
 }
+
+/** #538: a stuck step was set aside; the steps that do not need it go on. */
+class StepSetAside extends Error {}
 
 /** Thrown to unwind the run loop after the task's state was updated (pause, stop, waiting for the user). */
 class Interrupt extends Error {
@@ -992,7 +996,7 @@ export class ExecutionOrchestrator {
       await this.captureCounters(task);
       // PERF-15: the performance profile, resolved once for this run (elements per decision, tool pruning, log summary).
       const profile = await this.d.getSettings().then(resolveProfile, () => resolveProfile(undefined));
-      await this.execSteps(task, task.plan.steps, '', { provider, selector, h, onCall, profile });
+      await this.execPlan(task, { provider, selector, h, onCall, profile });
       // A compiled routine reports what happened: all in code, or a step the model continued (never both).
       if (task.complexity?.taskClass === 'deterministic_interaction') this.noteNative(task, task.stats.modelCalls ? 'fallback' : 'executed', task.stats.modelCalls ? NATIVE_RATIONALES.compiledFallback : NATIVE_RATIONALES.compiled);
 
@@ -1199,6 +1203,45 @@ export class ExecutionOrchestrator {
       open.outcome = outcome;
       open.endedAt = this.now();
     }
+  }
+
+  /**
+   * The plan's own steps. While a stuck step is set aside, only steps that do not need it run (#538); then the owner
+   * is asked about it, and the answer brings the step back.
+   */
+  private async execPlan(task: TaskRecord, rt: Runtime): Promise<void> {
+    const plan = task.plan!;
+    for (;;) {
+      if (!Object.keys(task.setAside ?? {}).length) {
+        try {
+          return await this.execSteps(task, plan.steps, '', rt);
+        } catch (e) {
+          if (!(e instanceof StepSetAside)) throw e;
+        }
+      }
+      const next = readySteps(task)[0];
+      if (!next) break;
+      try {
+        await this.execSteps(task, [next], '', rt);
+      } catch (e) {
+        if (!(e instanceof StepSetAside)) throw e;
+      }
+    }
+    const [key, q] = Object.entries(task.setAside!)[0]!;
+    delete task.setAside![key];
+    task.currentStepKey = key;
+    task.currentStepDescription = plan.steps.find((s) => s.id === key)?.description ?? key;
+    await this.waitForUser(task, q.question, q.confirmStep ? { confirmStep: q.confirmStep } : {});
+  }
+
+  /** Asks the owner about a stuck step, or sets it aside first when other steps do not need it (#538). */
+  private async askAboutStep(task: TaskRecord, key: string, question: string, confirmStep?: string): Promise<never> {
+    // An action that may have happened is settled first: nothing else is done on top of it.
+    if (task.recovery?.uncertain || task.delegation || !task.plan?.steps.some((s) => s.id === key) || !othersCanGoOn(task, key)) return this.waitForUser(task, question, confirmStep ? { confirmStep } : {});
+    (task.setAside ??= {})[key] = { question, ...(confirmStep && { confirmStep }) };
+    this.addLog(task, 'info', `Step ${key} is set aside; the steps that do not need it go on. You will be asked about it afterwards: ${userFacingText(question)}`, key);
+    await this.save(task);
+    throw new StepSetAside();
   }
 
   private async execSteps(task: TaskRecord, steps: PlanStep[], prefix: string, rt: Runtime): Promise<void> {
@@ -1608,7 +1651,7 @@ export class ExecutionOrchestrator {
           if (readOnly && kind === 'act' && lastExtract !== undefined) return finishWithRead('the model could not find more');
           // The model's own judgement that the step is impossible goes to the user, as before; only a step that
           // makes no progress is revised automatically (replanOrAsk), and that revision needs approval too.
-          await this.waitForUser(task, `I could not complete "${description}": ${decision.reason} Reply with guidance to try again, or stop the task.`);
+          await this.askAboutStep(task, key, `I could not complete "${description}": ${decision.reason} Reply with guidance to try again, or stop the task.`);
           continue;
         case 'condition_result': {
           if (kind !== 'condition') {
@@ -1913,7 +1956,7 @@ export class ExecutionOrchestrator {
       await this.save(task);
       throw new Interrupt('paused');
     }
-    return this.waitForUser(task, `I cannot confirm that "${clip(description, 200)}" is done. ${why} Check the page: answer "done" if it is, or tell me what to do.`, { confirmStep: key });
+    return this.askAboutStep(task, key, `I cannot confirm that "${clip(description, 200)}" is done. ${why} Check the page: answer "done" if it is, or tell me what to do.`, key);
   }
 
   /** The second reading of the page. A failed or refused request settles nothing ("unknown"); pausing and stopping are honoured. */
@@ -3548,6 +3591,9 @@ export class ExecutionOrchestrator {
    * restarts the plan. After that, the user is asked.
    */
   private async replanOrAsk(task: TaskRecord, key: string, description: string, why: string, rt: Runtime): Promise<never> {
+    const question = `I could not complete "${description}": ${why}. Reply with guidance to try again, or stop the task.`;
+    // A revised plan starts over: steps that can go on are finished first.
+    if (task.plan?.steps.some((s) => s.id === key) && othersCanGoOn(task, key)) return this.askAboutStep(task, key, question);
     const used = task.replans ?? 0;
     if (used < MAX_AUTO_REPLANS && task.spec && task.plan && !task.fastPath && !task.workflowRunId && !task.delegation?.parentTaskId) {
       this.checkSignals(task, rt.h);
@@ -3570,6 +3616,7 @@ export class ExecutionOrchestrator {
       delete task.deterministic;
       delete task.clarifications;
       delete task.unconfirmed;
+      delete task.setAside;
       // Step-keyed state of the old plan must not leak into the new one (its ids are reused: s1, s2, ...).
       for (const k of Object.keys(task.variables)) if (k.startsWith('__cond:') || k === '__last_read') delete task.variables[k];
       delete task.currentStepKey;
@@ -3580,7 +3627,7 @@ export class ExecutionOrchestrator {
       await this.save(task);
       throw new Interrupt('awaiting_plan_approval');
     }
-    return this.waitForUser(task, `I could not complete "${description}": ${why}. Reply with guidance to try again, or stop the task.`);
+    return this.waitForUser(task, question);
   }
 
   /** Pauses the task (resumable after raising the limit) when a run budget is exhausted. */

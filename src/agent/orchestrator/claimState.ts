@@ -32,7 +32,11 @@ export function recordDecision(task: TaskRecord, d: StepDecision): void {
  * Whether the plan ends with this step and the task is more than one action the browser can confirm by itself.
  * Rows of a table job and workflow steps have their own checks of the result.
  */
-export const closesTask = (task: TaskRecord, key: string): boolean => !task.jobId && !task.workflowRunId && task.plan?.steps.at(-1)?.id === key && !!task.spec && !task.spec.successCriteria.includes(SINGLE_STEP_CRITERION);
+export function closesTask(task: TaskRecord, key: string): boolean {
+  const steps = task.plan?.steps ?? [];
+  const ends = steps.some((s) => s.id === key) && steps.every((s) => s.id === key || task.completed.includes(s.id));
+  return ends && !task.jobId && !task.workflowRunId && !!task.spec && !task.spec.successCriteria.includes(SINGLE_STEP_CRITERION);
+}
 
 /** The step itself; for the last step of the plan also the goal and what the plan says must be true at the end. */
 export function reviewCriteria(task: TaskRecord, key: string, description: string): string[] {

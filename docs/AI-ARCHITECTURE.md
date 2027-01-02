@@ -75,6 +75,14 @@ approval.
 
 A step the model reports as done is checked before it counts: against what was done, against what the page shows, and for the last step or a doubtful one by a second reading of the page. What nobody can confirm goes to the owner. Rules, records and measured results: [agent evaluation](AGENT-EVALUATION.md). The flag is `verifyClaims` in `OrchestratorDeps`, on in the extension.
 
+## Dependencies between plan steps (#538)
+
+A plan step can list the earlier steps it `needs` (`src/agent/planner/dependencies.ts`). Without the list it needs all of them, which is how plans always ran. A name that is unknown, or not an earlier step, makes the whole list void, so cycles cannot occur.
+
+When a step is stuck and another step does not need it, the stuck one is set aside (`task.setAside`), the others go on, and the owner is asked afterwards. Not set aside: a step with an action that may have happened, a rejected approval, a question the model asks, and anything in a delegation tree. The plan shows the declared needs before the owner approves it.
+
+Steps still run one at a time in one tab. Parallel reads are a separate mechanism ([read scheduling](READ-SCHEDULING.md)). Whether real models declare needs correctly has not been measured.
+
 ## Deterministic interaction engine (Milestone 02)
 
 An instruction made only of unambiguous interactions is compiled into
