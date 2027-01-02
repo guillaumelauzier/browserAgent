@@ -190,6 +190,12 @@ export function toSample(raw: PageCapture, pageErrors: PageErrorCapture | undefi
   };
   for (const r of resources) if (r.status >= 400) fail(r.kind, r.url);
   for (const e of raw.elementErrors) if (e.url) fail(assetKind(e.tag, parsed(e.url, page.href)?.pathname ?? ''), e.url);
+  const requestErrors = new Map<string, NonNullable<RuntimeSample['requestErrors']>[number]>();
+  for (const r of resources) {
+    if (r.kind !== 'request' || r.status < 400 || r.status > 599) continue;
+    const asset = assetRef(r.kind, r.url, page);
+    requestErrors.set(`${assetName(asset)} ${r.status}`, { asset, status: r.status });
+  }
 
   return {
     label: 'lab observation',
@@ -207,6 +213,7 @@ export function toSample(raw: PageCapture, pageErrors: PageErrorCapture | undefi
     steps,
     contributors,
     assets: { seen: resources.length, cached: resources.filter((r) => r.cached).length, failed: [...failed.values()] },
+    ...(requestErrors.size > 0 && { requestErrors: [...requestErrors.values()] }),
     errors: (pageErrors?.errors ?? []).map((e) => ({
       type: errorType(e.message),
       message: redactText(e.message, 300),

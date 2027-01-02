@@ -160,7 +160,9 @@ class KeyboardRun {
   }
 
   private async operate(selector: string, key: Key, action: QaScopeAction): Promise<boolean> {
-    if (!(await this.tabTo(selector))) {
+    await this.ask('observe');
+    const active = await this.p.driver.active();
+    if (active?.selector !== selector && !(await this.tabTo(selector))) {
       this.add('a11y.keyboard.reachable', 'fail', 'Tab never reached this control, so the keyboard cannot operate it.', selector);
       return false;
     }
@@ -277,13 +279,9 @@ class KeyboardRun {
     const { driver } = this.p;
     await this.reset();
     const visible = async () => (await driver.state(plan.overlay)).visible;
-    if (!(await this.operate(plan.opener, 'Enter', 'interact'))) return;
-    let opened = await this.until(visible);
-    for (const key of plan.kind === 'menu' ? (['Space', 'ArrowDown'] as const) : (['Space'] as const)) {
-      if (opened) break;
-      await this.press(key);
-      opened = await this.until(visible);
-    }
+    if (await visible()) return this.add('a11y.keyboard.activation', 'untested', `The ${plan.kind} was already open before a key was pressed.`, plan.opener);
+    const opened = await this.openOverlay(plan, visible);
+    if (opened === undefined) return;
     if (!opened) return this.add('a11y.keyboard.activation', 'fail', `The keyboard does not open this ${plan.kind}.`, plan.opener);
     this.add('a11y.keyboard.activation', 'pass', `The keyboard opens the ${plan.kind}.`, plan.opener);
 
@@ -303,6 +301,18 @@ class KeyboardRun {
     }
     await this.dismiss(plan, visible, entered);
     if (plan.kind === 'menu' && entered) await this.tabOutOfMenu(plan, visible);
+  }
+
+  private async openOverlay(plan: OverlayPlan, visible: () => Promise<boolean>): Promise<boolean | undefined> {
+    const keys: Key[] = plan.kind === 'menu' ? ['Enter', 'Space', 'ArrowDown'] : ['Enter', 'Space'];
+    for (const [attempt, key] of keys.entries()) {
+      // Enter can move focus without opening the overlay. Every fallback key must target the approved opener.
+      if (attempt > 0) await this.reset();
+      if (await visible()) return undefined;
+      if (!(await this.operate(plan.opener, key, 'interact'))) return undefined;
+      if (await this.until(visible)) return true;
+    }
+    return false;
   }
 
   /** The entries of an open menu: with the arrow keys, or with Tab when it is a plain list of links. */
@@ -336,11 +346,7 @@ class KeyboardRun {
     const { driver } = this.p;
     for (const key of ['Tab', 'Shift+Tab'] as const) {
       await this.reset();
-      if (!(await this.tabTo(plan.opener))) return;
-      for (const open of ['Enter', 'Space', 'ArrowDown'] as const) {
-        await this.press(open);
-        if (await this.until(visible)) break;
-      }
+      if (!(await this.openOverlay(plan, visible))) continue;
       await this.press(key);
       const at = await driver.active();
       if (at) this.add('a11y.keyboard.overlay-focus', 'pass', `${key} from the open menu moves to a control.`, at);
@@ -359,29 +365,44 @@ class KeyboardRun {
       looks.push(await this.look(first.selector));
     }
     let escaped: FocusProbe | undefined;
+    let directions = 0;
     for (const key of ['Tab', 'Shift+Tab'] as const) {
       let outside = 0;
       let inner = 0;
       let last = (await driver.active())?.selector;
+      const visited = new Set(last ? [last] : []);
       for (let turns = 0; turns < MAX_STOPS && !escaped; turns++) {
         await this.press(key);
+        const state = await driver.state(plan.overlay);
+        if (!state.visible) break;
         const at = await driver.active();
         // A native modal lets Tab visit the browser's own buttons, then takes it back.
         if (!at) {
           if (++outside > 3) break;
           continue;
         }
-        if (!(await driver.state(plan.overlay)).containsFocus) escaped = at;
-        else if (key === 'Tab' && !stops.some((s) => s.selector === at.selector)) {
+        if (!state.containsFocus) {
+          escaped = at;
+          break;
+        }
+        if (visited.has(at.selector) && (at.selector !== last || outside > 0)) {
+          directions++;
+          break;
+        }
+        outside = 0;
+        if (at.selector === last && ++inner > MAX_INNER) break;
+        if (key === 'Tab' && !stops.some((s) => s.selector === at.selector)) {
           stops.push(at);
           looks.push(await this.look(at.selector));
-        } else if (at.selector === last ? ++inner > MAX_INNER : at.selector === stops[0]?.selector) break;
+        }
+        visited.add(at.selector);
         if (at.selector !== last) inner = 0;
         last = at.selector;
       }
     }
     if (escaped) this.add('a11y.keyboard.overlay-focus', 'fail', 'Tab leaves the open dialog and reaches the page behind it.', escaped, { expected: 'focus stays in the dialog' });
-    else this.add('a11y.keyboard.overlay-focus', 'pass', `Tab and Shift+Tab stay in the dialog (${stops.length} stops).`, plan.overlay);
+    else if (directions === 2) this.add('a11y.keyboard.overlay-focus', 'pass', `Tab and Shift+Tab stay in the dialog (${stops.length} stops).`, plan.overlay);
+    else this.add('a11y.keyboard.overlay-focus', 'untested', 'Focus could not be followed around the open dialog in both directions.', plan.overlay);
     if (escaped || !(await driver.state(plan.overlay)).visible) return stops;
     // Each stop once more, now that the focus is elsewhere.
     for (const [i, s] of stops.entries()) {
@@ -400,7 +421,7 @@ class KeyboardRun {
       if (plan.kind === 'dialog') return this.add('a11y.keyboard.dismiss', 'uncertain', 'The dialog closed by itself while Tab moved through it.', plan.overlay);
       // Tab closed the menu, as many do. Open it again to try Escape.
       await this.reset();
-      if (!(await this.operate(plan.opener, 'Enter', 'interact')) || !(await this.until(visible))) return this.add('a11y.keyboard.dismiss', 'uncertain', 'The menu could not be opened a second time.', plan.overlay);
+      if (!(await this.openOverlay(plan, visible))) return this.add('a11y.keyboard.dismiss', 'uncertain', 'The menu could not be opened a second time.', plan.overlay);
     }
     const gone = () => this.until(async () => !(await visible()));
     await this.press('Escape');

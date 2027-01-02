@@ -2,6 +2,8 @@
 
 The Full UX audit can include this review. In Workflows, open **Content relevance**, then choose a project ICP or paste a custom content profile. The audit evaluates the approved page locally and saves its observations with the QA report. The human scoring round below is still open.
 
+A visible call to action is evidence about the current page. The task answer covers the observed link and visible friction. Destination behavior and task completion need evidence from a separately authorized journey. Same-document fragment checks resolve the document's base address and recognize valid legacy anchor names. Client hash routes and text directives need another check. A placeholder is not a form label, even if an `aria-labelledby` attribute points at a missing element.
+
 It answers four questions for one audience: can a visitor tell what is offered, tell it is for them, find evidence, and do what they came for? It never changes a page and makes no model call.
 
 A project ICP is available when its ID and version match a reference in the project configuration. The review uses plain phrases from the saved audience's goals, needs and objections as English search terms. For more precise checks, use a custom profile with an explicit topic and terms for each need. Both configurations require an audience locale and a journey stage. Unsupported pages and unavailable profiles appear as untested in the report. CTA assessments describe page evidence at inspection time. Verify navigation, forms and completion using an approved synthetic journey.
