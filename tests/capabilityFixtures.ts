@@ -5,7 +5,7 @@ import { uxAudit, type AuditDeps } from '../src/capabilities/uxAudit';
 import { siteMap, type SiteMapDeps } from '../src/capabilities/siteMap';
 import { MapStore } from '../src/qa/discovery/MapStore';
 import { CapabilityStore } from '../src/capabilities/store';
-import type { CapabilityRunView } from '../src/capabilities/types';
+import type { AnyCapability, CapabilityRunView } from '../src/capabilities/types';
 import type { A11yResult, FrameSeen } from '../src/qa/a11y/types';
 import { IndexedDbBaselines } from '../src/qa/visual/baselines';
 import { PictureReview } from '../src/qa/visual/PictureReview';
@@ -67,7 +67,8 @@ const measured = (over: Partial<PageMeasure> = {}): PageMeasure => ({
 
 export type World = Awaited<ReturnType<typeof world>>;
 
-export async function world(options: Partial<CapabilityRunsDeps> = {}) {
+/** `more`: features next to the ones for pages. */
+export async function world(options: Partial<CapabilityRunsDeps> = {}, more: readonly AnyCapability[] = []) {
   /** What the page shows as the signed-in account. Only roles that remember one look at it. */
   const account: { shown?: string } = {};
   const base = await setup({ readAccount: async () => (account.shown === undefined ? { matches: 0 } : { matches: 1, text: account.shown }), accountWaitMs: 0 });
@@ -198,7 +199,7 @@ export async function world(options: Partial<CapabilityRunsDeps> = {}) {
   /** A new instance over the same storage: a restarted worker. */
   const create = (over: Partial<CapabilityRunsDeps> = {}) =>
     new CapabilityRuns({
-      projects: base.service, capabilities: [quickSmoke(smoke), uxAudit(audit), siteMap(mapper)], store: new CapabilityStore(area), repo, holder: `sw_${++worker}`, browserSession: async () => 'bs_1', forgetProjects: (keys) => pictureReview.forget(keys), background,
+      projects: base.service, capabilities: [quickSmoke(smoke), uxAudit(audit), siteMap(mapper), ...more], store: new CapabilityStore(area), repo, holder: `sw_${++worker}`, browserSession: async () => 'bs_1', forgetProjects: (keys) => pictureReview.forget(keys), background,
       saveReport: async (facts, snapshot, leftOut) => {
         if (w.failReports) throw new Error(w.failReports);
         const made = createRun(facts, snapshot, leftOut);

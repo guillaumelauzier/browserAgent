@@ -11,6 +11,7 @@ import { CandidateStore, openCandidateDatabase } from '../../src/candidate/store
 import type { FactInput } from '../../src/candidate/types';
 import { planStep, type FormPage } from '../../src/jobsearch/application/draft';
 import type { FormField } from '../../src/jobsearch/application/fields';
+import type { JobInboxEntry } from '../../src/jobsearch/inbox';
 import { buildShortlist } from '../../src/jobsearch/shortlist';
 import { JOB_SOURCES } from '../../src/jobsearch/sources';
 import { importListings } from '../../src/jobsearch/sources/importer';
@@ -166,6 +167,26 @@ describe('Applications page cards', () => {
     expect(at('job-duplicate')).toBe('');
     await click('Clear jobs');
     expect(at('job-review')).toBe('');
+  });
+  it('hands on every change of the list, starts with a kept one, and says when it could not be kept', async () => {
+    const v = await view();
+    const onKeep = vi.fn<(e: JobInboxEntry) => Promise<void>>(async () => undefined);
+    const show = (kept?: JobInboxEntry) => act(async () => root.render(<JobsCard key={kept ? 'kept' : 'new'} view={v} {...(kept && { kept })} onKeep={onKeep} onDraft={() => undefined} onApply={() => undefined} />));
+    await show();
+    expect(onKeep).not.toHaveBeenCalled();
+    await paste('Title: Baker\nEmployer: Example Bakery\nRequirements\n- Bread');
+    const entry = onKeep.mock.lastCall![0];
+    expect(entry.listings.map((l) => l.title)).toEqual(['Baker']);
+    onKeep.mockClear();
+    await show({ ...entry, preferences: { excludeEmployers: ['Example Bakery'] } });
+    expect(host.querySelector('[aria-label="Left out"]')!.textContent).toContain('Baker');
+    expect(onKeep).not.toHaveBeenCalled();
+    onKeep.mockRejectedValueOnce(new Error('quota'));
+    await paste('Title: Cook\nEmployer: Sample Inn');
+    expect(host.querySelector('[role="alert"]')!.textContent).toContain('could not be kept');
+    await click('Clear jobs');
+    expect(onKeep.mock.lastCall![0].listings).toEqual([]);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
   });
   it('says why nothing was read, and keeps the text', async () => {
     const v = await view();

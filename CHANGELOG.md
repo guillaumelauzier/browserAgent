@@ -7,6 +7,8 @@ No version has been published, tagged or submitted to the Chrome Web Store. Entr
 ## [Unreleased]
 
 ### Added
+- Job shortlist and drafts can be started from **Run a check** (#370): it compares the jobs you brought with verified facts and saves local drafts for the best ones. It opens no page and submits nothing. The list of jobs now lasts until the browser closes ([docs/RUN-PANEL.md](docs/RUN-PANEL.md#job-shortlist-and-drafts)).
+- CRM review can be started from **Run a check** (#370): it reads the chosen worksheet again and prepares the changes, without a tab. Approval and writing stay in the CRM panel ([docs/RUN-PANEL.md](docs/RUN-PANEL.md#crm-review)).
 - The accessibility check of the full audit finds three more problems (#351, #371): a page in another language than it declares, text that is unreadable only in dark (or only in light) display, and controls whose focus nothing marks. It presses no key ([docs/QA-ACCESSIBILITY.md](docs/QA-ACCESSIBILITY.md#rules-on-the-page)).
 - User journeys see more than the page says (#349, #352, #371): a success message although the site refused the request fails the step, a dialog that opens without taking the focus is a finding, and a control in a closed menu is a doubt about the journey instead of a failure ([docs/QA-JOURNEYS.md](docs/QA-JOURNEYS.md#what-the-page-does-not-say)).
 - The site map also opens links in later steps of a form that shows one step at a time (#348, #371). It does not fill in the form.

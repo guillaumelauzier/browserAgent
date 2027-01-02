@@ -6,13 +6,14 @@ import { useBackground } from '../../hooks/useBackground';
 import { RunScope } from '../ProjectSettings';
 import { Button, Card, Field, Input, Select, TextArea, Toggle } from '../primitives';
 import { isOver, openPages, RunView } from './RunView';
+import { JobOptions, jobFormOf, jobSettings, NO_JOB, type JobForm } from './JobOptions';
 import { NO_PICTURES, PictureOptions, pictureFormOf, pictureSettings, type PictureForm } from './PictureOptions';
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const lines = (s: string) => s.split('\n').map((x) => x.trim()).filter(Boolean);
 
-interface Form { capability: CapabilityId; projectId: string; environmentId: string; roleId: string; pages: string; seconds: string; pictureSeconds: string; audience: string; contentProfile: string; icpId: string; icpLocale: string; icpStage: string; maxPages: string; maxDepth: string; critical: string; changed: string; background: boolean; shots: PictureForm }
-const EMPTY: Form = { capability: 'quick_smoke', projectId: '', environmentId: '', roleId: '', pages: '', seconds: '3', pictureSeconds: '', audience: '', contentProfile: '', icpId: '', icpLocale: 'en', icpStage: 'exploring', maxPages: '50', maxDepth: '4', critical: '', changed: '', background: false, shots: NO_PICTURES };
+interface Form { capability: CapabilityId; projectId: string; environmentId: string; roleId: string; pages: string; seconds: string; pictureSeconds: string; audience: string; contentProfile: string; icpId: string; icpLocale: string; icpStage: string; maxPages: string; maxDepth: string; critical: string; changed: string; background: boolean; shots: PictureForm; job: JobForm }
+const EMPTY: Form = { capability: 'quick_smoke', projectId: '', environmentId: '', roleId: '', pages: '', seconds: '3', pictureSeconds: '', audience: '', contentProfile: '', icpId: '', icpLocale: 'en', icpStage: 'exploring', maxPages: '50', maxDepth: '4', critical: '', changed: '', background: false, shots: NO_PICTURES, job: NO_JOB };
 
 /** Start a run without writing JSON (#370). The background resolves the scope and decides; this is a form and a view. */
 export function RunPanel() {
@@ -41,7 +42,7 @@ export function RunPanel() {
   const setupOf = useCallback((o: CapabilityOverview | null, projectId: string, capability: CapabilityId): Partial<Form> => {
     const s = o?.saved.find((x) => x.projectId === projectId && x.capability === capability);
     const settings = (s?.settings ?? {}) as { watchSeconds?: number; pictureSeconds?: number; audience?: string; contentProfile?: unknown; contentIcp?: { id: string; locale: string; stage: string }; maxPages?: number; maxDepth?: number; critical?: string[]; background?: boolean };
-    return { projectId, capability, environmentId: s?.environmentId ?? '', roleId: s?.roleId ?? '', pages: s?.startUrls.join('\n') ?? '', seconds: String(settings.watchSeconds ?? 3), pictureSeconds: String(settings.pictureSeconds ?? ''), audience: settings.audience ?? '', maxPages: String(settings.maxPages ?? 50), maxDepth: String(settings.maxDepth ?? 4), critical: settings.critical?.join('\n') ?? '', changed: '', background: settings.background === true, shots: pictureFormOf(settings),
+    return { projectId, capability, environmentId: s?.environmentId ?? '', roleId: s?.roleId ?? '', pages: s?.startUrls.join('\n') ?? '', seconds: String(settings.watchSeconds ?? 3), pictureSeconds: String(settings.pictureSeconds ?? ''), audience: settings.audience ?? '', maxPages: String(settings.maxPages ?? 50), maxDepth: String(settings.maxDepth ?? 4), critical: settings.critical?.join('\n') ?? '', changed: '', background: settings.background === true, shots: pictureFormOf(settings), job: jobFormOf(settings),
       contentProfile: settings.contentProfile ? JSON.stringify(settings.contentProfile, null, 2) : '', icpId: settings.contentIcp?.id ?? '', icpLocale: settings.contentIcp?.locale ?? 'en', icpStage: settings.contentIcp?.stage ?? 'exploring' };
   }, []);
 
@@ -93,7 +94,8 @@ export function RunPanel() {
     const env = p?.config.environments.find((e) => e.id === f.environmentId) ?? p?.config.environments[0];
     if (!p || !env) throw new Error('Choose a project first.');
     const at = edition.current;
-    const pages = lines(f.pages);
+    const records = view?.capabilities.find((c) => c.id === f.capability)?.records;
+    const pages = records ? [] : lines(f.pages);
     let content = {};
     if (f.capability === 'ux_audit') {
       if (f.icpId) {
@@ -106,13 +108,13 @@ export function RunPanel() {
       }
     }
     const r = await request({
-      type: 'capabilityReview', capability: f.capability, projectId: p.id, environmentId: env.id, ...(f.roleId && { roleId: f.roleId }), startUrls: pages.length ? pages : [`${env.sites[0]!.origin}/`],
-      settings: f.capability === 'site_map' ? { maxPages: Number(f.maxPages), maxDepth: Number(f.maxDepth), critical: lines(f.critical), changed: lines(f.changed) } : { watchSeconds: Number(f.seconds), ...(f.pictureSeconds.trim() && !f.background && { pictureSeconds: Number(f.pictureSeconds) }), ...(f.audience.trim() && { audience: f.audience.trim() }), ...(f.background && { background: true }), ...(f.capability === 'ux_audit' && pictureSettings(f.shots)), ...content },
+      type: 'capabilityReview', capability: f.capability, projectId: p.id, environmentId: env.id, ...(f.roleId && !records && { roleId: f.roleId }), startUrls: pages.length ? pages : [`${env.sites[0]!.origin}/`],
+      settings: f.capability === 'job_shortlist' ? jobSettings(f.job) : records ? {} : f.capability === 'site_map' ? { maxPages: Number(f.maxPages), maxDepth: Number(f.maxDepth), critical: lines(f.critical), changed: lines(f.changed) } : { watchSeconds: Number(f.seconds), ...(f.pictureSeconds.trim() && !f.background && { pictureSeconds: Number(f.pictureSeconds) }), ...(f.audience.trim() && { audience: f.audience.trim() }), ...(f.background && { background: true }), ...(f.capability === 'ux_audit' && pictureSettings(f.shots)), ...content },
     });
     if (at === edition.current) setReview(r);
   });
-  const start = (r: CapabilityReview, tabId: number) => act(async () => {
-    showRun(await request({ type: 'capabilityStart', planId: r.preview.plan.id, digest: r.preview.plan.digest, tabId }));
+  const start = (r: CapabilityReview, tabId: number | undefined) => act(async () => {
+    showRun(await request({ type: 'capabilityStart', planId: r.preview.plan.id, digest: r.preview.plan.digest, ...(tabId !== undefined && { tabId }) }));
     setReview(null);
   });
   const again = (run: CapabilityRunView) => {
@@ -124,6 +126,7 @@ export function RunPanel() {
   const chosen = view?.capabilities.find((c) => c.id === form.capability);
   const usable = chosen?.availability.ok === true;
   const mapping = form.capability === 'site_map';
+  const records = chosen?.records === true;
   const tab = activeTab.tab;
   // Any edit takes the review away, so the form says how the shown plan runs.
   const background = form.background && !mapping;
@@ -137,7 +140,7 @@ export function RunPanel() {
           <Button size="sm" onClick={() => setPage('settings')}>Create a project in Settings</Button>
         </div>
       )}
-      {current.map((r) => <RunView key={r.planId} run={r} onChange={showRun} onError={setError} onAgain={again} onReport={() => setPage('qa')} />)}
+      {current.map((r) => <RunView key={r.planId} run={r} onChange={showRun} onError={setError} onAgain={again} onOpen={setPage} />)}
       {projects.length > 0 && view && (
         <>
           <form className="run-form" onSubmit={(e) => { e.preventDefault(); void readGoal(); }}>
@@ -170,10 +173,10 @@ export function RunPanel() {
                       {project.config.environments.map((e) => <option key={e.id} value={e.id}>{e.label}</option>)}
                     </Select>
                   </Field>
-                  {mapping ? <Field label="Pages to open, at most"><Input type="number" min={1} max={200} value={form.maxPages} onChange={(e) => change({ maxPages: e.target.value })} /></Field>
+                  {records ? null : mapping ? <Field label="Pages to open, at most"><Input type="number" min={1} max={200} value={form.maxPages} onChange={(e) => change({ maxPages: e.target.value })} /></Field>
                     : <Field label="Seconds per page"><Input type="number" min={1} max={15} value={form.seconds} onChange={(e) => change({ seconds: e.target.value })} /></Field>}
                 </div>
-                {(project.config.roles.length > 0 || form.roleId) && (
+                {!records && (project.config.roles.length > 0 || form.roleId) && (
                   <Field label="Test role" hint="With a role, the run stops when another account is signed in. Set up in Settings, Projects.">
                     <Select value={form.roleId} onChange={(e) => change({ roleId: e.target.value })}>
                       <option value="">None</option>
@@ -182,8 +185,9 @@ export function RunPanel() {
                     </Select>
                   </Field>
                 )}
-                <Field label={mapping ? 'Start pages' : 'Pages to check'} hint={`One address per line. Empty: ${environment.sites[0]!.origin}/`}><TextArea rows={2} value={form.pages} onChange={(e) => change({ pages: e.target.value })} /></Field>
-                {mapping ? (
+                {!records && <Field label={mapping ? 'Start pages' : 'Pages to check'} hint={`One address per line. Empty: ${environment.sites[0]!.origin}/`}><TextArea rows={2} value={form.pages} onChange={(e) => change({ pages: e.target.value })} /></Field>}
+                {form.capability === 'job_shortlist' && <JobOptions value={form.job} onChange={(p) => change({ job: { ...form.job, ...p } })} />}
+                {records ? null : mapping ? (
                   <>
                     <Field label="Links from a start page, at most"><Input type="number" min={0} max={10} value={form.maxDepth} onChange={(e) => change({ maxDepth: e.target.value })} /></Field>
                     <Field label="Critical routes" hint="One per line, for example /pricing or /products/*. Opened first."><TextArea rows={2} value={form.critical} onChange={(e) => change({ critical: e.target.value })} /></Field>
@@ -222,22 +226,24 @@ export function RunPanel() {
         <div className="memory-record" data-testid="capability-review" ref={reviewRef} tabIndex={-1} aria-label="Plan to approve">
           <strong>{review.preview.projectName}: {review.preview.environment.label} ({review.preview.environment.kind})</strong>
           <ul className="small">
+            {review.source && <li>Works on: {review.source}</li>}
             {review.plan.steps.map((s) => <li key={s}>{s}</li>)}
             <li>Kept on this device: {review.plan.localDrafts.join(', ')}</li>
             <li>Sent or published: {review.plan.externalWrites.join(', ') || 'nothing'}</li>
           </ul>
-          <RunScope p={review.preview} />
-          <div className="small">{background ? 'Runs in background tabs of its own.' : `Runs in the active tab: ${tab?.title || tab?.url || 'none'}. Keep it in front, or parts of the page cannot be checked.`}</div>
+          {/* Pages, limits and roles say nothing about a run that opens no page. */}
+          {review.source === undefined && <RunScope p={review.preview} />}
+          {review.source === undefined && <div className="small">{background ? 'Runs in background tabs of its own.' : `Runs in the active tab: ${tab?.title || tab?.url || 'none'}. Keep it in front, or parts of the page cannot be checked.`}</div>}
           <div className="row end">
-            <Button size="sm" variant="primary" disabled={busy || tab?.id === undefined} onClick={() => tab?.id !== undefined && void start(review, tab.id)}>{background ? 'Approve and start in background tabs' : 'Approve and start in the active tab'}</Button>
+            <Button size="sm" variant="primary" disabled={busy || (review.source === undefined && tab?.id === undefined)} onClick={() => void start(review, review.source === undefined ? tab?.id : undefined)}>{review.source !== undefined ? 'Approve and start' : background ? 'Approve and start in background tabs' : 'Approve and start in the active tab'}</Button>
           </div>
         </div>
       )}
-      {past[0] && <RunView key={past[0].planId} run={past[0]} onChange={showRun} onError={setError} onAgain={again} onReport={() => setPage('qa')} />}
+      {past[0] && <RunView key={past[0].planId} run={past[0]} onChange={showRun} onError={setError} onAgain={again} onOpen={setPage} />}
       {past.length > 1 && (
         <details>
           <summary>Earlier runs ({past.length - 1})</summary>
-          {past.slice(1).map((r) => <RunView key={r.planId} run={r} onChange={showRun} onError={setError} onAgain={again} onReport={() => setPage('qa')} />)}
+          {past.slice(1).map((r) => <RunView key={r.planId} run={r} onChange={showRun} onError={setError} onAgain={again} onOpen={setPage} />)}
         </details>
       )}
     </Card>

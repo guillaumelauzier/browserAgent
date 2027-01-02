@@ -6,13 +6,15 @@ import { identityText } from '../qa/findings/fingerprint';
 import type { ItemRecord, RunRecord } from '../recovery';
 import { READ_LIMITS } from '../scheduling/types';
 import type { RunMeta } from './store';
-import { CAPABILITY_LABELS, type CapabilityRunView, type FindingView, type ItemView, type RunChanges, type RunViewStatus } from './types';
+import { CAPABILITY_LABELS, type CapabilityRunView, type FindingView, type ItemView, type RecordCount, type RunChanges, type RunViewStatus } from './types';
 
 /** Stored as the result of one item. */
 export interface ItemResult {
   observations: RedactedObservation[];
   leftOut: number;
   coverage?: CoverageItem[];
+  /** Work on records. */
+  counts?: RecordCount[];
 }
 export interface StoredRun {
   run: RunRecord;
@@ -94,7 +96,7 @@ export async function runView(meta: RunMeta, stored: StoredRun | undefined, item
     planId: meta.planId, capability: meta.capability, label: CAPABILITY_LABELS[meta.capability],
     projectId: meta.projectId, projectName: meta.projectName, environmentId: meta.environmentId, environmentLabel: meta.environmentLabel, ...(meta.roleId !== undefined && { roleId: meta.roleId }),
     status, ...(message && { message }),
-    items: items.length ? items.map(itemView) : meta.startUrls.map((url, i) => ({ id: `page-${i + 1}`, url, state: 'waiting' })),
+    items: items.length ? items.map(itemView) : (meta.source ? meta.startUrls.slice(0, 1) : meta.startUrls).map((url, i) => ({ id: `page-${i + 1}`, url, state: 'waiting' })),
     // Just after the last page the time is not saved yet; it ended with that page.
     activeMs: meta.activeMs + (meta.activeSince !== undefined ? Math.max(0, (ended ? (stored?.run.updatedAt ?? now) : now) - meta.activeSince) : 0),
     ...(!ended && { remainingMs: Math.round((left / (meta.background ? Math.max(1, Math.min(left, READ_LIMITS.perOrigin)) : 1)) * each) }),
@@ -104,4 +106,11 @@ export async function runView(meta: RunMeta, stored: StoredRun | undefined, item
     leftOut, ...(changes && { changes }), ...(meta.report && { report: meta.report }),
     startedAt: meta.startedAt!, ...(meta.endedAt !== undefined && { endedAt: meta.endedAt }),
   };
+}
+
+/** What a run on records prepared, next to the numbers of the run before. */
+export function preparedView(source: string, items: readonly ItemRecord[], before: readonly ItemRecord[] = []): NonNullable<CapabilityRunView['prepared']> {
+  const of = (list: readonly ItemRecord[]) => list.flatMap((i) => (i.state === 'confirmed' ? ((i.result as ItemResult | undefined)?.counts ?? []) : []));
+  const old = new Map(of(before).map((c) => [c.label, c.count]));
+  return { source, counts: of(items).map((c) => ({ ...c, ...(old.has(c.label) && { before: old.get(c.label)! }) })) };
 }

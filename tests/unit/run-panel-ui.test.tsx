@@ -7,6 +7,8 @@ import { routeProject } from '../../src/background/projectRoutes';
 import type { CapabilityRequest } from '../../src/shared/types/capabilityMessages';
 import type { BackgroundEvent } from '../../src/shared/types/messages';
 import type { ProjectRequest } from '../../src/shared/types/projectMessages';
+import { crmReview, type CrmReviewPort } from '../../src/capabilities/crmReview';
+import { AgentError } from '../../src/shared/types/results';
 import { world, type World } from '../capabilityFixtures';
 
 let w: World;
@@ -180,6 +182,46 @@ describe('RunPanel', () => {
     expect(host.textContent).toContain('CRM review: Not available in this version.');
     expect(button('Review the plan')!.disabled).toBe(true);
     expect(host.textContent).not.toContain('Pages to check');
+  });
+
+  it('prepares a CRM review without a tab, shows its numbers and leads to the CRM panel', async () => {
+    const view = { selectionKey: 'sheet-1', config: { sheet: { sheetTitle: 'Contacts' } }, queue: [{}, {}], counts: { pending: 2 }, jobs: [] };
+    let fail = false;
+    const port = {
+      view: async () => view,
+      importQueue: async () => {
+        if (fail) throw new AgentError('INVALID_STATE', 'Map a profile or CRM ID column.', false);
+        return { view, added: 1, kept: 1, issues: [] };
+      },
+      preview: async () => ({ sheetKey: 'sheet-1', plans: [], issues: [], appends: [] }),
+    } as unknown as CrmReviewPort;
+    w = await world({ emit: (run) => send({ type: 'capabilityRun', run }) }, [crmReview(() => port)]);
+    act(() => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(<RunPanel />));
+    await settle();
+    activeTab.tab.id = undefined as unknown as number;
+    await fill('Kind of run', 'crm_review');
+    for (const label of ['Seconds per page', 'Pages to check', 'Test role', 'Audience']) expect(host.textContent).not.toContain(label);
+    await press('Review the plan');
+    const plan = review()!.textContent!;
+    for (const part of ['Works on: worksheet “Contacts”', 'Approves nothing', 'Sent or published: nothing']) expect(plan).toContain(part);
+    for (const part of ['active tab', 'Start pages']) expect(plan).not.toContain(part);
+    await press('Approve and start');
+    await waitForRun('Finished');
+    const run = () => host.querySelector('[data-testid=capability-run]')!.textContent!;
+    expect(run()).toContain('Nothing was approved or written');
+    expect(run()).toContain('Contacts in the queue: 2');
+    for (const part of ['pages done', 'No problems found', 'Pages (']) expect(run()).not.toContain(part);
+    opened.length = 0;
+    await press('Open the CRM review');
+    expect(opened).toEqual(['crm']);
+
+    fail = true;
+    await press('Review it again');
+    await press('Approve and start');
+    await waitForRun('Nothing was prepared. Map a profile or CRM ID column.');
+    expect(host.querySelector('[data-testid=capability-run]')!.textContent).not.toContain('Open the CRM review');
   });
 
   it('takes the plan away after any change, and after another project is chosen', async () => {
