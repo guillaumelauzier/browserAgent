@@ -78,7 +78,7 @@ export class DrivePublicationVerifier implements PublicationVerifier {
   constructor(
     /** `listFolderPaged` (DriveClient has it) lets a cut-off folder listing fail closed (#37). */
     private readonly meta: Pick<DriveClient, 'fileMeta' | 'listFolder'> & Partial<Pick<DriveClient, 'listFolderPaged'>>,
-    private readonly content?: Partial<Pick<DriveClient, 'readText' | 'fileMeta'>>,
+    private readonly content?: Partial<Pick<DriveClient, 'readText' | 'readMarkdown' | 'fileMeta'>>,
   ) {}
 
   async checkFolder(folderId: string, requireContent = false): Promise<FolderCheck> {
@@ -179,6 +179,7 @@ export class DrivePublicationVerifier implements PublicationVerifier {
         if (!content?.readText) throw new AgentError('AUTH_REQUIRED', 'Document content checks are not set up.');
         return content.readText(f);
       },
+      ...(content?.readMarkdown && { readMarkdown: (f: Pick<DriveFileMeta, 'id' | 'mimeType'>) => content.readMarkdown!(f) }),
     };
   }
 

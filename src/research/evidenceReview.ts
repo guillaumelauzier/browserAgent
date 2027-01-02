@@ -150,7 +150,8 @@ function statementsOf(doc: ReviewDocument): { statements: Statement[]; truncated
     for (const s of sentences(l.replace(/^\s*(?:>\s*)*(?:[-*\u2022]\s+|\d{1,3}[.)]\s+)?/, ''))) {
       if (s.length > MAX_SENTENCE) continue;
       const urls = [...(s.match(URL_RE) ?? []), ...[...s.matchAll(REFERENCE_MARK)].flatMap((m) => numbered.get(Number(m[1])) ?? [])].flatMap((u) => usable(u) ?? []);
-      const words = s.replace(/\]\(https?:\/\/[^)\s]*\)/g, ']').replace(URL_RE, '').replace(REFERENCE_MARK, '').replace(/[*_`]+/g, '').replace(/\[([^\]]*)\]/g, '$1').replace(/\(\s*\)/g, '').replace(/\s+(?=[.,;:!?)])/g, '').replace(/\s+/g, ' ').trim();
+      // "([title](address))" is a citation, not part of the statement.
+      const words = s.replace(/\(\s*(?:\[[^\]]*\]\(https?:\/\/[^)\s]*\)[\s,;]*)+\)/g, '').replace(/\]\(https?:\/\/[^)\s]*\)/g, ']').replace(URL_RE, '').replace(REFERENCE_MARK, '').replace(/[*_`]+/g, '').replace(/\[([^\]]*)\]/g, '$1').replace(/\(\s*\)/g, '').replace(/\s+(?=[.,;:!?)])/g, '').replace(/\s+/g, ' ').trim();
       if (words.length < REVIEW_LIMITS.minClaimChars || words.length > REVIEW_LIMITS.maxClaimChars || words.endsWith('?') || words.endsWith(':')) continue;
       statements.push({ text: words, documentId: doc.id, researcher: doc.researcher, urls: [...new Set(urls)], plain: !urls.length && !figuresOf(words).length && !NEGATION.test(words) });
     }

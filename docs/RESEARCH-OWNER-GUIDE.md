@@ -208,6 +208,8 @@ The researcher's card (and the **Researcher pool** card) shows the hold, what to
 
 The hold keeps the file and folder IDs on this device only. The dashboard, timeline and notifications show names only.
 
+**Compare the documents of a wave (optional).** On the **Evidence check** card, select **Compare the latest documents**. The extension reads the verified documents of the latest wave and lists possible contradictions, figures with one source or none, and suggested follow-up questions. To use a question, copy it and send it yourself in the coordinator conversation between waves; the loop does not send it. The comparison needs the Drive permission to read documents. It finds passages to check, not which one is right ([rules and limits](RESEARCH-QUALITY.md#7-automatic-comparison-of-answers)).
+
 ### 9a. Control centre, alerts, Pause all and Emergency stop
 
 Status: **fixture-certified, live NOT executed.** Unit, integration and end-to-end tests use synthetic loops and the local mock chat pages only.

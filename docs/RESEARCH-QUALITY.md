@@ -1,6 +1,6 @@
 # Research quality and provenance standard (#62)
 
-Status: the provenance, deduplication and claim-support rules below are implemented as pure functions in [`src/research/quality.ts`](../src/research/quality.ts) and tested with synthetic fixtures ([`tests/fixtures/research-quality`](../tests/fixtures/research-quality), [`tests/unit/research-quality.test.ts`](../tests/unit/research-quality.test.ts)). The automatic comparison in [section 7](#7-automatic-comparison-of-answers) applies the canonical identity and the claim statuses to real answers: it is in the report and in the coordinator hand-off of API and manual research projects. It does not read sources again. Related: #7 (source verification), #37 (receipts and content checks), #38 (register reconciliation), [receipt schema](schemas/receipt.v1.json).
+Status: the provenance, deduplication and claim-support rules below are implemented as pure functions in [`src/research/quality.ts`](../src/research/quality.ts) and tested with synthetic fixtures ([`tests/fixtures/research-quality`](../tests/fixtures/research-quality), [`tests/unit/research-quality.test.ts`](../tests/unit/research-quality.test.ts)). The automatic comparison in [section 7](#7-automatic-comparison-of-answers) applies the canonical identity and the claim statuses to real answers: it is in the report and in the coordinator hand-off of API and manual research projects. The same comparison is offered for the documents of a ChatGPT research loop. It does not read sources again. Related: #7 (source verification), #37 (receipts and content checks), #38 (register reconciliation), [receipt schema](schemas/receipt.v1.json).
 
 ## 1. Delivery is not accuracy
 
@@ -95,6 +95,7 @@ Deterministic rules, applied in order (`assessClaim`):
 Where it appears:
 
 - **Report**: "Evidence check" with counts, up to 20 open points, up to 10 follow-up questions, and links in the summary that no researcher returned.
+- **ChatGPT research loop**: the **Evidence check** card, only when the owner selects **Compare the latest documents** ([`waveReview.ts`](../src/research/loop/waveReview.ts)). It reads the verified documents of the newest wave, read-only, and shows the result. Nothing is stored or sent, and no gate, prompt or "Next" depends on it. Google Docs are read as Markdown, because plain text drops the addresses behind linked words; if Google refuses that format, plain text is read. A document that was moved, deleted or only confirmed by the owner is not read.
 - **Coordinator hand-off**: up to 10 open points in their own block, with every `<` escaped. In the last round the coordinator is told to resolve them or name them as open. Nothing is added when there is no open point.
 
 Limits: English wording only; other languages are compared by figures and links, and denials are not recognised. A sentence with two or more figures is not compared with others. Paraphrases with different words are missed. Two researchers who copied the same source look like two researchers but count as one site. At most 400 statements and 400,000 characters for each answer are compared, and the report says when something was left out.

@@ -1,3 +1,4 @@
+import { reviewableRound, reviewWave, type WaveReview } from './waveReview';
 import { awaitingImportedDispatch, canRetryFirstExactRead, firstReplyImportProblem, previewReply, type ReplyImport } from './replyImport';
 import { poolLaunchProblem, requiredResearcherIds, proposalProblem, poolBriefing, launchIntentProblem, type PoolLaunchInput } from './poolLaunch';
 import { AgentError, toActionError } from '../../shared/types/results';
@@ -988,6 +989,27 @@ export class ResearchLoopEngine {
       await this.event(p, 'info', `Asking ${SESSION_LABEL[a.agent]} to publish ${a.researchId}.`, { session: a.agent, assignmentId: a.id });
       return this.step(p);
     });
+  }
+
+  /**
+   * Compares the newest wave's verified documents (#62, ./waveReview.ts).
+   * Read-only and outside the step lock: it changes no record, and no gate
+   * or message depends on the result.
+   */
+  async reviewWave(id: string): Promise<WaveReview> {
+    const detail = await this.d.repo.detail(id);
+    if (!detail) throw new AgentError('NOT_FOUND', 'Research loop not found.');
+    const p = detail.project;
+    const round = reviewableRound(detail);
+    if (!round) throw new AgentError('INVALID_STATE', 'No wave has a verified document yet.');
+    if (p.orchestration) {
+      const held = await this.accountHold(p, p.orchestration.registryProjectId);
+      if (held) throw new AgentError('AUTH_REQUIRED', held === 'busy' ? 'Google account verification is busy. Try again shortly.' : held);
+    }
+    const port = p.orchestration ? this.orch().drive : this.recheckPort();
+    if (!port) throw new AgentError('AUTH_REQUIRED', 'Connect Google Drive so the documents can be read.');
+    const pool = p.orchestration ? await this.pool(p) : undefined;
+    return reviewWave(detail, round, { port, now: () => this.now(), label: (a) => pool?.researchers.find((r) => r.id === a.v2?.agentId)?.label });
   }
 
   /** Read-only Drive recheck. An explicit Resume is required to release a held loop. */

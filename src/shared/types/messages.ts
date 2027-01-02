@@ -24,6 +24,7 @@ import type { PromptActivation, PromptCreateResult, PromptLibraryView } from '..
 import type { LoopAgent, LoopCommand, LoopCommandAck, LoopConfigInput, LoopProject, LoopProjectView, LoopSessionKey, LoopStatus } from '../../research/loop/types';
 import type { RolloverView } from '../../research/loop/rolloverFlow';
 import type { ExactOwnerAction } from '../../research/loop/exactLoop';
+import type { WaveReview } from '../../research/loop/waveReview';
 import type { LoopOverview } from '../../research/loop/overview';
 import type { OwnerAlertPrefs } from '../../research/loop/ownerAlerts';
 import type { OpenSessionsPlan, SessionTabLimits, SessionTabPreferences, SessionTabScope } from '../../research/loop/SessionTabPlan';
@@ -215,6 +216,7 @@ export type UiRequest =
   | { type: 'loopResolveUncertain'; turnId: string; sent: boolean }
   | { type: 'loopRequestPublication'; assignmentId: string }
   | { type: 'loopVerifyDrive'; id: string }
+  | { type: 'loopReviewWave'; id: string }
   | { type: 'loopAttest'; assignmentId: string; url: string }
   /** Exact mode: the owner settles one held assignment (see research/loop/exactLoop.ts ExactOwnerAction). */
   | { type: 'loopExactResolve'; assignmentId: string; action: ExactOwnerAction }
@@ -482,6 +484,7 @@ export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap, Qa
   loopResolveUncertain: LoopProject;
   loopRequestPublication: LoopProject;
   loopVerifyDrive: LoopProject;
+  loopReviewWave: WaveReview;
   loopAttest: LoopProject;
   loopExactResolve: LoopProject;
   loopOpenSession: true;
