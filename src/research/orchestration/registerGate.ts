@@ -24,6 +24,7 @@
  * Missing, duplicate, conflicting or stale rows, removed history, schema
  * errors and access denial all close the gate. The sheet is only read.
  */
+import { temporaryReadFailure } from '../loop/readOutage';
 import type { DriveFileMeta } from '../../integrations/google-drive/DriveClient';
 import { AgentError, toActionError } from '../../shared/types/results';
 import { isRecord, jsonCandidates } from '../delegation';
@@ -76,6 +77,8 @@ export interface GateProblem {
   assignmentId?: string;
   fileId?: string;
   row?: number;
+  /** Google did not answer the read behind this problem; it may work again by itself (../loop/readOutage.ts). */
+  temporary?: true;
 }
 
 export interface GateResult {
@@ -355,7 +358,7 @@ function readProblem(e: unknown): GateProblem {
   if (err.code === 'AUTH_REQUIRED' || err.code === 'NOT_FOUND' || status === 403 || status === 404) {
     return { kind: 'access_denied', message: 'The master register cannot be read with this Google account (sign-in, permission or not found). "Next" stays blocked.' };
   }
-  return { kind: 'access_denied', message: `The master register could not be read: ${err.message}. "Next" stays blocked.` };
+  return { kind: 'access_denied', message: `The master register could not be read: ${err.message.replace(/\.$/, '')}. "Next" stays blocked.`, ...(temporaryReadFailure(err) && { temporary: true }) };
 }
 
 export interface RunRegisterGateInput extends Omit<RegisterGateInput, 'register' | 'recheckProblems' | 'library'> {
@@ -381,13 +384,18 @@ export async function runRegisterGate(input: RunRegisterGateInput): Promise<Gate
     register = { error: readProblem(e) };
   }
   const recheckProblems: Record<string, string> = {};
+  /** Files whose re-check or folder chain Google did not answer: their problems are temporary, never a pass. */
+  const unanswered = new Set<string>();
   let library: RegisterGateInput['library'];
   if (drivePort) {
     for (const r of input.receipts) {
       // Another project's receipt is refused by the evaluation; its file is not this project's to read.
       if (r.projectId !== input.projectId) continue;
       const c = await recheckReceipt(r, drivePort, { libraryFolderIds: drive.libraryFolderIds });
-      if (c.status !== 'valid') recheckProblems[r.fileId] = `The verified file for ${r.assignmentId} ${c.status === 'inaccessible' ? 'can no longer be read' : `was ${c.status}`}: ${c.message}`;
+      if (c.status === 'valid') continue;
+      const temporary = c.status === 'inaccessible' && c.temporary;
+      if (temporary) unanswered.add(r.fileId);
+      recheckProblems[r.fileId] = `The verified file for ${r.assignmentId} ${temporary ? 'could not be read just now' : c.status === 'inaccessible' ? 'can no longer be read' : `was ${c.status}`}: ${c.message}`;
     }
     if (drive.libraryFolderIds.length && 'values' in register) {
       const parsed = parseRegister(register.values);
@@ -419,5 +427,8 @@ export async function runRegisterGate(input: RunRegisterGateInput): Promise<Gate
       library = { folderIds: drive.libraryFolderIds, ancestry };
     }
   }
-  return evaluateRegisterGate({ ...rest, register, ...(Object.keys(recheckProblems).length && { recheckProblems }), ...(library && { library }) });
+  const gate = evaluateRegisterGate({ ...rest, register, ...(Object.keys(recheckProblems).length && { recheckProblems }), ...(library && { library }) });
+  if (!unanswered.size) return gate;
+  // Only the problem that the unanswered read itself caused is temporary.
+  return { ...gate, problems: gate.problems.map((p) => (p.fileId && unanswered.has(p.fileId) && p.message === recheckProblems[p.fileId] ? { ...p, temporary: true as const } : p)) };
 }

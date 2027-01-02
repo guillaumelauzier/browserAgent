@@ -7,6 +7,7 @@
  * document in Drive itself, and only then sends "Next" to the coordinator.
  */
 
+import type { ReadOutage } from './readOutage';
 import type { ConfirmationPolicy } from './confirmationPolicy';
 import type { ConfirmationLedgerEntry } from './dispatch';
 import type { OpsView } from './opsView';
@@ -180,6 +181,8 @@ export interface LoopProject {
   corrections: number;
   /** Why the loop waits for the user, when it is not an assignment's own state. */
   blockedReason?: string;
+  /** Google reads for a gate keep failing: read again at `nextAt`; the owner is asked when it lasts (./readOutage.ts). */
+  readOutage?: ReadOutage;
   /**
    * When the owner's stop was requested (#265). Written with the next save
    * after the request, even by a step that was already running, so a restart
@@ -713,7 +716,7 @@ export interface LoopAssignment {
   /** M03: the owner moved a misplaced file into the authorized folder and the recheck passed. */
   reconciled?: Reconciliation;
   /** Drive checks made so far and when the next one is due. */
-  verification: { attempts: number; lastAt?: number; nextAt?: number; lastMessage?: string; startedAt?: number };
+  verification: { attempts: number; lastAt?: number; nextAt?: number; lastMessage?: string; startedAt?: number; readOutage?: ReadOutage };
   error?: string;
   createdAt: number;
   submittedAt?: number;

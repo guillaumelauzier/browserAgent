@@ -4,6 +4,7 @@ import { AgentError, toActionError } from '../../shared/types/results';
 import { fingerprint, listFolderComplete, normalizedTextFingerprint, revisionKey, type DriveReadPort } from '../orchestration/deliveryReceipt';
 import { parseDriveFileId } from './identity';
 import { driveAccessDiagnostic } from './driveAccessDiagnostic';
+import { temporaryReadFailure } from './readOutage';
 import { SESSION_LABEL, type DriveVerificationSettings, type LoopAssignment, type PublicationReport, type VerifiedArtifact } from './types';
 
 export type FolderCheck = { ok: true; name: string } | { ok: false; reason: 'auth' | 'missing' | 'denied' | 'not_folder' | 'error'; message: string };
@@ -16,7 +17,7 @@ export type VerifyResult =
   | { status: 'ambiguous'; message: string; candidates: { id: string; name: string }[] }
   /** A document was found but does not qualify (old, wrong folder, empty, trashed…). */
   | { status: 'rejected'; message: string }
-  | { status: 'error'; message: string; auth: boolean };
+  | { status: 'error'; message: string; auth: boolean; temporary?: true };
 
 export interface VerifyInput {
   assignment: Pick<LoopAssignment, 'agent' | 'researchId' | 'expectedFile' | 'driveFolderId'>;
@@ -166,7 +167,7 @@ export class DrivePublicationVerifier implements PublicationVerifier {
       };
     } catch (e) {
       const c = classify(e, 'Google Drive');
-      return { status: 'error', message: c.message, auth: c.reason === 'auth' };
+      return { status: 'error', message: c.message, auth: c.reason === 'auth', ...(c.temporary && { temporary: true }) };
     }
   }
 
@@ -198,7 +199,7 @@ export class DrivePublicationVerifier implements PublicationVerifier {
   }
 }
 
-function classify(e: unknown, what: string): { reason: 'auth' | 'missing' | 'denied' | 'error'; message: string } {
+function classify(e: unknown, what: string): { reason: 'auth' | 'missing' | 'denied' | 'error'; message: string; temporary?: true } {
   const err = e instanceof AgentError ? e : toActionError(e);
-  return driveAccessDiagnostic(err.code, err.details, what);
+  return { ...driveAccessDiagnostic(err.code, err.details, what), ...(temporaryReadFailure(err) && { temporary: true }) };
 }

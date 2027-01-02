@@ -209,6 +209,24 @@ Fixture wall times on a 4-core Linux container, three runs: min to max. They are
 - Grouping is cosmetic. If Chrome refuses every join attempt (3 tries over about 0.75 s), the tabs stay ungrouped until the one-minute retry or the next open succeeds (QA-BUG-196-D); they are never put in a second group.
 - Chrome behaviour is modelled, not observed. The live behaviour is for the owner pilot ([owner guide](RESEARCH-OWNER-GUIDE.md#part-2-authorized-live-pilot)).
 
+## Three waves under injected faults (1, 3 and 5 projects)
+
+FIXTURE only. Live: NOT EXECUTED. Tests: [`multi-project-waves-faults.test.ts`](../tests/integration/multi-project-waves-faults.test.ts), [`research-loop-read-outage.test.ts`](../tests/integration/research-loop-read-outage.test.ts), [`loop-read-outage.test.ts`](../tests/unit/loop-read-outage.test.ts).
+
+A seeded schedule disturbs three consecutive waves of 1, 3 and 5 target projects (9, 27 and 45 tabs). The oracles read the fake pages, Drive and register, and keep their own record of who wrote each document.
+
+| Injected | Required and observed |
+|---|---|
+| 8% of Drive and register reads fail (HTTP 503 or no connection) | No project stops for the owner. Before this change the same faults stopped one project 23 times and three projects 71 times. |
+| Tabs closed, also while an answer streams; worker restarts at any step | 0 duplicate submissions: each researcher gets exactly three prompts |
+| Answers finish slowly and out of order | 0 misattributed prompts or receipts |
+| One document in three appears 10 to 100 s after the researcher reports it | 0 false completions: "Next" goes out only when the project's documents and register rows exist |
+| Google down for 3 minutes before dispatch, while documents are checked, or at the register gate (linked pool and exact mode) | The loop waits and finishes without the owner |
+| Google down for 30 minutes | The owner is asked once; **Resume** finishes with nothing sent twice |
+| Access denied | Stops at once |
+
+**Found and fixed.** A read that failed for more than about 1.5 seconds stopped the whole project until **Resume**. A parent folder that could not be read for a moment made a correctly placed document look misplaced. The unlinked two-agent loop's "Next" gate still stops on the first failed read.
+
 ## Live certification runbook (owner-authorized only)
 
 NOT EXECUTED. For more than one project (1, 3 and 5 target projects, tabs-only first, fault drills), use the [multi-project live certification checklist](LIVE-CERTIFICATION-CHECKLIST.md). Record the results in the [results template](LIVE-CERTIFICATION-RESULTS-TEMPLATE.md). The detailed, step-by-step pilot (stages 1 + 1 + 1 and 1 + 4 + 4, stop conditions, sanitized evidence) is in the [owner guide](RESEARCH-OWNER-GUIDE.md#part-2-authorized-live-pilot). Summary: before running it, the owner must approve all of the following, and the results must be recorded in issue #42:
