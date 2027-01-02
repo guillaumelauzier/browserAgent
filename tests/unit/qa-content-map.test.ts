@@ -56,6 +56,19 @@ describe('what is read', () => {
     expect(map.items.slice(1).map((i) => i.leadsSomewhere)).toEqual([false, true, false, undefined, undefined, false, true]);
   });
 
+  it('resolves native fragments using the actual destination and accepts only legitimate legacy targets', async () => {
+    const map = await body('<h1 id="ready">Title</h1><a name="legacy"></a><input name="unrelated"><a class="btn" href="#legacy">Legacy</a><a class="btn" href="#unrelated">Wrong kind</a><a class="btn" href="#ready:~:text=Title">Text fragment</a><a class="btn" href="#TOP">Top</a><a class="btn" href="#%2Fclient">Router</a>');
+    expect(['Legacy', 'Wrong kind', 'Text fragment', 'Top', 'Router'].map((quote) => item(map, quote).leadsSomewhere)).toEqual([true, false, undefined, true, undefined]);
+    const help = await mapOf('<html lang="en"><head><base href="https://guide.example.test/help"></head><body><a class="btn" href="#help">Read help</a></body></html>');
+    expect(item(help, 'Read help').leadsSomewhere).toBe(true);
+  });
+
+  it('does not count missing label references or placeholders as field labels', async () => {
+    const map = await body('<p id="good" hidden>Reference label</p><input aria-labelledby="no-such-id" placeholder="Placeholder"><input aria-labelledby="good">');
+    expect(item(map, 'Placeholder').field?.labelled).toBe(false);
+    expect(item(map, 'Reference label').field?.labelled).toBe(true);
+  });
+
   it('keeps the exact words, cuts long text and masks private data', async () => {
     const map = await body(`<p>Café ½ price™ … “quoted”</p><p>Write to jo@example.com today</p><p>${'long words '.repeat(100)}</p>`);
     expect(map.items[0]!.quote).toBe('Café ½ price™ … “quoted”');

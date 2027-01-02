@@ -203,10 +203,10 @@ function answersFor(page: ReturnType<typeof outline>, lead: readonly ContentItem
   const task: Answer = !main
     ? none('task', 'no call to action was found.')
     : main.leadsSomewhere === false
-      ? { question: 'task', verdict: 'no', statement: 'The main action is a link without a destination address.', cites: [main.id] }
+      ? { question: 'task', verdict: 'no', statement: 'The main link has no usable native destination. Scripted behavior and task completion need a separate check.', cites: [main.id] }
       : friction.length
-        ? { question: 'task', verdict: 'partly', statement: 'There is a main action, but the form asks for more than it explains. The task itself was not tried.', cites: ids([main, ...friction]) }
-        : { question: 'task', verdict: 'yes', statement: 'There is a main action and no obstacle was found on this page. The task itself was not tried.', cites: [main.id] };
+        ? { question: 'task', verdict: 'partly', statement: 'The form asks for more than it explains. Task completion needs a separate check.', cites: ids([main, ...friction]) }
+        : { question: 'task', verdict: 'yes', statement: 'A main action is visible and the page review found no obstacle. Task completion needs a separate check.', cites: [main.id] };
   return [offer, relevance, evidence, task];
 }
 

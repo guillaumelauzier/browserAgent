@@ -54,6 +54,7 @@ const RULES = {
   'captions-available': { title: 'Video has no captions', failure: 'The video has no working captions', expected: 'The video offers captions or subtitles', severity: 'high', why: 'People who cannot hear the video miss its content', accessibility: true },
   'stays-still': { title: 'Movement ignores reduced motion', failure: 'The component keeps moving although reduced motion is preferred', expected: 'Nothing keeps moving when reduced motion is preferred', severity: 'medium', why: 'Movement can make people unwell', accessibility: true },
   'files-load': { title: 'Page files are missing', failure: 'A file the page needs did not load', expected: 'Every script, style and other page file loads', severity: 'high', why: 'Parts of the page may not work' },
+  'review-request-error': { title: 'Review HTTP errors from page requests', failure: 'A fetch or XHR request returned an HTTP error', expected: 'Requests needed by the journey return the expected response', severity: 'medium', why: 'A failed request may interrupt the journey' },
   'no-uncaught-errors': { title: 'Script errors are not caught', failure: 'A script error is not caught', expected: 'No uncaught script error', severity: 'medium', why: 'The script stops at the error' },
 } as const satisfies Record<string, Rule>;
 type RuleName = keyof typeof RULES;
@@ -219,6 +220,10 @@ export function sampleObservations(sample: RuntimeSample, targets: readonly Runt
     emit(`${ctx.area}-fonts`, 'font-loads', brokenFonts.length ? fail(`Did not load: ${listed(brokenFonts.map((f) => f.family))}.`) : loading ? unknown('A font was still loading when the check ended.') : pass('Every font the page used has loaded.'));
   }
   emit(ctx.area, 'files-load', filesOutcome(sample));
+  if (sample.requestErrors?.length) {
+    const requests = sample.requestErrors.map(({ asset, status }) => `${assetName(asset)} returned HTTP ${status}`);
+    emit(ctx.area, 'review-request-error', guess(`${listed(requests)}. Check whether these responses were expected and whether the intended journey works.`));
+  }
   if (sample.sources.some((s) => s.source === 'page-errors' && s.supported)) {
     const errors = sample.errors.map((e) => `${e.type}${e.file ? ` in ${e.file}, line ${e.line}` : ''}: ${e.message}`);
     const dropped = sample.sources.find((s) => s.source === 'page-errors')?.dropped;
