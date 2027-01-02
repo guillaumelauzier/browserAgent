@@ -91,6 +91,8 @@ export interface ExecuteOptions {
   projectRun?: ProjectRunRef;
   /** Snapshots only (#346): the page may answer from the observation it holds for this scope, once checked (SnapshotOptions.reuse). */
   observation?: { scope: string; waitMs?: number };
+  /** Private, owner-reviewed page capture at this exact address. */
+  companyEvidenceAt?: string;
   /**
    * The action handles candidate data (#363): the timeline, the audit log and
    * the log keep what was done and where, never an answer or page content. The
@@ -273,7 +275,7 @@ export class BrowserController {
           throw new AgentError('POLICY_BLOCKED', d.reasons.join(' '), false, { reasons: d.reasons });
         }
       };
-      const out = await this.perform(action, tab, target, timeoutMs, settings, recheck, frame, opts.observation);
+      const out = await this.perform(action, tab, target, timeoutMs, settings, recheck, frame, opts.observation, opts.initiator === 'user' && opts.confidential ? opts.companyEvidenceAt : undefined);
       // 5b. A page load that ended on a manual-only site (a redirect, e.g.
       //     through lnkd.in): stop, report it, and return nothing of the page
       //     (not even its title). Later reads of the tab are blocked by policy.
@@ -375,6 +377,7 @@ export class BrowserController {
     recheck: (now: TabInfo) => void,
     frame?: FrameTarget & { url: string },
     observation?: ExecuteOptions['observation'],
+    companyEvidenceAt?: string,
   ): Promise<{ verification: Verification; result?: unknown; target?: ResolvedElement }> {
     const { tabs, navigation, content, screenshots } = this.deps;
     const navTimeout = action.timeoutMs ?? TIMEOUTS.navigation;
@@ -421,6 +424,11 @@ export class BrowserController {
         return { verification: NOT_APPLICABLE, result: res };
       }
       case 'inspectPage': {
+        if (companyEvidenceAt) {
+          if (tab?.url !== companyEvidenceAt) throw new AgentError('APPROVAL_STALE', 'The company page changed. Select the open page again.', false);
+          const result = await content.request(tab.id, { type: 'companyPage', expectedUrl: companyEvidenceAt }, timeoutMs);
+          return { verification: NOT_APPLICABLE, result };
+        }
         const include = action.include?.length ? [...new Set(action.include)] : DEFAULT_INSPECT_PARTS;
         const res = await content.request(tab!.id, { type: 'inspect', include, maxLinks: action.maxLinks ?? 100, maxTextLength: action.maxTextLength ?? 6_000, ...(action.mainOnly && { mainOnly: true }) }, timeoutMs);
         return { verification: NOT_APPLICABLE, result: res };

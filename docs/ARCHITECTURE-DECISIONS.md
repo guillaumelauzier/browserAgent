@@ -245,3 +245,10 @@ A native messaging host or private connector transport would reduce copy
 steps. Either needs an independent architecture review, transport identity
 and revocation checks. The local protocol lets reviewers exercise the state
 machine without increasing Chrome permissions or exposing a control endpoint.
+
+## Proposed · Dated business evidence revisions (#367–#369)
+
+- Context. A changed page or a newly imported registry edition used to leave older values eligible for current research. Importing an old edition also made it appear in earlier historical comparisons.
+- Decision. Accept optional `supersededAt` only on company website observations and optional `retrievedAt` only on registry observations. Keep both timestamps local. An attributable recapture can replace a page's prior observations. Registry comparisons keep the source date distinct from the receipt date and report contradictory editions of the same date together. An optional `businessModels` evidence set accepts recognized terms only when a source explicitly states them.
+- Compatibility. The added fields are optional in version 1. Stored observations without them retain their original date and expiry. Source links, original values and IDs remain available to the owner. Application permissions, Google scopes and the exported worksheet schema are unaffected.
+- Evidence. Workbench tests for dated refresh and registry editions, the two-tab Sheets regression, and the installed-extension Business fixture cover the behavior.

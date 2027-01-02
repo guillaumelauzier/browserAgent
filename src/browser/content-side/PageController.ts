@@ -20,6 +20,7 @@ import { verifyClick, verifyScroll, verifyState, verifyTyping } from '../verific
 import { ChatPage } from './chat/ChatPage';
 import { inspectDocument } from '../dom/pageInspection';
 import { BUILD_INFO } from '../../shared/buildInfo';
+import { captureCompanyPage } from '../../business/website/capture';
 import { detectChallenge } from '../dom/challenge';
 
 export interface PageControllerOptions {
@@ -124,6 +125,10 @@ export class PageController {
         return withTimeout(this.perform(req.action), req.timeoutMs, `${req.action.type} action`).finally(() => this.observations.clear());
       case 'extractText':
         return this.extractText(req.target, req.maxLength);
+      case 'companyPage':
+        if (this.unloading || this.doc.URL !== req.expectedUrl) throw new AgentError('APPROVAL_STALE', 'The company page changed. Select it again.', false);
+        if (detectChallenge(this.doc)?.blocking) return { status: 'challenge' };
+        return captureCompanyPage(this.doc);
       case 'inspect':
         return inspectDocument(this.doc, req);
       case 'waitFor':
