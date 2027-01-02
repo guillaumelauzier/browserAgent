@@ -81,14 +81,17 @@ describe('background read ports (#199)', () => {
     expect(await ports.sheets.getValues(SHEET, 'Register!A1:B')).toEqual([['Evidence ID', 'Assignment ID'], ['EV-001', 'A-001']]);
     const meta = await (ports.sheets as ReturnType<typeof createLoopReadPorts>['sheets'] & { getSheetMetadata(id: string): Promise<unknown> }).getSheetMetadata(SHEET);
     expect(meta).toEqual({ sheets: [{ title: 'Register', rowCount: 10 }] });
+    await ports.drive.readMarkdown!({ id: FILE, mimeType: 'application/vnd.google-apps.document' }).catch(() => undefined);
+    expect(g.requests.some((r) => r.url.includes('text%2Fmarkdown'))).toBe(true);
     // Drive token requests carry drive.readonly only (never drive.file or a write scope).
     const driveScopes = g.scopes.filter((s) => s.some((x) => x.includes('/auth/drive')));
     expect(driveScopes.length).toBeGreaterThan(0);
     for (const s of driveScopes) expect(s).toEqual([SCOPES.driveReadonly]);
     expect(g.requests.every((r) => r.method === 'GET')).toBe(true);
     // The ports expose reads only.
+    // `readMarkdown` (#62) is the same export GET as `readText`, in another format.
     // `changesFeed` (#244) is a Drive GET too (changes.getStartPageToken / changes.list), a hint only.
-    expect(Object.keys(ports.drive).sort()).toEqual(['changesFeed', 'fileMeta', 'listFolder', 'listFolderPaged', 'readText']);
+    expect(Object.keys(ports.drive).sort()).toEqual(['changesFeed', 'fileMeta', 'listFolder', 'listFolderPaged', 'readMarkdown', 'readText']);
     // `getValuesBatch` (#174) is a Sheets values:batchGet, read-only.
     expect(Object.keys(ports.sheets).sort()).toEqual(['getSheetMetadata', 'getValues', 'getValuesBatch']);
   });

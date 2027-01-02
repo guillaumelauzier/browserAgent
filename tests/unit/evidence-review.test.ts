@@ -58,6 +58,12 @@ describe('sources', () => {
     expect(r.claims[0]!.statedBy.map((x) => x.researcher)).toEqual(['R1', 'R2', 'R3']);
   });
 
+  it('does not take the title of a bracketed link for a word of the statement', () => {
+    const r = pair('The widget market was worth $4 billion in 2025 ([report](https://example.com/a), [data](https://example.com/b)).', 'The widget market was worth $6 billion in 2025 ([study](https://example.org/c)).');
+    expect(r.conflicts).toHaveLength(1);
+    expect(r.claims[0]).toMatchObject({ text: 'The widget market was worth $4 billion in 2025.', sources: ['https://example.com/a', 'https://example.com/b'] });
+  });
+
   it('follows numbered references to a source list, and to the links a platform returned', () => {
     const list = reviewEvidence({ documents: [doc('R1', 'Widget adoption reached 42% in 2025 [1][2].\n\nSources\n[1] Example report https://example.com/a\n[2]: https://example.org/b')] });
     expect(list.claims).toMatchObject([{ status: 'supported', sources: ['https://example.com/a', 'https://example.org/b'] }]);

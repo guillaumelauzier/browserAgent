@@ -39,6 +39,8 @@ export interface DriveReadPort {
    */
   listFolderPaged?(folderId: string, modifiedAfter?: Date): Promise<FolderListing>;
   readText(file: Pick<DriveFileMeta, 'id' | 'mimeType'>): Promise<string>;
+  /** Optional (#62): the same text with link addresses kept. For reading only; verification uses `readText`. */
+  readMarkdown?(file: Pick<DriveFileMeta, 'id' | 'mimeType'>): Promise<string>;
 }
 
 export const RECEIPT_SCHEMA = 1 as const;

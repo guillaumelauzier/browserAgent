@@ -19,6 +19,7 @@ import { SessionTabsPanel } from './SessionTabsPanel';
 import { classifyWizardError } from '../google/wizardModel';
 import { ReplyImportCard } from './ReplyImportCard';
 import { ExactWaveCard } from './ExactWaveCard';
+import { WaveReviewCard } from './WaveReviewCard';
 
 const E2E = import.meta.env.MODE === 'e2e';
 
@@ -479,6 +480,7 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
       </Card>
 
       {p.config.protocol === 'exact' && <ExactWaveCard view={view} busy={busy} act={act} />}
+      {assignments.some((a) => a.artifact) && <WaveReviewCard key={p.id} loopId={p.id} />}
       <PoolLinkCard project={p} {...(round && { round })} current={current} assignments={assignments} busy={busy} act={act} />
       {(p.orchestration || p.initializedAt) && <CoordinatorRolloverCard loopId={p.id} refreshKey={p.updatedAt} onChanged={load}
         {...(p.orchestration && p.config.protocol === 'exact' && {

@@ -380,10 +380,19 @@ export class DriveClient {
    * The text of a file, at most `maxChars` characters: Google Docs are exported
    * as plain text, other files are downloaded. Needs a scope that can read content.
    */
-  async readText(file: Pick<DriveFileMeta, 'id' | 'mimeType'>, maxChars = 2_000_000): Promise<string> {
+  readText(file: Pick<DriveFileMeta, 'id' | 'mimeType'>, maxChars = 2_000_000): Promise<string> {
+    return this.readContent(file, maxChars, 'text/plain');
+  }
+
+  /** Like `readText`, but a Google Doc is exported as Markdown, which keeps the addresses behind linked words. */
+  readMarkdown(file: Pick<DriveFileMeta, 'id' | 'mimeType'>, maxChars = 2_000_000): Promise<string> {
+    return this.readContent(file, maxChars, file.mimeType === DOC_MIME ? 'text/markdown' : 'text/plain');
+  }
+
+  private async readContent(file: Pick<DriveFileMeta, 'id' | 'mimeType'>, maxChars: number, docAs: 'text/plain' | 'text/markdown'): Promise<string> {
     const google = file.mimeType?.startsWith('application/vnd.google-apps.');
     const url = google
-      ? `${this.endpoints.drive}/files/${encodeURIComponent(file.id)}/export?mimeType=${encodeURIComponent(file.mimeType === 'application/vnd.google-apps.spreadsheet' ? 'text/csv' : 'text/plain')}`
+      ? `${this.endpoints.drive}/files/${encodeURIComponent(file.id)}/export?mimeType=${encodeURIComponent(file.mimeType === 'application/vnd.google-apps.spreadsheet' ? 'text/csv' : docAs)}`
       : `${this.endpoints.drive}/files/${encodeURIComponent(file.id)}?alt=media&supportsAllDrives=true`;
     // The file's content is never shared with another caller or kept: always its own request (owner rule).
     try {

@@ -147,6 +147,8 @@ export async function routeLoop(req: LoopRequest, d: LoopDeps): Promise<UiRespon
       return e.requestPublication(req.assignmentId);
     case 'loopVerifyDrive':
       return e.verifyNow(req.id);
+    case 'loopReviewWave':
+      return e.reviewWave(req.id);
     case 'loopAttest':
       return e.attestPublication(req.assignmentId, req.url);
     case 'loopExactResolve':

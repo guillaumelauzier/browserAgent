@@ -28,7 +28,7 @@ import type { DriveChangesPort } from './changeHints';
 import { AgentError, toActionError } from '../../shared/types/results';
 
 /** The `DriveClient` reads a `DriveReadPort` needs (`withLane` when the source can be scheduled; `changesFeed` is optional: the changes-feed hint, #174). */
-export type DriveReadSource = Pick<DriveClient, 'fileMeta' | 'listFolderPaged' | 'readText'> & Partial<Pick<DriveClient, 'withLane' | 'changesFeed'>>;
+export type DriveReadSource = Pick<DriveClient, 'fileMeta' | 'listFolderPaged' | 'readText'> & Partial<Pick<DriveClient, 'withLane' | 'changesFeed' | 'readMarkdown'>>;
 /** The `SheetsClient` reads a `SheetsReadPortExt` needs (`batchGetValues`, `withLane` when available). */
 export type SheetsReadSource = Pick<SheetsClient, 'getValues' | 'getSpreadsheet'> & Partial<Pick<SheetsClient, 'batchGetValues' | 'withLane'>>;
 
@@ -200,6 +200,7 @@ export function createDriveReadPort(driveClient: DriveReadSource, opts: { listLi
       }
       return mapped(() => client.readText(file));
     },
+    ...(client.readMarkdown && { readMarkdown: (file: Pick<DriveFileMeta, 'id' | 'mimeType'>) => mapped(() => client.readMarkdown!(file)) }),
     ...(client.changesFeed && { changesFeed: (pageToken?: string) => mapped(() => client.changesFeed!(pageToken)) }),
   };
 }
