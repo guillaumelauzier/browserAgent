@@ -63,5 +63,16 @@ jobs:
             [/toEqual|toBe\(/, 'assertion-mismatch'],
           ].find(([pattern]) => pattern.test(excerpt))?.[1] ?? 'unclassified';
           const retestOutcomes = [...new Set([...excerpt.matchAll(/\b(?:still-failing|fixed|regression|not-verified)\b/g)].map(([outcome]) => outcome))];
-          console.log(`::notice title=QA loop failure evidence::${JSON.stringify({job: Number(process.env.SOURCE_JOB), matched: !!excerpt, rootLines, sourceLines, cause, retestOutcomes})}`);
+          const portAssertion = (() => {
+            const port = /Expected substring:\s*not\s+"(\d{1,5})"/.exec(excerpt)?.[1];
+            const received = excerpt.split('Received string:')[1];
+            if (!port || !received) return null;
+            const lines = received.split(/\\n|\n/);
+            const matchingLineCount = lines.filter((line) => line.includes(port)).length;
+            const findingIdLineCount = lines.filter((line) => line.includes('Finding ID:') && line.includes(port)).length;
+            const exactOriginCount = [...received.matchAll(new RegExp(`(?:localhost|127\\.0\\.0\\.1):${port}(?!\\d)`, 'g'))].length;
+            const portMarkerCount = [...received.matchAll(new RegExp(`:${port}(?!\\d)`, 'g'))].length;
+            return { matchingLineCount, findingIdLineCount, exactOriginCount, portMarkerCount };
+          })();
+          console.log(`::notice title=QA loop failure evidence::${JSON.stringify({job: Number(process.env.SOURCE_JOB), matched: !!excerpt, rootLines, sourceLines, cause, retestOutcomes, portAssertion})}`);
           JS
