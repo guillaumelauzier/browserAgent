@@ -157,7 +157,9 @@ export function importListings(input: ImportInput): ImportResult {
   const { source, market } = input;
   if (source.aliasOf) return none(source.note ?? `${source.name} is now another source.`);
   if (!source.markets.includes(market)) return none(`${source.name} is not set up for this market.`);
-  if (input.url && !sourceOf(input.url, [source])) return none(`This address does not belong to ${source.name}.`);
+  // A former name's address belongs to its successor; nothing can be imported under the former name.
+  const belongs = (url: string) => !!sourceOf(url, [source]) || sourceOf(url, JOB_SOURCES)?.aliasOf === source.id;
+  if (input.url && !belongs(input.url)) return none(`This address does not belong to ${source.name}.`);
   const wrongMarket = 'The listing address belongs to another market. Change the market and import it again.';
   if (input.url && sourceMarketMismatch(source, market, input.url)) return none(wrongMarket);
   if (!input.content.trim()) return none('There is nothing to import.');
@@ -172,8 +174,7 @@ export function importListings(input: ImportInput): ImportResult {
     }
     // A listing's own address counts only when it is on the source; elsewhere it is where to apply.
     const reported = sourceOf(f.url, JOB_SOURCES);
-    // A former name's address belongs to its successor; nothing can be imported under the former name.
-    if (reported && (reported.aliasOf ?? reported.id) !== source.id) {
+    if (reported && !belongs(f.url!)) {
       result.rejected.push({ at: i + 1, reason: `This entry reports ${reported.name} as its source. Import it under that source.` });
       return;
     }

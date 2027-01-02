@@ -34,7 +34,9 @@ export interface DuplicateDecision {
   same: boolean;
 }
 
-const words = (title: string) => new Set(fold(title).replace(/\(?\b(?:m|w|f|d|h|x)(?:\s?\/\s?(?:m|w|f|d|h|x))+\b\)?/g, ' ').split(/[^\p{L}\p{N}+#]+/u).filter((w) => w.length > 1));
+/** A title without "(m/f/d)" and the like, which boards add and drop. */
+const plainTitle = (title: string) => fold(title).replace(/\(?\b(?:m|w|f|d|h|x)(?:\s?\/\s?(?:m|w|f|d|h|x))+\b\)?/g, ' ').replace(/\s+/g, ' ').trim();
+const words = (title: string) => new Set(plainTitle(title).split(/[^\p{L}\p{N}+#]+/u).filter((w) => w.length > 1));
 
 function similarity(a: Set<string>, b: Set<string>): number {
   const shared = [...a].filter((w) => b.has(w)).length;
@@ -68,11 +70,16 @@ export function mergeImportedListings(previous: readonly JobListing[], incoming:
     const requisition = requisitionKey(before.requisitionId);
     const sameRequisition = requisition && requisition === requisitionKey(listing.requisitionId);
     const specific = specificJobUrl(expected);
-    const uncorroboratedTitle = fold(before.title) !== fold(listing.title) && !sameRequisition && !(specific && specific === offered);
+    const uncorroboratedTitle = plainTitle(before.title) !== plainTitle(listing.title) && !sameRequisition && !(specific && specific === offered);
     if (contradict(before, listing) || uncorroboratedTitle || (expected && offered && expected !== offered)) {
       entries.set(listing.id, { ...before, warnings: [...before.warnings, { code: 'identity_conflict', evidence: 'The source entry was reused with different job identity or application details.' }] });
     } else {
-      entries.set(listing.id, listing);
+      // A copy that names no address or requisition does not erase the known one: the next copy is compared with it.
+      entries.set(listing.id, {
+        ...listing,
+        ...(!listing.applyUrl && before.applyUrl && { applyUrl: before.applyUrl, ...(before.canonicalUrl && { canonicalUrl: before.canonicalUrl }) }),
+        ...(!listing.requisitionId && before.requisitionId && { requisitionId: before.requisitionId }),
+      });
     }
   }
   return [...entries.values()];

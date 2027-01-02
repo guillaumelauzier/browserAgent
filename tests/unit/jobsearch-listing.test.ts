@@ -193,6 +193,15 @@ describe('shortlist evidence filters', () => {
     ['United Arab Emirates', 'uae', { location: 'Dubai', country: 'AE' }, 'jobs'],
     ['UAE', 'uae', { location: 'Dubai' }, 'review'],
     ['Hamburg', 'europe', { location: 'Berlin' }, 'suppressed'],
+    ['Berlin, Germany', 'europe', { location: 'Berlin', country: 'DE' }, 'jobs'],
+    ['Berlin, Germany', 'europe', { location: 'Berlin' }, 'review'],
+    ['Berlin, Germany', 'europe', { location: 'Berlin', country: 'US' }, 'suppressed'],
+    ['Berlin, Germany', 'europe', { location: 'Hamburg', country: 'DE' }, 'suppressed'],
+    ['Berlin', 'europe', { location: 'Germany' }, 'review'],
+    ['Zürich', 'switzerland', { location: 'Schweiz' }, 'review'],
+    ['Bern, BE', 'switzerland', { location: '3011 Bern' }, 'jobs'],
+    ['Germany', 'switzerland', { location: 'Berlin / Zürich', country: 'DE / CH' }, 'jobs'],
+    ['Deutschland', 'europe', { location: 'Berlin, Germany / Paris, France' }, 'jobs'],
   ] as const)('a job is left out of %s only when it names another place (%s, %j)', (location, market, fields, expected) => {
     const job = listing(fields, { market, description: 'Requirements:\n- Python' });
     const out = shortlist([job], {}, { filters: { location } });
@@ -205,6 +214,31 @@ describe('shortlist evidence filters', () => {
     expect(read('Visa sponsorship is not available; a Swiss work permit is required.')).toBe('not_offered');
     expect(read('', 'No, work permit required')).toBe('not_offered');
     expect(read('No work visa required.')).toBe('unknown');
+    expect(read('A work permit is required and visa sponsorship is not provided.')).toBe('not_offered');
+  });
+
+  it('reads each part of a sentence about several offers', () => {
+    const read = (description: string) => (({ sponsorship, relocation }) => [sponsorship, relocation])(listing({}, { description }));
+    expect(read('No relocation, visa sponsorship provided.')).toEqual(['offered', 'not_offered']);
+    expect(read('Visa sponsorship, relocation: not provided.')).toEqual(['not_offered', 'not_offered']);
+    expect(read('We cannot offer relocation, visa sponsorship or housing.')).toEqual(['not_offered', 'not_offered']);
+  });
+
+  it('a copy without an address or requisition does not clear the way for another one', () => {
+    const entry = (fields: Record<string, string>) => listing({ jobId: '1', ...fields });
+    const first = entry({ applyUrl: 'https://careers.example.com/jobs/1', requisitionId: 'R-1' });
+    const merged = mergeImportedListings(mergeImportedListings([first], [entry({})]), []);
+    expect(merged).toMatchObject([{ applyUrl: first.applyUrl, requisitionId: 'R-1', warnings: [] }]);
+    for (const other of <Record<string, string>[]>[{ applyUrl: 'https://other.example.net/jobs/1' }, { requisitionId: 'R-2' }]) {
+      const [kept] = mergeImportedListings(merged, [entry(other)]);
+      expect(kept).toMatchObject({ applyUrl: first.applyUrl, requisitionId: 'R-1' });
+      expect(kept!.warnings.map((w) => w.code)).toContain('identity_conflict');
+    }
+  });
+
+  it('a title that only gains "(m/f/d)" is the same entry', () => {
+    const [kept] = mergeImportedListings([listing({ jobId: '1', title: 'Editor' })], [listing({ jobId: '1', title: 'Editor (m/f/d)' })]);
+    expect(kept).toMatchObject({ title: 'Editor (m/f/d)', warnings: [] });
   });
 
   it('a duration is met when every skill it could mean reaches it', () => {
