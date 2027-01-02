@@ -42,6 +42,16 @@ export interface ContactCapture {
   capturedAt: number;
   /** Epoch ms after which the capture is purged. */
   expiresAt: number;
+  history?: CaptureRevision[];
+}
+
+interface CaptureRevision {
+  provenance: Provenance;
+  capturedAt: number;
+  expiresAt: number;
+  /** Absent for the prior snapshot of a capture made before history was supported. */
+  updated?: ContactField[];
+  removed?: ContactField[];
 }
 
 export interface RetentionPolicy {
@@ -52,6 +62,7 @@ export interface RetentionPolicy {
 export const DEFAULT_RETENTION: RetentionPolicy = { days: 90 };
 export const MAX_TEXT_CHARS = 200;
 const DAY_MS = 86_400_000;
+const MAX_CAPTURE_REVISIONS = 5;
 
 export interface FieldError {
   field: string;
@@ -165,6 +176,25 @@ export function purgeExpired<T extends { expiresAt: number }>(captures: readonly
   const purged: T[] = [];
   for (const c of captures) (c.expiresAt <= now ? purged : kept).push(c);
   return { kept, purged };
+}
+
+/** Updates a capture and records the changed fields without preserving their old values. */
+export function reviseCapture(next: ContactCapture, previous: ContactCapture | undefined, cleared: readonly ContactField[]): ContactCapture {
+  const fields = { ...previous?.fields, ...next.fields };
+  for (const field of cleared) delete fields[field];
+  const metadata = ({ provenance, capturedAt, expiresAt }: ContactCapture): CaptureRevision => ({ provenance, capturedAt, expiresAt });
+  const prior = previous?.history ?? (previous ? [metadata(previous)] : []);
+  const updated = CONTACT_FIELDS.filter((field) => fields[field] !== undefined && fields[field] !== previous?.fields[field]);
+  const removed = CONTACT_FIELDS.filter((field) => fields[field] === undefined && previous?.fields[field] !== undefined);
+  return { ...next, fields, history: [{ ...metadata(next), updated, removed }, ...prior].slice(0, MAX_CAPTURE_REVISIONS) };
+}
+
+/** Repeated saves can extend the current capture's life, but never a previous revision's. */
+export function expireCaptureHistory(capture: ContactCapture, now: number, days: number): ContactCapture {
+  if (!capture.history) return capture;
+  const cutoff = now - days * DAY_MS;
+  const history = capture.history.filter((revision) => revision.capturedAt > cutoff && revision.expiresAt > now);
+  return history.length === capture.history.length ? capture : { ...capture, history };
 }
 
 /**

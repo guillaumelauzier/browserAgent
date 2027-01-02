@@ -54,7 +54,9 @@ function world(n: number, destinations: (string | DestinationSpec)[] = PROJECTS)
     },
   };
   let id = 0;
-  const engine = new CrmSyncEngine({ projects: access, repo: new CrmStore(memoryArea()), transport: source, now: () => 1_800_000_000_000, newId: () => `job-${++id}`, batchRows: 100 });
+  const area = memoryArea();
+  const restart = () => new CrmSyncEngine({ projects: access, repo: new CrmStore(area), transport: source, now: () => 1_800_000_000_000, newId: () => `job-${++id}`, batchRows: 100 });
+  const engine = restart();
   const preview = async () => {
     const distribution = await planProjects(access, SOURCE, destinations, candidates);
     const proposals = candidates.map((c) => ({ contactId: c.contactId, keys: [c.contactId], values: { ...(c.email && { email: c.email }), ...(c.phone && { phone: c.phone }) } }));
@@ -66,7 +68,7 @@ function world(n: number, destinations: (string | DestinationSpec)[] = PROJECTS)
   };
   const snapshot = () => structuredClone(tabs.map((t) => t.sheet.cells));
   const urls = (p: number) => tabs[p]!.sheet.cells.flatMap((row) => row.map((c) => c.value)).filter((v) => v.startsWith('https://'));
-  return { source, tabs, candidates, access, engine, preview, run, commits, hooks, snapshot, urls };
+  return { source, tabs, candidates, access, engine, restart, preview, run, commits, hooks, snapshot, urls };
 }
 
 const lost = () => { throw new AgentError('TIMEOUT', 'Google Sheets did not respond in time.', true); };
@@ -160,6 +162,54 @@ describe('project worksheets (#360)', () => {
     expect(w.commits).toEqual([]);
   });
 
+  it('does not refill a destination cell that the owner cleared after preview', async () => {
+    const w = world(2, ['Atlas']);
+    const sheet = w.tabs[0]!.sheet;
+    sheet.cell(1, 11).value = 'Email Address';
+    sheet.cell(2, 4).value = profile(1);
+    sheet.cell(2, 7).value = 'Strong candidate';
+    sheet.cell(2, 11).value = w.candidates[1]!.email!;
+    const job = await w.preview();
+    expect(job.distribution?.projects[0]?.routes[0]?.fills).not.toContain('email');
+    sheet.cell(2, 11).value = '';
+    expect((await w.run(job)).status).toBe('blocked');
+    expect(sheet.cell(2, 11).value).toBe('');
+    expect(w.commits).toEqual([]);
+  });
+
+  it.each(['approved edit', 'changed mapping', 'changed evidence'])('revalidates the source independently after its write: %s', async (scenario) => {
+    const w = world(2, ['Atlas']);
+    w.source.cell(1, 4).value = 'Role';
+    w.source.cell(3, 4).value = 'Engineer';
+    const candidate = w.candidates[1]!;
+    candidate.sourceEvidence = { fields: ['role'], hash: rowHash(['Engineer']) };
+    const plan = await planProjects(w.access, SOURCE, ['Atlas'], [candidate]);
+    const job = await w.engine.preview({ ...schema, columns: { ...schema.columns, role: 'Role' } }, [
+      { contactId: candidate.contactId, keys: [candidate.contactId],
+        values: { email: candidate.email, phone: candidate.phone, ...(scenario === 'approved edit' && { role: 'Principal Engineer' }) } },
+    ], plan);
+    if (scenario === 'changed mapping') {
+      const list = w.access.list;
+      w.access.list = async () => {
+        w.source.cell(1, 4).value = 'Notes';
+        return list();
+      };
+    }
+    if (scenario === 'changed evidence') w.source.beforeWrite = () => { w.source.cell(3, 4).value = 'Designer'; };
+    await w.engine.approve(job.id, job.plans.flatMap((p) => p.changes.map((c) =>
+      ({ contactId: p.contactId, key: c.key, approved: true, ...(c.key === 'role' && { allowOverwrite: true }) }))), { formatting: false });
+    const done = await w.engine.run(job.id);
+    expect(done.results[0]?.result).toBe('verified');
+    if (scenario === 'approved edit') {
+      expect(done.status).toBe('completed');
+      expect(w.source.cell(3, 4).value).toBe('Principal Engineer');
+      expect(w.urls(0)).toEqual([profile(1)]);
+    } else {
+      expect(done).toMatchObject({ status: 'blocked', blockedReason: expect.stringMatching(/mapping changed|classification evidence/) });
+      expect(w.commits).toEqual([]);
+    }
+  });
+
   it('does not verify a routed value that only matches after trimming', async () => {
     const w = world(2, ['Atlas']);
     const job = await w.preview();
@@ -240,9 +290,23 @@ describe('project worksheets (#360)', () => {
     expect(job.status).toBe('needs_reconciliation');
     const [head, ...rows] = w.tabs[0]!.sheet.cells;
     w.tabs[0]!.sheet.cells = [head!, ...rows.reverse()];
-    const done = await w.engine.reconcile(job.id);
+    const done = await w.restart().reconcile(job.id);
     expect(done).toMatchObject({ status: 'completed', distribution: { state: 'verified' } });
     expect(w.commits).toHaveLength(1);
+  });
+
+  it('explains a denied project write and checks without resending after restart', async () => {
+    const w = world(2, ['Atlas']);
+    let attempts = 0;
+    w.hooks.before = () => { attempts++; throw FakeSheet.denied(); };
+    const job = await w.run(await w.preview());
+    expect(job).toMatchObject({ status: 'needs_reconciliation', blockedReason: expect.stringContaining('Google denied access') });
+    expect(job.results[0]?.result).toBe('verified');
+    const checked = await w.restart().reconcile(job.id);
+    expect(checked).toMatchObject({ status: 'blocked', distribution: { report: [{ verified: 0, notApplied: 1 }] } });
+    expect(attempts).toBe(1);
+    expect(w.commits).toEqual([]);
+    expect(w.urls(0)).toEqual([]);
   });
 
   it('reports a partly applied write per destination and completes it without adding anyone twice', async () => {

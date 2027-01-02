@@ -85,6 +85,11 @@ test.describe('CRM enrichment (real extension, mock Google API)', () => {
     await again.getByLabel('Website').fill('');
     await again.getByRole('button', { name: 'Save details' }).click();
     await expect.poll(savedFields).toEqual({ email: 'ada@example.test' });
+    await again.getByText('Capture history', { exact: true }).click();
+    const history = again.locator('details').filter({ hasText: 'Capture history' });
+    await expect(history.getByText(/Removed Website/)).toBeVisible();
+    await expect(history.getByText(/Saved Website/)).toBeVisible();
+    await expect(history).not.toContainText('www.example.test');
 
     // Bo: owner confirmed no contact info is available.
     await panel.getByRole('button', { name: /Bo Sample/ }).click();

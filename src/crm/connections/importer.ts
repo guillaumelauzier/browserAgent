@@ -75,6 +75,7 @@ interface Session {
   sheetRows: number;
   batches: number;
   rows: number;
+  receiving?: true;
   preview?: ImportPreview;
 }
 
@@ -182,6 +183,7 @@ export class ConnectionsImport {
       delete this.session;
       throw invalid('The file was not read in order. Check it again; nothing was stored.');
     }
+    if (s.preview || s.receiving) throw invalid('Finish the current check or start a new import before adding rows.');
     s.batches++;
     if (s.rows + rows.length > MAX_IMPORT_ROWS) {
       delete this.session;
@@ -191,7 +193,14 @@ export class ConnectionsImport {
     const checked = rows.map(checkRow);
     const keys = checked.map((r) => identityKeys(r.values.crmId, r.values.profileUrl));
     // Hashing is only needed once something was excluded, deleted or imported before.
-    const hashes = s.secret && (s.excluded.size || s.written.size) ? await hashKeys(s.secret, keys.flat()) : [];
+    s.receiving = true;
+    let hashes: string[];
+    try {
+      hashes = s.secret && (s.excluded.size || s.written.size) ? await hashKeys(s.secret, keys.flat()) : [];
+      this.checking(id);
+    } finally {
+      delete s.receiving;
+    }
     let at = 0;
     checked.forEach((r, i) => {
       const mine = hashes.slice(at, (at += keys[i]!.length));
@@ -203,6 +212,7 @@ export class ConnectionsImport {
 
   finish(id: string, rowsRead: number): ImportPreview {
     const s = this.checking(id);
+    if (s.receiving) throw invalid('The last batch is still being checked. Finish again once it has been received.');
     const summary = s.reconciler.finish(rowsRead);
     const after = s.sheetRows + summary.counts.new;
     s.preview = { id, summary, sourceDate: s.start.sourceDate, fits: after <= MAX_IMPORT_ROWS, beyondQueue: after > MAX_DATA_ROWS };
