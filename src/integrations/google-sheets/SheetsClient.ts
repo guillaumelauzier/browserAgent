@@ -252,6 +252,9 @@ export class SheetsClient {
         headers: { authorization: `Bearer ${token}`, ...(init.body !== undefined && { 'content-type': 'application/json' }) },
         ...(init.body !== undefined && { body: JSON.stringify(init.body) }),
         signal: a.ctrl.signal,
+        // Reads prove what is in the sheet, so none may come from the browser's cache. There, a read would also wait for
+        // the same read of a worker that Chrome stopped (seen in Chrome 161).
+        cache: 'no-store',
         // The token is for Google's API host only: never follow a redirect with it (#26).
         redirect: 'manual',
       });

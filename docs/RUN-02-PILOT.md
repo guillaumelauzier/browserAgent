@@ -33,6 +33,8 @@ The marketing and business rows test the modules only. The marketing plan is rea
 
 The blocked item is a `todo` test, so each run counts it separately from passes. Throughput has not been measured: a fake sheet answers instantly, so its timing says nothing about real use.
 
+The panel test found one defect, now fixed: in Chrome 161 a worksheet read cut off by a stopped worker could keep the next worker's same read waiting until it gave up. Sheets requests no longer use the browser's cache.
+
 ## Using the fixtures
 
 The expected results in `tests/fixtures/run02/` were written from the ticket text, not from the code. If a test and its table disagree, settle which one matches the ticket before changing either; do not regenerate the table from the output.
