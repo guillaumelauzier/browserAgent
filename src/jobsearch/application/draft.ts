@@ -239,7 +239,10 @@ const TOPIC_TEXT: Record<OwnerOnly, string> = {
   third_party: 'This asks for someone else’s details.',
 };
 
-const fieldGroup = (key: string) => key.replace(/#\d+$/, '');
+const fieldGroup = (field: FormField) => JSON.stringify([
+  field.kind, fold(field.section ?? ''),
+  fold(field.label).replace(/(?:\s*\*+|\s*\((?:required|pflichtfeld|obligatoire|obbligatorio)\))\s*$/, '').trim(),
+]);
 
 /** The proposed answer to every field of the current step, for the owner to review. Changes nothing. */
 export function planStep(page: FormPage, target: ApplicationTarget, facts: readonly ApprovedFact[], docs: readonly ApprovedDocument[], canAttach = false): StepPlan {
@@ -247,8 +250,11 @@ export function planStep(page: FormPage, target: ApplicationTarget, facts: reado
   if (problem) throw new AgentError('INVALID_STATE', problem.detail, false, { reason: problem.reason });
   const origin = originOf(page.url);
   const count = new Map<string, number>();
-  for (const f of page.fields) count.set(fieldGroup(f.key), (count.get(fieldGroup(f.key)) ?? 0) + 1);
-  const entries = page.fields.map((f) => planField(f, facts, docs, count.get(fieldGroup(f.key))! > 1, canAttach));
+  for (const f of page.fields) {
+    const group = fieldGroup(f);
+    count.set(group, (count.get(group) ?? 0) + 1);
+  }
+  const entries = page.fields.map((f) => planField(f, facts, docs, count.get(fieldGroup(f))! > 1, canAttach));
   const files = entries.filter((e) => e.action === 'attach');
   const transmissions: StepPlan['transmissions'] = [
     ...(AUTOSAVE.test(fold(page.text)) ? [{ kind: 'autosave' as const, origin, detail: 'The page says it saves while you fill it in. Every answer is sent at once.' }] : []),
@@ -299,7 +305,8 @@ export async function fillStep(port: FormPort, target: ApplicationTarget, facts:
       if (!auth.allow.includes('autosave') && AUTOSAVE.test(fold(page.text))) return stopped('not_authorized', 'The page now says it saves while you fill it in.');
       const f = pick(page, e.field);
       if (!f || f.kind !== e.kind) return stopped('field_changed', `“${e.label}” is no longer on the page.`);
-      const twin = page.fields.some((other) => other !== f && fieldGroup(other.key) === fieldGroup(f.key));
+      const group = fieldGroup(f);
+      const twin = page.fields.some((other) => other !== f && fieldGroup(other) === group);
       const current = planField(f, facts, docs, twin, !!port.attach);
       if (current.action === 'owner' || current.sourceId !== e.sourceId || current.after !== e.after ||
           current.attachmentHash !== e.attachmentHash) {
