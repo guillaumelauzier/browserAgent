@@ -45,10 +45,11 @@ const sameSource = (a: JobListing, b: JobListing) => a.provenance.sourceId === b
 const place = (l: JobListing) => fold(l.location.raw ?? '').split(/[,(/-]/)[0]!.trim();
 
 /** Facts that say two entries are different jobs, whatever else they share. */
-function contradict(a: JobListing, b: JobListing): boolean {
-  if (employerKey(a.employer) !== employerKey(b.employer)) return true;
-  const [x, y] = [requisitionKey(a.requisitionId), requisitionKey(b.requisitionId)];
-  if (x && y) return x !== y;
+const identityOf = (listing: JobListing) => ({ employer: employerKey(listing.employer), requisition: requisitionKey(listing.requisitionId) });
+
+function contradict(a: JobListing, b: JobListing, left = identityOf(a), right = identityOf(b)): boolean {
+  if (left.employer !== right.employer) return true;
+  if (left.requisition && right.requisition) return left.requisition !== right.requisition;
   return sameSource(a, b) && !!a.sourceJobId && !!b.sourceJobId && a.sourceJobId !== b.sourceJobId;
 }
 
@@ -102,6 +103,9 @@ function conflictsOf(listings: readonly JobListing[]): JobGroup['conflicts'] {
 
 export function groupListings(input: readonly JobListing[], decisions: readonly DuplicateDecision[] = []): { groups: JobGroup[]; possible: PossibleDuplicate[] } {
   const items = input.map((listing, i) => ({ listing, i }));
+  const identity = new Map(input.map((listing) => [listing, identityOf(listing)]));
+  const disagrees = (a: JobListing, b: JobListing) => contradict(a, b, identity.get(a), identity.get(b));
+  const places = new Map(input.map((listing) => [listing, place(listing)]));
   const parent = items.map((x) => x.i);
   const members = items.map((x) => [x.i]);
   const reasons = items.map(() => new Set<MatchReason>());
@@ -114,7 +118,7 @@ export function groupListings(input: readonly JobListing[], decisions: readonly 
     if (a === b) return void reasons[a]!.add(reason);
     if (separated(a, b)) return;
     // Every pair must agree, so one shared page cannot chain two different jobs together.
-    if (reason !== 'owner' && members[a]!.some((x) => members[b]!.some((y) => contradict(input[x]!, input[y]!)))) return;
+    if (reason !== 'owner' && members[a]!.some((x) => members[b]!.some((y) => disagrees(input[x]!, input[y]!)))) return;
     parent[b] = a;
     members[a]!.push(...members[b]!);
     reasons[b]!.forEach((r) => reasons[a]!.add(r));
@@ -124,15 +128,21 @@ export function groupListings(input: readonly JobListing[], decisions: readonly 
     const buckets = new Map<string, number[]>();
     for (const { listing, i } of items) {
       const k = key(listing);
-      if (k) buckets.set(k, [...(buckets.get(k) ?? []), i]);
+      if (!k) continue;
+      const bucket = buckets.get(k) ?? [];
+      bucket.push(i);
+      buckets.set(k, bucket);
     }
     for (const list of buckets.values()) if (list.length > 1 && usable(list)) list.slice(1).forEach((j) => join(list[0]!, j, reason));
   };
 
   joinBy((l) => l.sourceJobId && `${l.provenance.sourceId}|${l.provenance.market}|${l.sourceJobId}`, 'same_source_id');
-  joinBy((l) => (requisitionKey(l.requisitionId) && employerKey(l.employer) ? `${employerKey(l.employer)}|${requisitionKey(l.requisitionId)}` : undefined), 'same_requisition');
+  joinBy((l) => {
+    const { employer, requisition } = identity.get(l)!;
+    return employer && requisition ? `${employer}|${requisition}` : undefined;
+  }, 'same_requisition');
   // A page several jobs of one board point to is a general careers page, not evidence.
-  joinBy((l) => specificJobUrl(l.canonicalUrl), 'same_url', (list) => !list.some((x, n) => list.slice(n + 1).some((y) => contradict(input[x]!, input[y]!))));
+  joinBy((l) => specificJobUrl(l.canonicalUrl), 'same_url', (list) => !list.some((x, n) => list.slice(n + 1).some((y) => disagrees(input[x]!, input[y]!))));
   const byId = new Map(items.map(({ listing, i }) => [listing.id, i]));
   for (const d of decisions) {
     const [a, b] = [byId.get(d.a), byId.get(d.b)];
@@ -149,16 +159,19 @@ export function groupListings(input: readonly JobListing[], decisions: readonly 
   const possible: PossibleDuplicate[] = [];
   const byEmployer = new Map<string, JobGroup[]>();
   for (const g of groups) {
-    const k = employerKey(g.primary.employer);
-    if (k) byEmployer.set(k, [...(byEmployer.get(k) ?? []), g]);
+    const k = identity.get(g.primary)!.employer;
+    if (!k) continue;
+    const group = byEmployer.get(k) ?? [];
+    group.push(g);
+    byEmployer.set(k, group);
   }
   for (const list of byEmployer.values()) {
     const titles = list.map((g) => words(g.primary.title));
     list.forEach((a, x) => list.slice(x + 1).forEach((b, n) => {
       const score = similarity(titles[x]!, titles[x + 1 + n]!);
-      const [p, q] = [place(a.primary), place(b.primary)];
+      const [p, q] = [places.get(a.primary), places.get(b.primary)];
       if (score < 0.6 || (p && q && p !== q)) return;
-      if (a.listings.some((l) => b.listings.some((m) => contradict(l, m) || apart.has([l.id, m.id].sort().join('\n'))))) return;
+      if (a.listings.some((l) => b.listings.some((m) => disagrees(l, m) || (apart.size > 0 && apart.has([l.id, m.id].sort().join('\n')))))) return;
       possible.push({ a: a.id, b: b.id, evidence: [`Same employer: ${a.primary.employer}`, `Titles share ${Math.round(score * 100)}% of their words: “${a.primary.title}” and “${b.primary.title}”`, p && q ? `Same place: ${a.primary.location.raw}` : 'At least one entry names no place'] });
     }));
   }
