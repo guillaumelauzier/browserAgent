@@ -124,6 +124,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | Document | Audience | Status | Owner |
 |---|---|---|---|
 | [Real-service certification](REAL-SERVICE-CERTIFICATION.md) | Owner, reviewers | NOT EXECUTED | Repository owner |
+| [Research release readiness](RESEARCH-RELEASE-READINESS.md) | Owner, reviewers | NOT CERTIFIED: capability matrix and blockers; live NOT EXECUTED | Repository owner |
 | [M7 research orchestration certification](M7-CERTIFICATION.md) | Owner, reviewers | NOT CERTIFIED: fixture matrix FIXTURE-CERTIFIED; live NOT EXECUTED | Repository owner |
 | [Perplexity live certification checklist (#33)](PERPLEXITY-LIVE-CERTIFICATION.md) | Owner, reviewers | NOT CERTIFIED: FIXTURE-CERTIFIED; live NOT EXECUTED (owner-supervised checklist) | Repository owner |
 | [Gemini live certification checklist](GEMINI-LIVE-CERTIFICATION.md) | Owner, reviewers | NOT CERTIFIED: FIXTURE-CERTIFIED; live NOT EXECUTED (owner-supervised checklist) | Repository owner |
