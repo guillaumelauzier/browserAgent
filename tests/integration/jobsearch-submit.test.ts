@@ -48,6 +48,16 @@ describe('review', () => {
     expect(problems).toContain('The form’s applicant email differs from the approved applicant.');
     expect(sends()).toEqual([]);
   });
+
+  it('refuses the exact submit click when the rendered identity was changed after review', async () => {
+    const { port } = world();
+    const page = await port.read();
+    const form = page.nativeApplications?.[0];
+    expect(form).toBeDefined();
+    el('notice').textContent = 'Data Engineer, requisition REQ-12. Signed in as other@example.test';
+    await expect(port.click(form!.ref, form!.guard)).rejects.toMatchObject({ code: 'APPROVAL_STALE' });
+    expect(sends()).toEqual([]);
+  });
   it('shows exactly what the page would send, the owner’s own entries included', async () => {
     const { port } = world();
     el('salary').value = '100000';

@@ -63,7 +63,7 @@ export function browserForm(perform: (action: BrowserAction) => Promise<ActionRe
       return native ? { ...field, required: field.required || native.required, radioGroup: native.radioGroup, files: native.files } : field;
     });
     return {
-      url: snap.url, title: snap.title, text: [...(page.headings ?? []).map((h) => h.text), page.text ?? ''].join('\n'),
+      url: snap.url, title: page.title, text: [...(page.headings ?? []).map((h) => h.text), page.text ?? ''].join('\n'),
       fields, requireJobEvidence: true, ...(final && { nativeApplications }),
       buttons: snap.elements.filter((e) => e.visible && !e.disabled && (e.role === 'button' || e.role === 'link')).map((e) => ({ ref: e.ref, name: e.name, ...(e.href && { href: e.href }) })),
       ...(snap.challenge && { challenge: true }),

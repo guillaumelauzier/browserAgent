@@ -40,6 +40,36 @@ for (const market of ['europe', 'switzerland', 'canada', 'uae']) {
   });
 }
 
+test('changing the employer or signed-in applicant during browser approval prevents submission', async ({ send, panel, openFixture }) => {
+  const { page, tabId } = await openFixture('/application-markets.html?market=canada');
+  for (const change of ['employer', 'account']) {
+    const snapshot = await send<ActionResult<PageSnapshot>>({ type: 'executeAction', initiator: 'user', confidential: true,
+      action: { type: 'snapshot', tabId, includeHidden: true, applicationForms: true } });
+    const [submission] = snapshot.ok ? snapshot.data.result?.nativeApplications ?? [] : [];
+    expect(submission).toBeDefined();
+    const pending = send<ActionResult>({ type: 'executeAction', initiator: 'user', confidential: true,
+      action: { type: 'click', tabId, target: { ref: submission!.ref, noRebind: true }, expectedApplication: submission!.guard } });
+    const approval = panel.getByTestId('approval-bar');
+    await expect(approval).toBeVisible();
+    if (change === 'employer') {
+      await page.locator('h1').evaluate((heading) => { heading.textContent = 'Sample Logistics GmbH'; });
+    } else {
+      await page.locator('#application').evaluate((form) => {
+        const banner = document.createElement('p');
+        banner.textContent = 'Signed in as another.synthetic@example.test';
+        form.before(banner);
+      });
+    }
+    await approval.getByRole('button', { name: 'Approve', exact: true }).click();
+    const response = await pending;
+    expect(response.ok && response.data.error?.code).toBe('APPROVAL_STALE');
+    expect(await page.locator('body').getAttribute('data-sends')).toBeNull();
+    if (change === 'employer') {
+      await page.locator('h1').evaluate((heading) => { heading.textContent = 'Example Robotics GmbH'; });
+    }
+  }
+});
+
 for (const market of ['europe', 'switzerland', 'canada', 'uae']) {
   test(`${market} native submission is stopped if the destination changes while approval is open`, async ({ send, panel, openFixture }) => {
     const { page, tabId } = await openFixture(`/application-markets.html?market=${market}`);
