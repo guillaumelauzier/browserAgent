@@ -59,5 +59,6 @@ describe('RUN-02 fixtures', () => {
 });
 
 describe('RUN-02 acceptance blocked on an open ticket', () => {
-  it.todo('runs the workflows from the panel in the installed extension, across a restart (#370)');
+  // CRM and jobs: tests/e2e/run02-restart.spec.ts.
+  it.todo('runs business research from the panel in the installed extension, across a restart (#370)');
 });

@@ -6,9 +6,10 @@ Status of [#373](https://github.com/guillaumelauzier/browserAgent/issues/373): d
 
 ```bash
 npx vitest run tests/integration/run02
+npm run build:e2e && npx playwright test tests/e2e/run02-restart.spec.ts
 ```
 
-| Acceptance item | Status on `main` @ `ec0aaad5` | Evidence or blocker |
+| Acceptance item | Status (module rows: `main` @ `ec0aaad5`) | Evidence or blocker |
 |---|---|---|
 | 17 selected rows: every value and grey cell exact | Pass (fake sheet) | `run02-crm-restart.test.ts` |
 | Five project worksheets exact in one approved run, holds and unassigned contacts named | Pass (fake sheet) | `run02-crm-restart.test.ts` |
@@ -24,9 +25,11 @@ npx vitest run tests/integration/run02
 | Applications: approved and received are the same, never twice, also after a restart | Pass, 12 of 12 cases (simulated employer) | Same test |
 | Company website, register check and review list | Pass, 6 of 6 cases (synthetic site and register) | `run02-business.test.ts` |
 | Partner and competitor sheets, worker stopped during the write | Pass, 4 of 4 cases (fake sheet) | Same test |
-| Launch from the panel in the installed extension | Blocked | #370: the [run panel](RUN-PANEL.md) lists CRM review, job shortlist and business research as unavailable |
+| CRM review started from the run panel in the installed extension, worker stopped while the worksheet is read and during a value, colour or project write | Pass, 6 of 6 cases (mock Google) | `tests/e2e/run02-restart.spec.ts`; every cell exact, none written twice, a second run finds nothing to fill |
+| Job shortlist started from the run panel, worker stopped during the run and while an approved application is sent | Pass (synthetic form) | Same spec; one draft, one application, its result confirmed later by reading. The moment of the stop during the shortlist is not controlled |
+| Business research started from the run panel | Blocked | #370 and #506: the [run panel](RUN-PANEL.md) cannot start it yet |
 
-The marketing, application and business rows test the modules only. None of the three can be started in the extension yet, and nothing passes the result of a CRM review to the marketing plan: the test does that itself.
+The marketing and business rows test the modules only. The marketing plan is read in the CRM panel and writes nothing. Nothing passes the result of a CRM review to it: the test does that itself.
 
 The blocked item is a `todo` test, so each run counts it separately from passes. Throughput has not been measured: a fake sheet answers instantly, so its timing says nothing about real use.
 
@@ -59,7 +62,7 @@ Only the owner runs this. Use a new spreadsheet and test contacts who agreed to 
 | Interruption | | | | | |
 | Account change | | | | | |
 
-Mark marketing, applications and business research as **Blocked** until they can be started in the extension. Stop at the first wrong cell, duplicate row or unexpected write, and report it without the contact's details.
+Mark business research as **Blocked** until it can be started in the extension. Stop at the first wrong cell, duplicate row or unexpected write, and report it without the contact's details.
 
 ## Supplemental run-panel restart check
 
@@ -67,7 +70,4 @@ Mark marketing, applications and business research as **Blocked** until they can
 two separate loopback projects, then stops the extension worker while both
 are running. It verifies both plans finish, the item results remain under
 their own project and the configured pages are attributed exactly. This
-exercises the installed-extension capability scheduler. The CRM, marketing,
-application and business panel launch still needs the corresponding
-registrations under #370. The RUN-02 integration fixture expectations and
-blocked acceptance item still apply.
+exercises the installed-extension capability scheduler.
