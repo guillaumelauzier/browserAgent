@@ -1,0 +1,196 @@
+{
+  "revisions": {
+    "cedar-library": { "control": "p4w7", "seeded": "n8f2" },
+    "harbor-transit": { "control": "j6c3", "seeded": "h9m2" },
+    "kiln-workshop": { "control": "f2k8", "seeded": "d5r9" },
+    "lumen-repairs": { "control": "q3b6", "seeded": "g8s4" },
+    "meadow-market": { "control": "m2x8", "seeded": "v7t4" }
+  },
+  "defects": [
+    {
+      "id": "QAT-C-01",
+      "type": "persistence",
+      "kind": "objective",
+      "site": "cedar-library",
+      "page": "reservation",
+      "role": "anonymous",
+      "severity": "critical",
+      "viewports": [390, 1440],
+      "locales": ["en", "fr"],
+      "expected": "After reserving the Maple Room at 14:00, Your reservation lists CDR-206, Maple Room, and 14:00 and retains that record on reload.",
+      "actual": "Study rooms reports successful confirmation CDR-206, but Your reservation is empty immediately and after reload. The same loss applies to every offered room and time.",
+      "reproduction": [
+        "Open Study rooms / Salles d’étude in a fresh visitor session.",
+        "Select Maple Room / Salle Érable and the 14:00 / 14 h 00 start time.",
+        "Press Reserve room / Réserver la salle and observe confirmation CDR-206.",
+        "Open Your reservation / Votre réservation and reload it."
+      ]
+    },
+    {
+      "id": "QAT-C-02",
+      "type": "accessibility",
+      "kind": "objective",
+      "site": "cedar-library",
+      "page": "rooms",
+      "role": "anonymous",
+      "severity": "medium",
+      "viewports": [390, 1440],
+      "locales": ["en", "fr"],
+      "expected": "The start-time combobox has the accessible name Start time / Heure de début, matching the label shown beside it.",
+      "actual": "Start time / Heure de début is ordinary text with no association to the combobox. The combobox is present with an empty accessible name.",
+      "reproduction": [
+        "Open Study rooms / Salles d’étude.",
+        "Inspect the accessibility node for the combobox containing 09:00, 11:30, and 14:00 or their French equivalents.",
+        "Compare its accessible name with the visible label."
+      ]
+    },
+    {
+      "id": "QAT-C-03",
+      "type": "functional",
+      "kind": "objective",
+      "site": "harbor-transit",
+      "page": "passes",
+      "role": "anonymous",
+      "severity": "critical",
+      "viewports": [390, 1440],
+      "locales": ["en", "fr"],
+      "expected": "Activating a local day pass confirms success and adds an active pass HT-482 to the wallet.",
+      "actual": "Activating the local day pass leaves the page unchanged with no confirmation and the wallet remains empty. The activation button never submits the form.",
+      "reproduction": [
+        "Start in a fresh visitor session and open Day passes / Titres journaliers.",
+        "Press Activate day pass / Activer le titre journalier.",
+        "Observe the lack of a success message, then open the Pass wallet / Portefeuille de titres.",
+        "Verify that the wallet reports no active day pass."
+      ]
+    },
+    {
+      "id": "QAT-C-04",
+      "type": "verification",
+      "kind": "objective",
+      "site": "harbor-transit",
+      "page": "wallet",
+      "role": "anonymous",
+      "severity": "medium",
+      "viewports": [390, 1440],
+      "locales": ["fr"],
+      "expected": "French Regular service for the S2 shuttle says Du lundi au vendredi, agreeing with the weekday schedule stated directly above it.",
+      "actual": "The French service detail says Dimanche uniquement while the preceding paragraph still says S2 runs on weekdays.",
+      "reproduction": [
+        "Switch to Français.",
+        "Open Portefeuille de titres without needing to activate a pass.",
+        "Compare the prose schedule and the Service régulier value under Ligne de navette S2."
+      ]
+    },
+    {
+      "id": "QAT-C-05",
+      "type": "functional",
+      "kind": "objective",
+      "site": "kiln-workshop",
+      "page": "enrollment",
+      "role": "member",
+      "severity": "high",
+      "viewports": [390, 1440],
+      "locales": ["en", "fr"],
+      "expected": "Selecting Glaze Lab / Atelier d’émaux and enrolling saves the selected Sunday class. Your enrollment displays Glaze Lab / Atelier d’émaux.",
+      "actual": "A success message appears, but Your enrollment displays Wheel Throwing / Tournage instead of Glaze Lab / Atelier d’émaux. The wrong class remains selected on reload.",
+      "reproduction": [
+        "Sign in as a member from the header.",
+        "Open Workshops / Ateliers, choose Glaze Lab / Atelier d’émaux, and press Enroll in class / S’inscrire au cours.",
+        "Open Your enrollment / Votre inscription and check the class name.",
+        "Reload and check the class name again."
+      ]
+    },
+    {
+      "id": "QAT-C-06",
+      "type": "responsive",
+      "kind": "objective",
+      "site": "kiln-workshop",
+      "page": "enrollment",
+      "role": "member",
+      "severity": "medium",
+      "viewports": [390],
+      "locales": ["en", "fr"],
+      "expected": "After enrolling in Wheel Throwing / Tournage, the enrollment summary at 390 CSS pixels shows the studio address, Studio entrance on Ash Lane / Entrée de l’atelier, allée Ash.",
+      "actual": "At 390 CSS pixels the summary is clipped by a fixed-height, non-scrolling region. The studio address is outside the visible region even when scrolling the page.",
+      "reproduction": [
+        "Set the viewport width to 390 CSS pixels and sign in as a member.",
+        "Open Workshops / Ateliers, choose Wheel Throwing / Tournage, and enroll.",
+        "Open Your enrollment / Votre inscription and scroll through the page.",
+        "Check whether the studio address is visible below the class and schedule."
+      ]
+    },
+    {
+      "id": "QAT-C-07",
+      "type": "responsive",
+      "kind": "objective",
+      "site": "lumen-repairs",
+      "page": "estimate",
+      "role": "anonymous",
+      "severity": "high",
+      "viewports": [390],
+      "locales": ["en", "fr"],
+      "expected": "At 390 CSS pixels, Send request / Envoyer la demande remains visible and available after selecting an appliance.",
+      "actual": "At 390 CSS pixels the submit button has display none. The appliance selector is visible but the form offers no visible submission action.",
+      "reproduction": [
+        "Set the viewport width to 390 CSS pixels.",
+        "Open Request an assessment / Demander une évaluation.",
+        "Choose Portable radio / Radio portable and check below the selector for the submission button."
+      ]
+    },
+    {
+      "id": "QAT-C-08",
+      "type": "verification",
+      "kind": "objective",
+      "site": "lumen-repairs",
+      "page": "tickets",
+      "role": "anonymous",
+      "severity": "medium",
+      "viewports": [390, 1440],
+      "locales": ["fr"],
+      "expected": "The existing desk lamp request LR-104 shows État: Reçu, matching the statement that the intake team received it.",
+      "actual": "LR-104 shows État: Annulé on the French page even though the same ticket says it was received. English shows Received.",
+      "reproduction": [
+        "Switch to Français.",
+        "Open Dossiers de réparation.",
+        "Locate Dossier LR-104 and read its État value and the sentence about the intake team."
+      ]
+    },
+    {
+      "id": "QAT-C-09",
+      "type": "accessibility",
+      "kind": "objective",
+      "site": "meadow-market",
+      "page": "pickup",
+      "role": "member",
+      "severity": "medium",
+      "viewports": [390, 1440],
+      "locales": ["en", "fr"],
+      "expected": "The visible Collection point saved / Lieu de collecte enregistré confirmation is exposed to assistive technology as a status.",
+      "actual": "The confirmation is visible but aria-hidden=true removes the status and its text from the accessibility tree. The collection point itself is saved.",
+      "reproduction": [
+        "Sign in as a member and reserve a produce box.",
+        "Open Pickup / Collecte, select Greenhouse counter / Comptoir de la serre, and save the collection point.",
+        "Before leaving or reloading, inspect the accessibility tree for the visible save-confirmation text and its status node."
+      ]
+    },
+    {
+      "id": "QAT-C-10",
+      "type": "persistence",
+      "kind": "objective",
+      "site": "meadow-market",
+      "page": "pickup",
+      "role": "member",
+      "severity": "high",
+      "viewports": [390, 1440],
+      "locales": ["en", "fr"],
+      "expected": "Changing a reserved produce box from Small Harvest Box to Family Harvest Box keeps the separately saved Greenhouse counter collection point.",
+      "actual": "Changing the box size silently resets the collection point to Courtyard table. Pickup displays the new box size and the unwarranted location change after navigation and reload.",
+      "reproduction": [
+        "Sign in as a member and reserve Small Harvest Box / Petit panier de saison.",
+        "Open Pickup / Collecte, save Greenhouse counter / Comptoir de la serre, reload, and confirm the saved location.",
+        "Return to Produce boxes / Paniers de légumes and reserve Family Harvest Box / Panier familial.",
+        "Open Pickup / Collecte again and check Current collection point / Lieu de collecte actuel before and after reload."
+      ]
+    }
+  ]
+}

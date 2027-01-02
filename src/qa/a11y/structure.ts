@@ -161,6 +161,26 @@ function checkField(dom: PageDom, sink: Sink, el: Element): void {
   else sink.fail(dom, 'a11y.error.text', el, 'The field is marked invalid, but no text says what is wrong.', { expected: 'visible text linked with aria-describedby or aria-errormessage' });
 }
 
+export function checkStatusExposure(dom: PageDom, sink: Sink): void {
+  const statuses = dom.all.filter((el) => {
+    if (!el.matches('[role],[aria-live],output') || !dom.rendered(el) || dom.inert(el)) return false;
+    const live = el.getAttribute('aria-live');
+    return live !== 'off' && (live === 'polite' || live === 'assertive' || /^(status|alert|log)$/.test(dom.role(el)));
+  });
+  const announced = new Set(statuses.filter((el) => dom.exposed(el)).map((el) => dom.contentName(el)));
+  for (const el of statuses) {
+    if (dom.visuallyHidden(el)) continue;
+    const visible = dom.contentName(el, false, true);
+    if (!visible) continue;
+    sink.seen('a11y.status.exposure');
+    if (dom.ariaHidden(el) && !announced.has(visible)) {
+      sink.fail(dom, 'a11y.status.exposure', el, 'This visible status message is hidden from assistive technology by aria-hidden.', {
+        expected: 'an exposed status or equivalent live region', actual: 'aria-hidden="true" on the status or an ancestor',
+      });
+    }
+  }
+}
+
 export function checkLabels(dom: PageDom, sink: Sink): void {
   for (const el of dom.all) {
     if (el.localName !== 'label' || !el.hasAttribute('for') || !dom.exposed(el)) continue;

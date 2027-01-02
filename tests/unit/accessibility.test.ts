@@ -57,4 +57,21 @@ describe('accessibleName', () => {
     expect(accessibleName($('#explicit'))).toBe('Morning Outdoors');
     expect(accessibleName($('#inline'))).toBe('Weekday');
   });
+
+  it('uses rendered name text in native labels, buttons and referenced labels', () => {
+    document.body.innerHTML = `
+      <label for="choice">Near<span hidden>Internal</span><em style="display:none">draft</em><span aria-hidden="true">decoration</span><wbr><span>window</span><img alt="priority"></label><input id="choice" type="radio">
+      <button id="guest"><strong>Continue</strong><small style="display:block">as guest</small><span style="visibility:hidden">debug</span></button>
+      <div id="visible">Street<br><small>address</small><span hidden>debug</span></div><input id="location" aria-labelledby="visible">
+      <div id="private-label" hidden>Backup<br><em>address</em></div><input id="explicit" aria-labelledby="private-label">
+      <span id="label-name" aria-label="Account holder">icon</span><input id="holder" aria-labelledby="label-name">
+      <label for="declared">Submit booking</label><input id="declared" type="submit" value="Send">
+      <label for="unrelated" hidden>Not a visible label</label><input id="unrelated" placeholder="Public address">
+      <label for="nested">Year<input type="password" value="synthetic-secret"> filter</label><input id="nested">`;
+    for (const [id, name] of [
+      ['choice', 'Near window priority'], ['guest', 'Continue as guest'], ['location', 'Street address'],
+      ['explicit', 'Backup address'], ['holder', 'Account holder'], ['declared', 'Submit booking'],
+      ['unrelated', 'Public address'], ['nested', 'Year filter'],
+    ]) expect(accessibleName($(`#${id}`)), id).toBe(name);
+  });
 });

@@ -45,6 +45,8 @@ const sends = (page: Page) => page.evaluate(() => (window as unknown as { sends:
 
 test('the owner confirms the site, reviews every answer, and only then the form is filled in', async ({ context, panel, send }) => {
   await prepare(panel, send);
+  await expect(panel.getByTestId('job')).toContainText('de-DE');
+  await expect(panel.getByLabel('Language of the form')).toHaveValue('en');
   const page = await openForm(context);
   const empty = await values(page);
   await panel.getByRole('button', { name: 'Use the open tab' }).click();

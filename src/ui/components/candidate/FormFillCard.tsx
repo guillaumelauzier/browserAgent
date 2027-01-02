@@ -63,7 +63,14 @@ function Sent({ result }: { result: SubmitResult }) {
  * are not saved and stay out of the timeline and the logs (`confidential`).
  */
 export function FormFillCard({ view, job, onChanged, onClose }: { view: CandidateView; job: JobToApply; /** An application was recorded. */ onChanged: () => Promise<void>; onClose: () => void }) {
-  const [language, setLanguage] = useState<DraftLanguage>(() => DRAFT_LANGUAGES.find((item) => item === job.sourceScope?.locale.split('-')[0]) ?? 'en');
+  const [language, setLanguage] = useState<DraftLanguage>(() => {
+    const listingLanguage = DRAFT_LANGUAGES.find((item) => item === job.sourceScope?.locale.split('-')[0]);
+    const date = today();
+    const hasAnswers = (item: DraftLanguage) => formAnswers(view, item, date).facts.length > 0;
+    // A listing's market can supply a default locale even for a form written in another language.
+    if (listingLanguage && hasAnswers(listingLanguage)) return listingLanguage;
+    return DRAFT_LANGUAGES.find(hasAnswers) ?? listingLanguage ?? 'en';
+  });
   const [tab, setTab] = useState<{ id: number; url?: string; site: FormSite } | null>(null);
   const [origins, setOrigins] = useState<readonly string[]>([]);
   const [plan, setPlan] = useState<StepPlan | null>(null);

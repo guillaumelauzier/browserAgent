@@ -70,9 +70,10 @@ function clipping(m: PageMeasure): Draft[] {
     const lostX = clip.x > Math.max(2, Math.min(4, box.width * 0.05));
     const lostY = clip.y > (f.lineHeight ?? box.height) * 0.3;
     if ((!lostX && !lostY) || f.fullText || clip.hint === 'expandable') continue;
-    // Closed accordions and other slides of a carousel: only controls matter, since the keyboard still reaches them.
-    if (clip.whole && clip.hint !== 'page' && (f.kind !== 'control' || clip.hint)) continue;
-    const meant = clip.hint === 'ellipsis' || clip.hint === 'moving' || clip.hint === 'maybe-expandable' || (clip.whole && clip.hint !== 'page');
+    const knownClipping = clip.hint === 'page' || clip.hint === 'visible-details';
+    // Wholly parked text may be behind a closed control or in another slide.
+    if (clip.whole && !knownClipping && (f.kind !== 'control' || clip.hint)) continue;
+    const meant = clip.hint === 'ellipsis' || clip.hint === 'moving' || clip.hint === 'maybe-expandable' || (clip.whole && !knownClipping);
     reported.add(f.selector);
     out.push({
       checkId: CHECKS.clipped, outcome: meant ? 'uncertain' : 'fail', method: meant ? 'heuristic' : 'programmatic',
