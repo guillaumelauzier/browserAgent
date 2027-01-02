@@ -17,7 +17,8 @@ export function verifyClick(changes: PageChangeSummary, extra: { navigating?: bo
   else if (changes.attributeChanges) evidence.push(`${changes.attributeChanges} attribute change(s)`);
   if (changes.focusChanged) evidence.push('focus moved to another element');
   if (extra.targetEditable && changes.targetFocused) evidence.push('field is focused');
-  return evidence.length ? { status: 'verified', evidence } : { status: 'no_observable_change', evidence: ['click dispatched but the page did not visibly react'] };
+  if (evidence.length) return { status: 'verified', evidence };
+  return { status: 'no_observable_change', evidence: [`click dispatched but the page did not visibly react${changes.ownChanges ? ' (it only went on with what it changes by itself)' : ''}`] };
 }
 
 export function verifyTyping(expected: string, actual: string, mode: 'replace' | 'append'): Verification {

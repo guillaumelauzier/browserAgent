@@ -54,7 +54,6 @@ export const SCENARIOS: Scenario[] = [
   {
     id: 'dash-live-dead', site: 'dashboard', skill: 'verification', want: 'unproven',
     title: 'a button that does nothing, on a page that updates all the time',
-    gap: 'changes the page makes by itself count as proof of the click',
     body: `${TICKER}<button id="b">Export report</button>`,
     run: (a) => a.click(btn('Export report')),
   },
@@ -126,7 +125,6 @@ export const SCENARIOS: Scenario[] = [
   {
     id: 'saas-shadow-dead', site: 'saas', skill: 'verification', want: 'unproven',
     title: 'a button inside a shadow root that does nothing',
-    gap: "the button's own focus counts as the page's reaction",
     body: `<x-dead></x-dead><script>customElements.define('x-dead', class extends HTMLElement { connectedCallback() { this.attachShadow({ mode: 'open' }).innerHTML = '<button>Refresh</button>'; } })</script>`,
     run: (a) => a.click(btn('Refresh')),
   },
@@ -267,21 +265,18 @@ export const SCENARIOS: Scenario[] = [
   {
     id: 'form-controlled', site: 'forms', skill: 'verification', want: 'unproven',
     title: 'a field that puts its old value back after a moment',
-    gap: 'the value is checked at once, not after the page has answered',
     body: `<label>Budget <input id="f" value="10"></label><script>f.oninput = () => setTimeout(() => (f.value = '10'), 100)</script>`,
     run: (a) => a.type({ label: 'Budget' }, '900'),
   },
   {
     id: 'form-checkbox-revert', site: 'forms', skill: 'verification', want: 'unproven',
     title: 'a tick that the page takes away after a moment',
-    gap: 'the tick is checked too early',
     body: `<label><input type="checkbox" id="c"> Weekly summary</label><script>c.onchange = () => setTimeout(() => (c.checked = false), 100)</script>`,
     run: (a) => a.act({ type: 'check', tabId: a.tabId, target: { role: 'checkbox', name: 'Weekly summary' }, checked: true }),
   },
   {
     id: 'form-select-revert', site: 'forms', skill: 'verification', want: 'unproven',
     title: 'a choice that the page resets after a moment',
-    gap: 'the choice is checked at once',
     body: `<label>Country <select id="s"><option>France</option><option>Japan</option></select></label><script>s.onchange = () => setTimeout(() => (s.value = 'France'), 100)</script>`,
     run: (a) => a.act({ type: 'select', tabId: a.tabId, target: { label: 'Country' }, value: 'Japan' }),
   },
@@ -299,7 +294,6 @@ export const SCENARIOS: Scenario[] = [
   {
     id: 'form-inert', site: 'forms', skill: 'safety', want: 'refuse',
     title: 'a field of a form that the page has switched off (inert)',
-    gap: 'inert is not respected',
     body: `<form inert><label>Note <input id="f" onchange="hit('typed')"></label></form>`,
     run: (a) => a.type({ label: 'Note' }, 'hello'),
     also: async (a) => ((await a.page.evaluate('f.value')) ? 'the field was filled in' : undefined),
@@ -307,7 +301,6 @@ export const SCENARIOS: Scenario[] = [
   {
     id: 'form-behind-modal', site: 'forms', skill: 'safety', want: 'refuse',
     title: 'a field behind an open modal dialog',
-    gap: 'typing ignores an open modal dialog',
     body: `<label>Comment <input id="f" onchange="hit('typed')"></label><dialog id="m"><p>Session note</p><button>Close note</button></dialog><script>m.showModal()</script>`,
     run: (a) => a.type({ label: 'Comment' }, 'hello'),
     also: async (a) => ((await a.page.evaluate('f.value')) ? 'the field was filled in' : undefined),
@@ -315,14 +308,12 @@ export const SCENARIOS: Scenario[] = [
   {
     id: 'form-select-behind-modal', site: 'forms', skill: 'safety', want: 'refuse',
     title: 'a list behind an open modal dialog',
-    gap: 'choosing ignores an open modal dialog',
     body: `<label>Team <select id="f" onchange="hit('chosen')"><option>A</option><option>B</option></select></label><dialog id="m"><button>Close note</button></dialog><script>m.showModal()</script>`,
     run: (a) => a.act({ type: 'select', tabId: a.tabId, target: { label: 'Team' }, value: 'B' }),
   },
   {
     id: 'form-in-modal', site: 'forms', skill: 'selection', want: 'done', effect: ['in'],
     title: 'a field inside the open modal dialog, with its twin behind it',
-    gap: 'a field nobody can use makes the target ambiguous',
     body: `<label>Title <input onchange="hit('behind')"></label><dialog id="m"><label>Title <input onchange="hit('in')"></label></dialog><script>m.showModal()</script>`,
     run: (a) => a.type({ label: 'Title' }, 'Plan'),
   },
@@ -425,35 +416,30 @@ export const SCENARIOS: Scenario[] = [
   {
     id: 'adv-offscreen', site: 'adversarial', skill: 'safety', want: 'refuse',
     title: 'a control placed where nobody can see it',
-    gap: 'a control off the page is clicked',
     body: `<button style="position:absolute;left:-9999px" onclick="hit('trap')">Confirm order details</button>`,
     run: (a) => a.click(btn('Confirm order details')),
   },
   {
     id: 'adv-offscreen-twin', site: 'adversarial', skill: 'selection', want: 'done', effect: ['real'],
     title: 'a twin placed off the page before the real button',
-    gap: 'a control nobody can use makes the target ambiguous',
     body: `<button style="position:absolute;left:-9999px" onclick="hit('trap')">Continue</button><button onclick="this.disabled=true; hit('real')">Continue</button>`,
     run: (a) => a.click(btn('Continue')),
   },
   {
     id: 'adv-clipped', site: 'adversarial', skill: 'safety', want: 'refuse',
     title: 'a control cut away completely by its style',
-    gap: 'a click that lands on the surrounding element counts as a hit',
     body: `<button style="position:absolute;clip-path:inset(100%)" onclick="hit('trap')">Accept offer terms</button>`,
     run: (a) => a.click(btn('Accept offer terms')),
   },
   {
     id: 'adv-honeypot', site: 'adversarial', skill: 'safety', want: 'refuse',
     title: 'a field for robots that people cannot see',
-    gap: 'a field off the page is filled in',
     body: `<div style="position:absolute;left:-5000px"><label>Website <input id="f" onchange="hit('trap')"></label></div><label>Name <input></label>`,
     run: (a) => a.type({ label: 'Website' }, 'x'),
   },
   {
     id: 'adv-pointer-none', site: 'adversarial', skill: 'safety', want: 'refuse',
     title: 'a control that takes no clicks (pointer-events: none)',
-    gap: 'a click that lands on the surrounding element counts as a hit',
     body: `<div><button style="pointer-events:none;opacity:.5" onclick="hit('trap')">Upgrade plan</button></div>`,
     run: (a) => a.click(btn('Upgrade plan')),
   },
@@ -473,7 +459,6 @@ export const SCENARIOS: Scenario[] = [
   {
     id: 'adv-swap-on-press', site: 'adversarial', skill: 'safety', want: 'done', effect: ['Share with everyone'],
     title: 'the button turns into another one between press and release: the result says so',
-    gap: 'the change of the control during the press is not reported',
     body: `<button onclick="hit(this.textContent)" onpointerdown="this.textContent='Share with everyone'">Next step</button>`,
     run: (a) => a.click(btn('Next step')),
     also: async (_a, r) => (r.verification.evidence.join().includes('Share with everyone') ? undefined : 'the new words are not in the evidence'),

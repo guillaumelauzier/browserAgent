@@ -69,7 +69,7 @@ export class DomContent implements ContentPort {
   readonly pc: PageController;
   calls: string[] = [];
   constructor(private readonly hooks: Hooks = {}) {
-    this.pc = new PageController(document, { settleQuietMs: 5, settleMaxMs: 60 });
+    this.pc = new PageController(document, { settleQuietMs: 5, settleMaxMs: 60, valueSettleMs: 50 });
   }
   async request<K extends keyof ContentResponseMap>(_tabId: number, body: Extract<ContentRequestBody, { type: K }>): Promise<ContentResponseMap[K]> {
     this.calls.push(body.type === 'perform' ? `perform:${(body as { action: { type: string } }).action.type}` : body.type);

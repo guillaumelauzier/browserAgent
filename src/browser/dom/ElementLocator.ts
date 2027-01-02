@@ -3,6 +3,7 @@ import { AgentError, type ResolvedElement } from '../../shared/types/results';
 import { accessibleName, collapse, contentText, getRole, labelText } from './accessibility';
 import { type DOMInspector, type RefFingerprint, fingerprintOf, isInteractive, isPresented, pageKey, walkElements } from './DOMInspector';
 import { inChallengeWidget } from './challenge';
+import { unusableReason } from './reachability';
 
 /** Why a ref could not be used (STALE_REF details.reason). */
 export type StaleReason = 'unknown' | 'navigated' | 'detached' | 'changed';
@@ -156,7 +157,12 @@ export class ElementLocator {
     const best = Math.max(...matches.map((m) => m.score));
     const equal = matches.filter((m) => m.score === best).sort((a, b) => a.order - b.order);
     // A label and the control it operates are one thing to a person: take the control.
-    const top = equal.filter((m) => !(m.el instanceof HTMLLabelElement && equal.some((o) => o.el === (m.el as HTMLLabelElement).control)));
+    let top = equal.filter((m) => !(m.el instanceof HTMLLabelElement && equal.some((o) => o.el === (m.el as HTMLLabelElement).control)));
+    // A twin that nobody can use (behind a dialog, off the page) is no alternative (#540).
+    if (top.length > 1) {
+      const usable = top.filter((m) => !unusableReason(m.el));
+      if (usable.length === 1) top = usable;
+    }
     if (top.length > 1) {
       throw new AgentError('AMBIGUOUS_TARGET', `${top.length} elements match ${describeTarget(target)} equally well. Refine the target or pass nth / ref.`, false, {
         candidates: top.slice(0, MAX_AMBIGUOUS_CANDIDATES).map((m) => this.inspector.describe(m.el)),

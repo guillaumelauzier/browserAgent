@@ -129,6 +129,8 @@ export interface PageChangeSummary {
   addedNodes: number;
   removedNodes: number;
   attributeChanges: number;
+  /** Changes in places the page also changes by itself (#540). They are in none of the counts above: they prove nothing. */
+  ownChanges?: number;
   /** Focus moved somewhere other than the target itself (e.g. into a dialog). */
   focusChanged: boolean;
   /** The target (or a descendant) holds focus afterwards. */
