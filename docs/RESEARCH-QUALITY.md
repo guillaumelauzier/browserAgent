@@ -1,6 +1,6 @@
 # Research quality and provenance standard (#62)
 
-Status: the provenance, deduplication and claim-support rules below are implemented as pure functions in [`src/research/quality.ts`](../src/research/quality.ts) and tested with synthetic fixtures ([`tests/fixtures/research-quality`](../tests/fixtures/research-quality), [`tests/unit/research-quality.test.ts`](../tests/unit/research-quality.test.ts)). They are **not yet wired** into the orchestrator, the loop engine, the report builder or the UI; claim extraction from model text and independent source re-reading are not implemented. Related: #7 (source verification), #37 (receipts and content checks), #38 (register reconciliation), [receipt schema](schemas/receipt.v1.json).
+Status: the provenance, deduplication and claim-support rules below are implemented as pure functions in [`src/research/quality.ts`](../src/research/quality.ts) and tested with synthetic fixtures ([`tests/fixtures/research-quality`](../tests/fixtures/research-quality), [`tests/unit/research-quality.test.ts`](../tests/unit/research-quality.test.ts)). The automatic comparison in [section 7](#7-automatic-comparison-of-answers) applies the canonical identity and the claim statuses to real answers: it is in the report and in the coordinator hand-off of API and manual research projects. It does not read sources again. Related: #7 (source verification), #37 (receipts and content checks), #38 (register reconciliation), [receipt schema](schemas/receipt.v1.json).
 
 ## 1. Delivery is not accuracy
 
@@ -61,7 +61,7 @@ Deterministic rules, applied in order (`assessClaim`):
 ## 5. Independent checks and limitations
 
 - The rules assess **recorded evidence**. Whether a quote really appears in its source must be established by a separate, authorized read (manual review or a future read-only fetch under the existing consent and host-permission model); this module performs no network access.
-- Claim extraction and stance labelling are not automated. If a model proposes them, they are untrusted input and must be reviewed; a model's assertion is not evidence.
+- No model extracts claims or labels stances. Section 7 takes single sentences and compares them by fixed rules. If a model proposes claims, they are untrusted input and must be reviewed; a model's assertion is not evidence.
 - Canonicalisation can merge URLs that a site serves differently (e.g. case-insensitive hosts that differ by `www.`), and cannot detect mirrors or syndicated copies on different hosts; such sources may be counted as independent.
 - Freshness depends on dates supplied by the caller; wrong dates produce wrong staleness.
 - Register reconciliation (#38) and Drive content checks (#37) should carry evidence ids so a claim can be traced from report to register to source.
@@ -76,3 +76,25 @@ Deterministic rules, applied in order (`assessClaim`):
 | `conflicting-evidence.json` | current support and contradiction |
 | `unresolved-claim.json` | below independence threshold plus a dangling reference → explicitly unresolved |
 | `delivered-but-inaccurate.json` | verified delivery does not lift accuracy |
+
+## 7. Automatic comparison of answers
+
+[`src/research/evidenceReview.ts`](../src/research/evidenceReview.ts), tested in [`evidence-review.test.ts`](../tests/unit/evidence-review.test.ts) and [`research-evidence-wiring.test.ts`](../tests/unit/research-evidence-wiring.test.ts). Local and deterministic: no model, no network, nothing stored.
+
+| Step | Rule |
+|---|---|
+| Statements | Sentences with a figure, a link or a negation. A plain sentence is used only when another one denies it. Headings, code, questions and source lists are left out. Each keeps the answer and researcher it came from |
+| Sources | A link belongs to the sentence that contains it, directly or as a numbered reference. Pages are merged by canonical URL. Several pages of one site count as one site |
+| Possible conflict | Same words and same years, but one figure of the same unit that differs by more than 2%, or one sentence denies the other. With at least four shared words, one extra word is allowed and the pair is marked "may be about different things" |
+| Status | `conflicting`: in a possible conflict. `unsupported`: no source, or only disputed ones. `stale_source`: every source check is out of date. `supported`: two or more sites, or a source checked by the owner. `unresolved`: one unchecked site |
+
+**Evidence score** (0 to 100): 40 points for one site, 60 for two, 70 for three or more; 20 more when a source was checked; 10 more when another researcher states the same. A possible conflict caps it at 20. Strong is 70 or more, moderate 50 or more. The score says how well a statement is sourced, never how likely it is to be true.
+
+**Open points**, in this order: unanswered requests, possible conflicts, disputed sources, answers without sources, figures without a source, figures from one site. Each comes with a suggested follow-up question made from a fixed template.
+
+Where it appears:
+
+- **Report**: "Evidence check" with counts, up to 20 open points, up to 10 follow-up questions, and links in the summary that no researcher returned.
+- **Coordinator hand-off**: up to 10 open points in their own block, with every `<` escaped. In the last round the coordinator is told to resolve them or name them as open. Nothing is added when there is no open point.
+
+Limits: English wording only; other languages are compared by figures and links, and denials are not recognised. A sentence with two or more figures is not compared with others. Paraphrases with different words are missed. Two researchers who copied the same source look like two researchers but count as one site. At most 400 statements and 400,000 characters for each answer are compared, and the report says when something was left out.

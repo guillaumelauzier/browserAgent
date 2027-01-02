@@ -1,4 +1,5 @@
 import type { AssignmentState, ResearchProjectDetail, ResearchResponse } from './types';
+import { followUpQuestions, gapLines, reviewCounts, reviewEvidence, unknownReportSources, type EvidenceReview, type EvidenceReviewInput } from './evidenceReview';
 import { checkSourceUrl, groupSources, sourceCandidates, sourceEvidenceId, sourceResponses, type ProjectSourceState, type SourceUrlPolicy } from './sources';
 import { summarizeUsage, tokensOf } from './usage';
 
@@ -66,6 +67,47 @@ const NO_ANSWER: Partial<Record<AssignmentState, string>> = {
   failed: 'Failed.',
 };
 
+function reviewInput(detail: ResearchProjectDetail, now: number): EvidenceReviewInput {
+  const name = (id: string) => detail.project.sessionNames[id] ?? id;
+  const responses = new Map(detail.responses.map((r) => [r.id, r]));
+  const asked = detail.assignments.filter((a) => a.kind !== 'coordinate');
+  const answerOf = (a: (typeof asked)[number]) => (a.responseId && (a.state === 'completed' || a.state === 'incomplete') ? responses.get(a.responseId) : undefined);
+  const answered = new Set(asked.filter((a) => a.state === 'completed' && answerOf(a)?.text.trim()).map((a) => a.prompt.trim()));
+  const states = new Map(groupSources(detail, { now }).map((g) => [g.canonicalUrl, g.state]));
+  return {
+    documents: asked.flatMap((a) => {
+      const r = answerOf(a);
+      return r ? [{ id: a.id, researcher: name(a.sessionId), text: r.text, ...(r.citations && { citations: r.citations }) }] : [];
+    }),
+    // A request that was answered in full later, by anyone, is not a gap.
+    missing: asked.filter((a) => !answered.has(a.prompt.trim())).map((a) => ({ researcher: name(a.sessionId), request: a.prompt, reason: a.state === 'incomplete' ? 'the answer is incomplete.' : oneLine(NO_ANSWER[a.state] ?? 'no usable answer.').toLowerCase() })),
+    sourceState: (url) => states.get(url),
+  };
+}
+
+/** Comparison of every answer in the project: duplicate sources, possible conflicts, sourcing and open points (#62). */
+export function reviewProject(detail: ResearchProjectDetail, opts: { now: number }): EvidenceReview {
+  return reviewEvidence(reviewInput(detail, opts.now));
+}
+
+function evidenceSection(detail: ResearchProjectDetail, now: number, summary: string | undefined): string[] {
+  const input = reviewInput(detail, now);
+  const out = ['## Evidence check', ''];
+  if (!input.documents.length) return [...out, '_There are no answers to compare._', ''];
+  const review = reviewEvidence(input);
+  out.push('Made by comparing wording, figures and links on this computer. It does not show what is true: a possible conflict may be about different things, and a well-sourced statement can still be wrong.', '');
+  out.push(...reviewCounts(review).split('\n').map((l) => `- ${l}`));
+  if (review.truncated) out.push('- The answers are long, so only part of them was compared.');
+  const unknown = summary ? unknownReportSources(summary, input.documents) : [];
+  if (unknown.length) out.push(`- The summary cites ${unknown.length} link(s) that no researcher returned: ${unknown.slice(0, 20).map((u) => `<${u}>`).join(', ')}`);
+  out.push('');
+  if (review.gaps.length) {
+    out.push('**Open points**', '', quote(gapLines(review, 20).map((l, i) => `${i + 1}. ${l}`).join('\n')), '');
+    out.push('**Suggested follow-up questions**', '', quote(followUpQuestions(review, 10).map((l, i) => `${i + 1}. ${oneLine(l)}`).join('\n')), '');
+  }
+  return out;
+}
+
 /**
  * The research report as Markdown: the coordinator's summary, the sources,
  * and the full log of requests and answers. Nothing is shortened. Model text
@@ -103,6 +145,8 @@ export function buildReport(detail: ResearchProjectDetail, opts: { now: number }
     sources.forEach((s, i) => out.push(`${i + 1}. <${s.url}> — ${s.fromPlatform ? 'returned by' : 'mentioned by'} ${s.citedBy.join(', ')} · ${s.evidenceId} · ${s.state}`));
     out.push('');
   }
+
+  out.push(...evidenceSection(detail, opts.now, summary));
 
   out.push('## Research log', '');
   if (!researchRuns.length) out.push('_No research requests were made._', '');

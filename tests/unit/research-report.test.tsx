@@ -75,7 +75,7 @@ describe('research report', () => {
     expect(md).toContain('1. <https://cite.example/1> — returned by Gemini');
     expect(md).toContain('2. <https://a.example/x> — mentioned by Gemini');
     expect(md).not.toContain('javascript:');
-    const sources = md.slice(md.indexOf('## Sources'), md.indexOf('## Research log'));
+    const sources = md.slice(md.indexOf('## Sources'), md.indexOf('## Evidence check'));
     expect(sources).not.toContain('user:pw');
     expect(sources.match(/^\d+\. /gm)).toHaveLength(2);
     expect(md).toContain('#### 1.1 Gemini');
@@ -86,7 +86,7 @@ describe('research report', () => {
     expect(md).toContain('Ignored field "x".');
     expect(md).toContain('2026-01-02T00:00:00.000Z');
     // No line outside a quote comes from model text.
-    expect(md.split('\n').filter((l) => /^#{1,2} /.test(l))).toEqual(['# Solar storage', '## Summary', '## Sources', '## Research log', '## Notes']);
+    expect(md.split('\n').filter((l) => /^#{1,2} /.test(l))).toEqual(['# Solar storage', '## Summary', '## Sources', '## Evidence check', '## Research log', '## Notes']);
   });
 
   it('says when there is no summary yet', () => {
