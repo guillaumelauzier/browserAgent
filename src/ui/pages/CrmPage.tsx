@@ -468,6 +468,15 @@ function ReviewPanel({ view, item, capture, busy, run, onView }: { view: CrmView
         <FitReview contactId={item.id} view={view} busy={busy} run={run} />
         <h3 className="small">Professional contact details</h3>
         {capture && <p className="muted small" data-testid="crm-capture-prefilled">Details saved on {capture.provenance.capturedOn} are filled in. Saving replaces them with what is shown here: a box you empty is removed from the saved details.</p>}
+        {!!capture?.history?.length && <details className="small">
+          <summary>Capture history</summary>
+          <ul>{capture.history.map(({ provenance, capturedAt, updated, removed }, i) => <li key={`${capturedAt}:${i}`}>
+            <time dateTime={new Date(capturedAt).toISOString()}>{new Date(capturedAt).toLocaleString()}</time>
+            { ` · ${provenance.source.replaceAll('_', ' ')} · ${provenance.lawfulBasis.replaceAll('_', ' ')}` }
+            {!!updated?.length && ` · Saved ${updated.map((field) => FIELD_LABEL[field]).join(', ')}`}
+            {!!removed?.length && ` · Removed ${removed.map((field) => FIELD_LABEL[field]).join(', ')}`}
+          </li>)}</ul>
+        </details>}
         {CONTACT_FIELDS.map((f) => (
           <Field key={f} label={FIELD_LABEL[f]}>
             <Input value={fields[f] ?? ''} onChange={(e) => setFields({ ...fields, [f]: e.target.value })} />

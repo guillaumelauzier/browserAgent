@@ -36,6 +36,7 @@ Optional fields added to stored records without a schema version change. Older r
 | Record | Field | Meaning | Issue |
 |---|---|---|---|
 | `CrmState` (`crm` key) | `suppressed?` | Keyed hashes of contacts the owner skipped or deleted, so an import does not bring them back. | #358 |
+| `ContactCapture` (`crm` key) | `history?` | Up to five local revisions with source, processing basis, timestamps and field names. Previous values are not copied. The owner can delete the history with the contact and each revision expires independently. | #70 |
 | `JobRecord` | `columnDrift?` | Header-row mismatch detected before a write; the job stays paused until a remap or matching headers clear it. | #14 |
 | `JobRecord` | `setupPending?` | Start-of-run writes (status header, duplicate marks) were blocked; Resume performs them first. | #14 |
 | `JobRecord.current` | `manualValues?` | Typed manual values held back by column drift; written on Resume under the confirmed mapping. | #14 |

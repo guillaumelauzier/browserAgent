@@ -18,12 +18,12 @@ const SCHEMA = {
   columns: { crmId: 'CRM ID', name: 'Name', profileUrl: 'LinkedIn', company: 'Company', role: 'Role', location: 'Location', email: 'Business email', phone: 'Business phone', website: 'Website', industry: 'Industry', icpTags: 'ICP tags', icpRationale: 'ICP rationale', source: 'Source', lastVerified: 'Last verified', reviewStatus: 'Review status' },
 };
 
-function setup(sheet: FakeSheet = syntheticCrm(), opts: { batchRows?: number; area?: ReturnType<typeof memoryArea> } = {}) {
+function setup(sheet: FakeSheet = syntheticCrm(), opts: { batchRows?: number; area?: ReturnType<typeof memoryArea>; now?: () => number } = {}) {
   const area = opts.area ?? memoryArea();
   const store = new CrmStore(area);
   const audit: AuditEntry[] = [];
   let n = 0;
-  const svc = new CrmService({ store, transport: () => sheet, now: () => NOW, newId: () => `id${++n}`, audit: async (e) => void audit.push(e) });
+  const svc = new CrmService({ store, transport: () => sheet, now: opts.now ?? (() => NOW), newId: () => `id${++n}`, audit: async (e) => void audit.push(e) });
   return { sheet, store, svc, audit, area, init: async () => {
     await svc.configure({ sheet: { spreadsheetId: 'SYNTHETIC-spreadsheet-EXAMPLE-id-0000', sheetId: 7, sheetTitle: 'Contacts' }, schema: SCHEMA, retentionDays: 30, ...(opts.batchRows && { batchRows: opts.batchRows }), taxonomy: { segments: [{ id: 'vc', label: 'VC partner', criteria: [{ dimension: 'seniority', attribute: 'role', match: { anyOf: ['partner'] } }, { dimension: 'industry', attribute: 'industry', match: { anyOf: ['venture capital'] } }] }] } });
     return svc.importQueue();
@@ -60,6 +60,68 @@ describe('CRM review queue import from Sheets (#71)', () => {
       ['li:dee-fixture', 'https://www.linkedin.com/in/dee-fixture'],
     ]);
     expect(r.issues).toEqual([]);
+  });
+});
+
+describe('local capture history', () => {
+  it('records provenance and changed field names across reload, and expires older revisions independently', async () => {
+    const day = 86_400_000;
+    let time = NOW;
+    const now = () => time;
+    const { svc, init, area, store, sheet } = setup(syntheticCrm(), { now });
+    await init();
+    await captureAda(svc);
+    await store.update((s) => { delete s.captures[0]!.history; }); // A record saved by the preceding version.
+    time += 2 * day;
+    const saved = await svc.capture({
+      contactId: 'crm:c-001', source: 'manual_paste', lawfulBasis: 'consent', ownerConfirmed: true,
+      fields: { email: 'revised@example.test', phone: null },
+    });
+    expect(saved.ok).toBe(true);
+    const reloaded = setup(sheet, { area, now });
+    const captures = (await reloaded.svc.view()).captures;
+    expect(captures[0]?.history).toMatchObject([
+      { provenance: { source: 'manual_paste', lawfulBasis: 'consent', capturedOn: '2026-12-03' }, updated: ['email'], removed: ['phone'] },
+      { provenance: { source: 'manual_entry', lawfulBasis: 'legitimate_interest', capturedOn: '2026-12-01' } },
+    ]);
+    expect(captures[0]?.fields.phone).toBeUndefined();
+    expect(JSON.stringify(area.data)).not.toContain('ada@example.test');
+    expect(await reloaded.svc.exportCsv()).not.toContain('manual_entry');
+    expect(sheet.log.some((entry) => entry.startsWith('write'))).toBe(false);
+    time = NOW + 31 * day;
+    expect((await reloaded.svc.view()).captures[0]?.history).toHaveLength(1);
+    await reloaded.svc.deleteContact('crm:c-001');
+    expect(JSON.stringify(area.data)).not.toMatch(/revised@example\.test|"history"/);
+  });
+
+  it('keeps only the five latest confirmed revisions and never records rejected saves', async () => {
+    const { svc, init } = setup();
+    await init();
+    for (let i = 0; i < 7; i++) {
+      expect((await svc.capture({ contactId: 'crm:c-001', source: 'manual_entry', lawfulBasis: 'consent',
+        ownerConfirmed: true, fields: { role: `Synthetic role ${i}` } })).ok).toBe(true);
+    }
+    const before = (await svc.view()).captures[0]!;
+    expect(before.history).toHaveLength(5);
+    expect(before.fields.role).toBe('Synthetic role 6');
+    expect(JSON.stringify(before.history)).not.toContain('Synthetic role');
+    expect((await svc.capture({ contactId: 'crm:c-001', source: 'manual_entry', lawfulBasis: 'consent',
+      ownerConfirmed: false, fields: { role: 'Unconfirmed edit' } })).ok).toBe(false);
+    expect((await svc.view()).captures[0]).toEqual(before);
+  });
+
+  it('records both confirmed edits when different fields are saved concurrently', async () => {
+    const { svc, init } = setup();
+    await init();
+    const owner = { contactId: 'crm:c-001', source: 'manual_entry' as const, lawfulBasis: 'consent' as const, ownerConfirmed: true };
+    const saved = await Promise.all([
+      svc.capture({ ...owner, fields: { role: 'Synthetic partner' } }),
+      svc.capture({ ...owner, fields: { company: 'Synthetic company' } }),
+    ]);
+    expect(saved.every((result) => result.ok)).toBe(true);
+    const capture = (await svc.view()).captures[0]!;
+    expect(capture.fields).toEqual({ role: 'Synthetic partner', company: 'Synthetic company' });
+    expect(capture.history?.flatMap((revision) => revision.updated ?? []).sort()).toEqual(['company', 'role']);
   });
 });
 

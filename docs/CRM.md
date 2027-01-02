@@ -134,6 +134,13 @@ Benchmark: `npm run bench:connections` ([results](BENCHMARKS.md#connections-impo
 
 ## Manual review and shared restrictions
 
+The contact review card's **Capture history** shows up to five confirmed saves
+with their dates, source, processing basis, and fields saved or removed. It
+keeps field names and provenance. The contact's latest values remain in the
+capture. Earlier values are never copied into history. Each revision retains
+its own expiry, and deleting the contact clears the history. History stays
+in the local review card and is omitted from Sheets updates and CSV exports.
+
 The manual path offers a plain owner-opened link and a form. The agent, generic browser commands, table jobs and workflows retain their existing restrictions. Only the dedicated reader in [selectedProfile.ts](../src/browser/selectedProfile.ts) handles the one-time exception.
 
 - The guard runs at the service boundary: the background builds `CrmService` with the Sheets API base URL, which is checked with `assertCrmApiUrl` (LinkedIn refused as manual-only, any host but `sheets.googleapis.com` refused; the local e2e mock host is accepted only in e2e builds). A failing endpoint disables every CRM network call with `POLICY_BLOCKED`: the service's own reads and writes, and the reads the CRM routes make themselves (worksheet list and header row for "Read headers", "Use this worksheet" and "Create worksheet"). All of them go through the CRM's own Sheets client.
