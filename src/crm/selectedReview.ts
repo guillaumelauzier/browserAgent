@@ -219,7 +219,8 @@ export async function collectSelected(s: CrmState, t: CrmSheetsTransport, input:
       : f.label + ' — ' + (f.status === 'weak' ? 'no match' : f.status) +
         (f.status === 'match' ? ' (' + f.reasons.flatMap(r => r.rule ? [r.rule] : []).join(', ') + ')' : ''));
     candidates.push({ contactId: target.id, source: target.row, url: target.url,
-      email: values.email, phone: values.phone, matches: fit.tags,
+      email: values.email, phone: values.phone, matches: fit.tags, missing,
+      holds: fit.fits.filter(f => f.decidedBy === 'owner' && f.status !== 'match').map(f => f.label),
       evidence: Object.fromEntries(fit.fits.filter(f => f.status === 'match').map(f => [f.label, f.decidedBy === 'owner' ? 'Your recorded assessment: match'
         : f.reasons.flatMap(r => r.code === 'CRITERION_MATCHED' && r.rule ? [`${r.attribute} ${r.rule}`] : []).join(', ')])) });
     reports.push({ row: target.row, missing, projects, ...(reused.has(target.id) && { reused: true }) });

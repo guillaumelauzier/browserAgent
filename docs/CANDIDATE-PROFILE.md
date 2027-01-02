@@ -8,7 +8,7 @@ A fact is one statement in the owner's words: contact, employment, skill, qualif
 
 | Property | Rule |
 |---|---|
-| Wording | Written by the owner per language (English, French, Spanish, German). Nothing is translated. |
+| Wording | Written by the owner per language (English, French, Spanish, German, Italian, Arabic). Nothing is translated. |
 | Source | The owner's own record, an imported file, or an approved file. |
 | Effective date | Not used before that day. |
 | Permitted uses | CV, cover letter, application form. None by default. No use covers a model or an employer. |

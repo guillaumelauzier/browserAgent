@@ -156,8 +156,9 @@ export function parseDate(input: string | undefined, locale = ''): string | unde
   m = /(?<!\d)(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?!\d)/.exec(text);
   if (m) {
     const [a, b, y] = [+m[1]!, +m[2]!, +m[3]!];
-    if (/^en-(?:us|ca)$/i.test(locale) && a !== b && a <= 12 && b <= 12) return undefined;
-    return a > 12 || !/^en-(?:us|ca)$/i.test(locale) ? iso(y, b, a) : iso(y, a, b);
+    const northAmerican = /-(?:us|ca)(?:$|-)/i.test(locale);
+    if (northAmerican && a !== b && a <= 12 && b <= 12) return undefined;
+    return a > 12 || !northAmerican ? iso(y, b, a) : iso(y, a, b);
   }
   const month = (w: string) => MONTHS.findIndex((names) => names.includes(w)) + 1;
   m = /(?<!\d)(\d{1,2})(?:\.|st|nd|rd|th|er)?\s+(?:de\s+)?(\p{L}+)\.?,?\s+(\d{4})(?!\d)/u.exec(text);

@@ -46,6 +46,7 @@ export interface MarketingProject {
   offer: string;
   /** The page a visitor lands on. */
   landingPage?: string;
+  ruleVersion?: string;
 }
 
 export interface MarketingOptions {
@@ -248,8 +249,12 @@ export function buildMarketingReport(input: { records: readonly FitRecord[]; pro
   const { records, touched } = applyCorrections(input.records, input.corrections ?? []);
   const shown = (n: number) => (n === 0 || n >= minCohort ? { count: n } : {});
 
-  const eligible = new Map(input.projects.map((p) => [p.id, latest(records, p.id, input.ruleVersion)] as const));
+  const eligible = new Map(input.projects.map((p) => [p.id, latest(records, p.id, p.ruleVersion ?? input.ruleVersion)] as const));
   const active = new Map([...eligible].map(([id, rs]) => [id, rs.filter((r) => !r.excluded)] as const));
+  const groupCache = new Map([...active].map(([id, rs]) => {
+    const judged = known(rs);
+    return [id, new Map(DIMENSIONS.map((dimension) => [dimension, groupBy(judged, dimension)]))] as const;
+  }));
   const strongIds = new Map([...active].map(([id, rs]) => [id, new Set(rs.filter((r) => r.fit === 'strong').map((r) => r.contactId))] as const));
 
   const projects = input.projects.map((p): ProjectReport => {
@@ -259,7 +264,7 @@ export function buildMarketingReport(input: { records: readonly FitRecord[]; pro
     for (const r of eligible.get(p.id)!) if (r.excluded) reasons.set(r.excluded, (reasons.get(r.excluded) ?? 0) + 1);
     const corrected = all.filter((r) => touched.has(`${r.contactId}\n${p.id}`)).length;
     const report: ProjectReport = {
-      projectId: p.id, name: p.name, status: 'ready', ruleVersion: input.ruleVersion, sample: all.length >= minCohort ? all.length : 0,
+      projectId: p.id, name: p.name, status: 'ready', ruleVersion: p.ruleVersion ?? input.ruleVersion, sample: all.length >= minCohort ? all.length : 0,
       excluded: [...reasons].map(([reason, n]) => ({ reason, ...shown(n) })), ...(corrected >= minCohort && { corrected }),
       unknownFitRate: pct(all.length - judged.length, all.length), staleRate: pct(all.filter((r) => r.sourceDate < staleBefore).length, all.length),
       distributions: [], findings: [], overlap: [],
@@ -272,7 +277,7 @@ export function buildMarketingReport(input: { records: readonly FitRecord[]; pro
 
     const overall = strong(judged) / judged.length;
     for (const { dimension, groups } of report.distributions) {
-      const members = groupBy(judged, dimension);
+      const members = groupCache.get(p.id)!.get(dimension)!;
       for (const g of groups) {
         const m = members.get(g.value.toLowerCase())?.members ?? [];
         if (m.length < minCohort) continue;
@@ -280,7 +285,7 @@ export function buildMarketingReport(input: { records: readonly FitRecord[]; pro
         const bounds = wilson(strong(m), m.length);
         const contestedBy = input.projects.filter((o) => {
           if (o.id === p.id) return false;
-          const other = groupBy(known(active.get(o.id)!), dimension).get(g.value.toLowerCase())?.members ?? [];
+          const other = groupCache.get(o.id)?.get(dimension)?.get(g.value.toLowerCase())?.members ?? [];
           return other.length >= minCohort && strong(other) / other.length >= bounds.low;
         }).map((o) => o.id);
         const stale = m.filter((r) => r.sourceDate < staleBefore).length / m.length;

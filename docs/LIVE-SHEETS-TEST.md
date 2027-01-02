@@ -346,6 +346,16 @@ Steps 3–5 are rehearsed against the fake worksheet in [`crm-live-test-fixture.
   - Still no link, ID, e-mail address or title anywhere in the report.
 - **Record:** the redacted report (evidence artifact 2).
 
+### S20A. Owner-assisted import and overlapping project destinations
+
+Run this on the same dedicated synthetic workbook before disconnecting. Use the synthetic records already supplied above and keep the spreadsheet links and contact details local.
+
+1. Add two assessment tabs named **Pilot technical** and **Pilot overlap**, each with row 1 **Source row**, **URL**, **ICP fit**, **Reviewed**, **Email Address**, **Phone**. Configure one local ICP segment called **Pilot fit** matching the supplied synthetic role you chose. Save both destinations in **Project destinations → Assessment worksheets** as `Pilot technical = Pilot fit, Pilot overlap = Pilot fit`.
+2. **Import from sheet**. In the CRM panel, add or re-save an owner-entered `example.org` email for the synthetic contact with that role. Click **Preview changes** and compare the two tab titles, worksheet IDs, source row and captured value with the workbook. Use the workbook's version history to confirm the preview made no edit.
+3. Approve the exact source fills and project distribution. Verify that both destination tabs show the same contact once, the job confirms both placements, and the other contacts and unmapped fields are unchanged. Re-import and preview again. No additional rows should be proposed for the contact. Discard that preview.
+4. Add a second local match but leave its destination rows empty. Preview, then rename a mapped header in one destination. Approve the preview. Confirm that the project batch stops and report which source edits had already been verified. Restore the header, re-import and preview. If a Google request outcome was uncertain, run **Check the sheet (reconcile)** first and confirm from version history that the check creates no edit.
+5. Record whether both overlaps were verified, whether a repeat proposed duplicates, whether the schema change blocked the project batch and whether reconciliation was read-only. Report only counts and yes/no results on #76. If the uncertain path could not be reproduced, record it as unexecuted.
+
 ### S21. Disconnect and revoke
 
 1. **Settings → Google account → Connect Google (step by step)** → **Disconnect**.

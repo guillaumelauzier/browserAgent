@@ -61,34 +61,56 @@ const MAX_JOBS = 10;
 
 export class CrmStore implements CrmJobRepo {
   private cache: CrmState | null = null;
-  private recovered = false;
+  private reading: Promise<CrmState> | undefined;
+  private writes: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly area: KeyValueArea) {}
 
   async load(): Promise<CrmState> {
     if (this.cache) return this.cache;
+    return (this.reading ??= this.readState().finally(() => { this.reading = undefined; }));
+  }
+
+  private async readState(): Promise<CrmState> {
     const raw = (await this.area.get(KEY))[KEY] as Partial<CrmState> | undefined;
     const base = emptyCrmState();
     const s: CrmState = raw && raw.version === 1 ? { ...base, ...raw, config: { ...base.config, ...raw.config } } : base;
-    if (!this.recovered) {
-      // A sync that was running when the worker stopped is never resumed on its own.
-      s.jobs = s.jobs.map((j) => CrmSyncEngine.recover(j));
-      this.recovered = true;
-    }
+    // A sync that was running when the worker stopped is never resumed on its own.
+    s.jobs = s.jobs.map((j) => CrmSyncEngine.recover(j));
     this.cache = s;
     return s;
   }
 
-  async save(s: CrmState): Promise<void> {
-    this.cache = s;
-    await this.area.set({ [KEY]: s });
+  private write<T>(mutate: () => Promise<T>): Promise<T> {
+    const next = this.writes.then(mutate);
+    this.writes = next.catch(() => undefined);
+    return next;
   }
 
-  async update(fn: (s: CrmState) => void | CrmState): Promise<CrmState> {
-    const s = await this.load();
-    const next = fn(s) ?? s;
-    await this.save(next);
-    return next;
+  private async persist(s: CrmState): Promise<void> {
+    await this.area.set({ [KEY]: s });
+    this.cache = s;
+  }
+
+  async save(s: CrmState): Promise<void> {
+    return this.write(async () => {
+      // Let an initial read finish first so it cannot replace the saved cache.
+      await this.load();
+      await this.persist(s);
+    });
+  }
+
+  /** Return false to leave both storage and the in-memory snapshot unchanged. */
+  async update(fn: (s: CrmState) => void | CrmState | false): Promise<CrmState> {
+    return this.write(async () => {
+      const current = await this.load();
+      const draft = structuredClone(current);
+      const changed = fn(draft);
+      if (changed === false) return current;
+      const next = changed ?? draft;
+      await this.persist(next);
+      return next;
+    });
   }
 
   /** Deletes every CRM record kept locally (queue, captures, jobs, ownership, config). */
@@ -102,9 +124,16 @@ export class CrmStore implements CrmJobRepo {
   }
 
   async putJob(job: SyncJob): Promise<void> {
-    await this.update((s) => {
-      const rest = s.jobs.filter((j) => j.id !== job.id);
-      s.jobs = [structuredClone(job), ...rest].sort((a, b) => b.createdAt - a.createdAt).slice(0, MAX_JOBS);
+    await this.write(async () => {
+      const current = await this.load();
+      const rest = current.jobs.filter((j) => j.id !== job.id);
+      const ordered = [structuredClone(job), ...rest].sort((a, b) => b.createdAt - a.createdAt);
+      const keep = new Set(ordered.filter(hasOpenIntent).map((j) => j.id));
+      for (const candidate of ordered) {
+        if (keep.size >= MAX_JOBS) break;
+        keep.add(candidate.id);
+      }
+      await this.persist({ ...current, jobs: ordered.filter((j) => keep.has(j.id)) });
     });
   }
 
@@ -113,8 +142,9 @@ export class CrmStore implements CrmJobRepo {
   }
 
   async putOwned(list: OwnedFormat[]): Promise<void> {
-    await this.update((s) => {
-      s.owned = structuredClone(list);
+    await this.write(async () => {
+      const current = await this.load();
+      await this.persist({ ...current, owned: structuredClone(list) });
     });
   }
 }
@@ -141,9 +171,14 @@ function dropBefore<T extends { contactId: string }>(list: readonly T[], cursor:
 export function scrubJobs(jobs: readonly SyncJob[], ids: ReadonlySet<string>): SyncJob[] {
   if (!ids.size) return [...jobs];
   return jobs.map((job) => {
+    const pending = job.intents.filter((intent) => intent.status === 'pending' || intent.status === 'uncertain');
+    const removed = pending.some((intent) => intent.rows.some((row) => ids.has(row.contactId)) ||
+      intent.formats?.some((format) => ids.has(format.contactId))) ||
+      (job.distribution?.state === 'pending' && job.distribution.projects.some((project) => project.routes.some((route) => ids.has(route.contactId))));
     const plans = dropBefore(job.plans, job.cursor, ids);
     const next: SyncJob = {
       ...job,
+      ...(removed && { missingVerificationEvidence: true }),
       plans: plans.list,
       cursor: plans.cursor,
       issues: job.issues.filter((i) => !ids.has(i.contactId)),

@@ -10,6 +10,8 @@ import type { SyncJob } from '../crm/sync';
 
 export interface CrmDeps {
   service: CrmService;
+  /** Aggregate professional evidence from the local store and owned QA reports. */
+  marketing?: (minCohort: number) => Promise<import('../crm/marketingView').MarketingView>;
   /** Connections export import (#358). Absent: import requests are refused. */
   connections?: ConnectionsImport;
   readProfile?: import('../crm/selectedReview').ProfileReader;
@@ -137,6 +139,9 @@ export async function routeCrm(req: CrmRequest, d: CrmDeps): Promise<UiResponseM
   switch (req.type) {
     case 'crmView':
       return s.view();
+    case 'crmMarketing':
+      if (!d.marketing) throw new AgentError('INVALID_STATE', 'Local marketing reports are unavailable.', false);
+      return d.marketing(req.minCohort);
     case 'crmInspectWorksheet': {
       const { headers } = await readHeaders(s, d.sheets, req.url, req.sheetId, req.headerRow);
       return { headers };

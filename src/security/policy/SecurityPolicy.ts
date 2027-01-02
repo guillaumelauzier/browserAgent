@@ -215,6 +215,7 @@ export function classifyAction(action: BrowserAction, ctx: PolicyContext): Polic
 
   switch (action.type) {
     case 'click': {
+      if (action.expectedApplication) raise('sensitive', 'Submits a reviewed application.');
       if (t) {
         if (submitsForm(t)) raise('sensitive', 'Control submits a form.');
         const why = consequentialControl(t);

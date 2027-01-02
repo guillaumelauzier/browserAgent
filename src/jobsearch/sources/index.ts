@@ -3,6 +3,7 @@
  * and sites of the supported sources come from the registry (#341);
  * whether anything may run automatically is `decideJobAction`'s answer alone.
  */
+import { onJobSite } from '../../integrations/jobs/decide';
 import { JOB_PROVIDERS, JOB_SOURCES as REGISTERED, type JobProviderId } from '../../integrations/jobs/registry';
 import type { Market } from '../listing';
 import type { JobSource } from './contract';
@@ -67,3 +68,16 @@ export const JOB_SOURCES: readonly JobSource[] = [
   listed('michael-page', 'Michael Page', 'en-AE', ['uae'], ['michaelpage.ae']),
   listed('tanqeeb', 'Tanqeeb', 'en-AE', ['uae'], ['tanqeeb.com']),
 ];
+
+/** Parsing conventions for copied material; these never confer site permissions. */
+export function jobSourceLocales(source: JobSource, market: Market, url?: string): string[] {
+  const sites = REGISTERED.find((pair) => pair.market === market && pair.provider === source.id)?.sites ?? [];
+  const forAddress = url ? sites.filter((site) => onJobSite(url, site)) : [];
+  return [...new Set([...(forAddress.length ? forAddress : sites).map((site) => site.locale), ...(sites.length ? [] : [source.locale])])];
+}
+
+/** A known origin in another market cannot be silently attributed to the selected one. */
+export function sourceMarketMismatch(source: JobSource, market: Market, url: string): boolean {
+  const pairs = REGISTERED.filter((pair) => pair.provider === source.id && pair.sites.some((site) => onJobSite(url, site)));
+  return pairs.length > 0 && !pairs.some((pair) => pair.market === market);
+}

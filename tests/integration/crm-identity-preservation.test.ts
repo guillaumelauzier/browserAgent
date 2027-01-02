@@ -475,7 +475,7 @@ describe('row-level read-back (#76, #5): only written rows are read, every writt
     expect(s.api.log.map((l) => l.kind)).toEqual(['grid', 'meta', 'grid']);
   });
 
-  it('an uncertain write is reconciled by reading back only its rows, never resent', async () => {
+  it('reconciles an uncertain write in one read of the header and only the affected rows', async () => {
     const s = setup();
     const job = await s.engine().preview(SCHEMA, [proposal(2, { email: 'p2@example.test' }), proposal(5, { email: 'p5@example.test' })]);
     await s.engine().approve(job.id, approveAll(job), { formatting: false });
@@ -493,6 +493,6 @@ describe('row-level read-back (#76, #5): only written rows are read, every writt
     s.api.log = [];
     const settled = await engine.reconcile(job.id);
     expect(results(settled)).toEqual({ 'crm:c-2': 'verified', 'crm:c-5': 'verified' });
-    expect(s.api.log.map((l) => [l.kind, l.ranges])).toEqual([['grid', ["'Contacts'!A3:H3", "'Contacts'!A6:H6"]]]);
+    expect(s.api.log.map((l) => [l.kind, l.ranges])).toEqual([['grid', ["'Contacts'!A1:H1", "'Contacts'!A3:H3", "'Contacts'!A6:H6"]]]);
   });
 });

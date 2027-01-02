@@ -5,6 +5,8 @@
  */
 
 /** Describes an element semantically. At least one field must be provided. */
+import type { ApplicationFormGuard } from './results';
+
 export interface ElementTarget {
   /** Reference returned by a previous `snapshot` of the same document. */
   ref?: string;
@@ -69,12 +71,16 @@ export interface SnapshotAction extends ActionBase {
    * read-only DOM queries (#238). Default: visible elements only, those in the viewport first.
    */
   includeHidden?: boolean;
+  /** Internal owner application review; read native form evidence in the top frame only. */
+  applicationForms?: boolean;
 }
 export interface ClickAction extends ActionBase {
   type: 'click';
   target: ElementTarget;
   /** Answers at once instead of waiting for the page to become quiet. The effect is then not verified; the result is `{ at }`, the time of the click. */
   noWait?: boolean;
+  /** Internal owner application review; recheck the native destination and reviewed form state before clicking. */
+  expectedApplication?: ApplicationFormGuard;
 }
 export interface TypeAction extends ActionBase {
   type: 'type';

@@ -36,6 +36,7 @@ export function fieldsOf(elements: readonly ResolvedElement[]): FormField[] {
       ...(e.options && { options: e.options.filter((o) => !o.disabled).map((o) => o.text) }),
       required: /\*\s*$|\((?:required|pflichtfeld|obligatoire|obbligatorio)\)/i.test(label),
       ...(e.sensitiveField && { sensitive: true }),
+      ...(e.valueTruncated && { truncated: true }),
     }];
   });
 }
@@ -49,21 +50,30 @@ export function browserForm(perform: (action: BrowserAction) => Promise<ActionRe
   const change = async (action: BrowserAction): Promise<FormEffect> => ((await run<{ formSubmitted?: boolean } | undefined>(action))?.formSubmitted ? { submitted: true } : {});
   // The ref must still be the reviewed element, never one that merely looks alike.
   const exact = (ref: string) => ({ ref, noRebind: true });
+  const read = async (final: boolean): Promise<FormPage> => {
+    const snap = await run<PageSnapshot>({ type: 'snapshot', includeHidden: true, ...(final && { applicationForms: true }) });
+    if (snap.truncated) throw new AgentError('INVALID_STATE', 'The form is too large to read completely. Fill it in yourself.', false);
+    const page = await run<PageInspection>({ type: 'inspectPage', include: ['headings', 'text'], maxTextLength: 20_000 });
+    if (page.url !== snap.url) throw new AgentError('APPROVAL_STALE', 'The page changed while it was read. Review it again.', false);
+    const nativeApplications = snap.nativeApplications ?? [];
+    const nativeFields = new Map(nativeApplications.flatMap((form) => form.fields.map((field) => [field.ref, field] as const)));
+    const fields = fieldsOf(snap.elements).map((field) => {
+      const native = nativeFields.get(field.ref);
+      return native ? { ...field, required: field.required || native.required, radioGroup: native.radioGroup, files: native.files } : field;
+    });
+    return {
+      url: snap.url, title: snap.title, text: [...(page.headings ?? []).map((h) => h.text), page.text ?? ''].join('\n'),
+      fields, requireJobEvidence: true, ...(final && { nativeApplications }),
+      buttons: snap.elements.filter((e) => e.visible && !e.disabled && (e.role === 'button' || e.role === 'link')).map((e) => ({ ref: e.ref, name: e.name, ...(e.href && { href: e.href }) })),
+      ...(snap.challenge && { challenge: true }),
+    };
+  };
   return {
-    async read(): Promise<FormPage> {
-      const snap = await run<PageSnapshot>({ type: 'snapshot', includeHidden: true });
-      if (snap.truncated) throw new AgentError('INVALID_STATE', 'The form is too large to read completely. Fill it in yourself.', false);
-      const page = await run<PageInspection>({ type: 'inspectPage', include: ['headings', 'text'], maxTextLength: 20_000 });
-      return {
-        url: snap.url, title: snap.title, text: [...(page.headings ?? []).map((h) => h.text), page.text ?? ''].join('\n'),
-        fields: fieldsOf(snap.elements),
-        buttons: snap.elements.filter((e) => e.visible && !e.disabled && (e.role === 'button' || e.role === 'link')).map((e) => ({ ref: e.ref, name: e.name, ...(e.href && { href: e.href }) })),
-        ...(snap.challenge && { challenge: true }),
-      };
-    },
+    read: () => read(false),
+    readForSubmit: () => read(true),
     type: (ref, text) => change({ type: 'type', target: exact(ref), text, clear: true, pressEnter: false }),
     select: (ref, option) => change({ type: 'select', target: exact(ref), value: option }),
     check: (ref) => change({ type: 'check', target: exact(ref), checked: true }),
-    click: async (ref) => void (await run({ type: 'click', target: exact(ref) })),
+    click: async (ref, guard) => void (await run({ type: 'click', target: exact(ref), ...(guard && { expectedApplication: guard }) })),
   };
 }
