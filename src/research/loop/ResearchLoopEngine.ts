@@ -238,6 +238,7 @@ function newPromptInHistory(turn: ChatTurn, ins: ChatInspection): boolean {
   return submittedMatches(ins.lastUserText, turn.text, ins.lastUserFingerprint);
 }
 
+const REPLY_UNBOUND = '[COORDINATOR_REPLY_UNBOUND]';
 function replyMatchesTurn(turn: ChatTurn, ins: ChatInspection): boolean {
   if (turn.kind !== 'adopt' || turn.session !== 'coordinator') return newPromptInHistory(turn, ins);
   const base = turn.baseline;
@@ -807,7 +808,15 @@ export class ResearchLoopEngine {
       } else if (turn.state === 'replied' && exactRound?.exact) {
         // EXACT MODE HOOK: no correction is typed; the coordinator's latest finished reply is read again.
         if (!turn.error) throw new AgentError('INVALID_STATE', 'The coordinator has nothing to retry.');
-        if (!(await this.exactLoop().rereadLatest(p, exactRound))) return p;
+        if (!(await this.exactLoop().rereadLatest(p, exactRound, true))) return p;
+      } else if (exactRound?.exact && turn.state === 'blocked' && turn.submittedAt && turn.error?.startsWith(REPLY_UNBOUND)) {
+        // The owner wrote in this conversation after the saved prompt, so that prompt can never be the
+        // latest again. They checked the exchange and asked: its latest reply is read. Nothing is typed.
+        if (!(await this.exactLoop().rereadLatest(p, exactRound, true))) return p;
+        turn.state = 'failed';
+        turn.error = `Superseded: you asked to read the coordinator's latest reply instead. ${turn.error}`;
+        turn.updatedAt = this.now();
+        await this.d.repo.putTurn(turn);
       } else if (turn.state === 'replied') {
         if (!turn.error) throw new AgentError('INVALID_STATE', 'The coordinator has nothing to retry.');
         p.corrections = 0;
@@ -2477,7 +2486,7 @@ export class ResearchLoopEngine {
     // A reply count alone is not evidence that the reply answers the saved prompt.
     const newQuietAnswer = ins.assistantCount > base.assistantCount && !ins.generating && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000);
     if (!researcher && !boundReply && newQuietAnswer && ins.lastUserText && text.trim()) {
-      return this.blockTurn(p, turn, '[COORDINATOR_REPLY_UNBOUND] The newest reply could not be tied to the submitted prompt. Check the latest exchange in the saved conversation, then resume to read again.', 'other');
+      return this.blockTurn(p, turn, `${REPLY_UNBOUND} The newest reply could not be tied to the submitted prompt. Check the latest exchange in the saved conversation. ${turn.roundId && isExactMode(p.config) ? 'To use its latest reply, select "Ask coordinator again" (nothing is typed).' : 'Then resume to read again.'}`, 'other');
     }
     const hasReply = boundReply && ins.assistantCount > base.assistantCount && text.trim().length > 0;
     const researching = researcher && ins.research?.state === 'running';
