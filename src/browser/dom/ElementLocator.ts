@@ -3,6 +3,7 @@ import { AgentError, type ResolvedElement } from '../../shared/types/results';
 import { accessibleName, collapse, contentText, getRole, labelText } from './accessibility';
 import { type DOMInspector, type RefFingerprint, fingerprintOf, isInteractive, isPresented, pageKey, walkElements } from './DOMInspector';
 import { inChallengeWidget } from './challenge';
+import { queryAllDeep } from './deepDom';
 import { unusableReason } from './reachability';
 
 /** Why a ref could not be used (STALE_REF details.reason). */
@@ -164,9 +165,9 @@ export class ElementLocator {
       if (usable.length === 1) top = usable;
     }
     if (top.length > 1) {
-      throw new AgentError('AMBIGUOUS_TARGET', `${top.length} elements match ${describeTarget(target)} equally well. Refine the target or pass nth / ref.`, false, {
-        candidates: top.slice(0, MAX_AMBIGUOUS_CANDIDATES).map((m) => this.inspector.describe(m.el)),
-      });
+      const candidates = top.slice(0, MAX_AMBIGUOUS_CANDIDATES).map((m) => this.inspector.describe(m.el));
+      this.inspector.tellApart(candidates);
+      throw new AgentError('AMBIGUOUS_TARGET', `${top.length} elements match ${describeTarget(target)} equally well. Refine the target or pass nth / ref.`, false, { candidates });
     }
     const winner = top[0]!;
     return { element: winner.el, description: this.inspector.describe(winner.el), matchCount: matches.length };
@@ -239,7 +240,7 @@ export class ElementLocator {
   private candidatePool(target: ElementTarget): Element[] {
     if (target.selector) {
       try {
-        return Array.from(this.doc.querySelectorAll(target.selector));
+        return queryAllDeep(this.doc, target.selector);
       } catch {
         throw new AgentError('INVALID_ACTION', `Invalid CSS selector: ${target.selector}`);
       }

@@ -70,6 +70,8 @@ export interface ResolvedElement {
   valueLength?: number;
   /** A form control in a query snapshot (#239): the fieldset legends and labelled groups around it, nearest first (untrusted page text). */
   sections?: string[];
+  /** One of several controls with the same role and name: the row, card or section that holds only this one (#540, untrusted page text). */
+  near?: string;
   type?: string;
   href?: string;
   placeholder?: string;

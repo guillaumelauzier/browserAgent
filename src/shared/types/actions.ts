@@ -101,7 +101,7 @@ export interface ScrollAction extends ActionBase {
   direction?: ScrollDirection;
   /** Pixels; default ~80% of the viewport. */
   amount?: number;
-  /** Scroll this element into view instead of scrolling the page. */
+  /** Scroll this element into view instead of scrolling the page. With a direction, and in view: scroll the list or panel it is in. */
   target?: ElementTarget;
 }
 export interface SelectAction extends ActionBase {

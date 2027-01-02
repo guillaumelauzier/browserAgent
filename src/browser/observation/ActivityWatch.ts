@@ -1,4 +1,4 @@
-import { walkElements } from '../dom/DOMInspector';
+import { openRoots } from '../dom/deepDom';
 
 /** How long the page is watched after a reading. Bounded, so an open page costs nothing while the agent is idle. */
 const WATCH_MS = 5_000;
@@ -13,8 +13,7 @@ const CHANGES = { subtree: true, childList: true, attributes: true, characterDat
 
 /** Observes the document and its open shadow roots, which a document's own observer does not see into. */
 export function observeAll(observer: MutationObserver, doc: Document): void {
-  observer.observe(doc, CHANGES);
-  for (const el of walkElements(doc)) if (el.shadowRoot) observer.observe(el.shadowRoot, CHANGES);
+  for (const root of openRoots(doc)) observer.observe(root, CHANGES);
 }
 
 /** The kind of place a change was made in: its element and two around it, by tag, role and class. Every row of one table is the same kind. */

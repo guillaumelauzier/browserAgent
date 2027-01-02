@@ -28,7 +28,7 @@ export const ACTION_TOOLS: ToolDefinition[] = [
   tool('press_key', 'Press a key (Enter, Tab, Escape, ArrowDown, ...) on an element or the focused element.', { key: str('Key name.'), ref: REF, reason: REASON }, ['key']),
   tool(
     'scroll',
-    'Scroll the page, or scroll an element into view when ref is given.',
+    'Scroll the page, to ref, or with ref and direction its list.',
     { direction: { type: 'string', enum: ['up', 'down', 'top', 'bottom', 'left', 'right'] }, ref: REF, reason: REASON },
   ),
   tool('select_option', 'Choose an option in a native <select>.', { ref: REF, value: str('Option value or visible label.'), reason: REASON }, ['ref', 'value']),
@@ -293,7 +293,7 @@ export function parseDecision(call: ToolCall, allowed: readonly ToolDefinition[]
       const target = ref(a, false);
       const dir = optString(a, 'direction');
       if (dir && !DIRECTIONS.includes(dir as ScrollDirection)) throw new ToolArgumentError(`"direction" must be one of ${DIRECTIONS.join(', ')}.`);
-      return act(target ? { type: 'scroll', target } : { type: 'scroll', direction: (dir as ScrollDirection | undefined) ?? 'down' });
+      return act(target ? { type: 'scroll', target, ...(dir && { direction: dir as ScrollDirection }) } : { type: 'scroll', direction: (dir as ScrollDirection | undefined) ?? 'down' });
     }
     case 'select_option':
       return act({ type: 'select', target: ref(a, true), value: reqString(a, 'value', 500) });

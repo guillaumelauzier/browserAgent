@@ -5,6 +5,7 @@ import { accessibleName, childrenOf, collapse, contentText, getRole, isContentEd
 import { iconHint } from './iconHint';
 import { pageKey } from '../../shared/util/pageKey';
 import { detectChallenge } from './challenge';
+import { nearTexts } from './deepDom';
 
 /**
  * What a ref named when it was handed out (#144): enough to recognise the
@@ -571,6 +572,25 @@ export class DOMInspector {
     return d;
   }
 
+  /** Says of controls with the same role and name which row or card each belongs to (#540). */
+  tellApart(described: readonly ResolvedElement[]): void {
+    const groups = new Map<string, ResolvedElement[]>();
+    for (const d of described) {
+      const key = `${d.role}|${d.name || d.text || ''}`;
+      const g = groups.get(key);
+      if (g) g.push(d);
+      else groups.set(key, [d]);
+    }
+    for (const g of groups.values()) {
+      if (g.length < 2) continue;
+      const live = g.flatMap((d) => {
+        const el = this.refs.get(d.ref);
+        return el ? [{ d, el }] : [];
+      });
+      nearTexts(live.map((x) => x.el), accessibleName, contentText).forEach((near, i) => near && (live[i]!.d.near = near));
+    }
+  }
+
   /** All interactive elements in document order (including open shadow roots). */
   interactiveElements(): Element[] {
     const out: Element[] = [];
@@ -636,6 +656,7 @@ export class DOMInspector {
     // document order, hidden elements included (marked visible: false), so "first", "2nd" and "last" are positions.
     const ordered = options.includeHidden ? all : [...all.filter((d) => d.inViewport), ...all.filter((d) => !d.inViewport)];
     const elements = ordered.slice(0, max);
+    if (!options.includeHidden) this.tellApart(elements);
     const frames = this.framesAmong(walkElements(this.doc));
     const headings = Array.from(this.doc.querySelectorAll('h1, h2, h3'))
       .filter((h) => isVisible(h))

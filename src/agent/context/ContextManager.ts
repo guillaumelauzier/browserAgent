@@ -55,6 +55,7 @@ function elementLine(e: ResolvedElement): string {
   const label = e.name || e.text || e.placeholder || `<${e.tag}>`;
   parts.push(JSON.stringify(clip(label, LIMITS.elementName)));
   if (e.text && e.name && e.text !== e.name) parts.push(`text=${JSON.stringify(clip(e.text, 60))}`);
+  if (e.near) parts.push(`in=${JSON.stringify(clip(e.near, 60))}`);
   if (e.placeholder && e.placeholder !== label) parts.push(`placeholder=${JSON.stringify(clip(e.placeholder, 60))}`);
   if (e.sensitiveField) parts.push(`(${e.sensitiveField} field: user must fill)`);
   else if (e.value) parts.push(`value=${JSON.stringify(clip(e.value, 60))}`);

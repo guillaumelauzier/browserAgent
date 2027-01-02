@@ -69,6 +69,9 @@ function deepElementFromPoint(doc: Document, p: Point): Element | null {
 
 function isSameTarget(el: Element, hit: Element): boolean {
   if (composedContains(el, hit)) return true;
+  // Words put into a control through a slot belong to the component around it, and a click on them still reaches the control.
+  if (el.getRootNode() instanceof ShadowRoot)
+    for (const slot of [el, ...el.querySelectorAll('slot')]) if (slot instanceof HTMLSlotElement && slot.assignedNodes({ flatten: true }).some((n) => composedContains(n, hit) || (n.nodeType === Node.TEXT_NODE && n.parentNode === hit))) return true;
   // A <label> for the element forwards clicks to it.
   const label = hit.closest('label');
   if (label && ((label as HTMLLabelElement).control === el || label.contains(el))) return true;

@@ -15,6 +15,7 @@
 import { CHALLENGE_TEXT_RE, CHALLENGE_TITLE_RE } from '../../research/orchestration/adapters/notices';
 import type { ChallengeKind, ChallengeSignal } from '../../shared/types/results';
 import { isChallengeFrameUrl } from '../../shared/util/challengeHosts';
+import { openRoots } from './deepDom';
 import { isVisible } from './DOMInspector';
 
 export type { ChallengeKind, ChallengeSignal };
@@ -64,16 +65,22 @@ export const CHALLENGE_WIDGET_SELECTOR = WIDGET_RULES.map((r) => r.selector).joi
 /** Whether an element is, or is inside, a challenge widget or frame. */
 export function inChallengeWidget(el: Element): boolean {
   try {
-    return !!el.closest(CHALLENGE_WIDGET_SELECTOR) || (el.tagName === 'IFRAME' && isChallengeFrameUrl((el as HTMLIFrameElement).src));
+    // A widget can be a web component, or sit in one: out of each shadow root to its host.
+    for (let n: Element | null = el; n; ) {
+      if (n.closest(CHALLENGE_WIDGET_SELECTOR)) return true;
+      const root: Node = n.getRootNode();
+      n = root instanceof ShadowRoot ? root.host : null;
+    }
+    return (el.tagName === 'IFRAME' && isChallengeFrameUrl((el as HTMLIFrameElement).src));
   } catch {
     return false;
   }
 }
 
-function matches(doc: Document, rule: Rule): boolean {
+function matches(roots: readonly (Document | ShadowRoot | Element)[], rule: Rule): boolean {
   let els: Element[];
   try {
-    els = Array.from(doc.querySelectorAll(rule.selector));
+    els = roots.flatMap((r) => Array.from(r.querySelectorAll(rule.selector)));
   } catch {
     return false;
   }
@@ -89,8 +96,9 @@ function collapse(s: string | null | undefined): string {
 export function detectChallenge(doc: Document, url: string = doc.location?.href ?? ''): ChallengeSignal | undefined {
   const evidence: string[] = [];
   let kind: ChallengeKind | undefined;
+  const roots = openRoots(doc);
   for (const rule of WIDGET_RULES) {
-    if (!matches(doc, rule)) continue;
+    if (!matches(roots, rule)) continue;
     if (!evidence.includes(rule.name)) evidence.push(rule.name);
     kind ??= rule.kind;
   }
@@ -122,7 +130,7 @@ export function detectChallenge(doc: Document, url: string = doc.location?.href 
   if (kind) return { kind, evidence, blocking: true };
 
   for (const rule of PASSIVE_RULES) {
-    if (!matches(doc, rule)) continue;
+    if (!matches(roots, rule)) continue;
     if (!evidence.includes(rule.name)) evidence.push(rule.name);
     kind ??= rule.kind;
   }

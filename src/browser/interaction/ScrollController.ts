@@ -33,11 +33,21 @@ export class ScrollController {
     return { container: 'element', before, after, atBoundary: r0.top === r1.top && r0.left === r1.left };
   }
 
-  scroll(direction: ScrollDirection, amount?: number): ScrollOutcome {
+  /** The list or panel that scrolls `el`, or `el` itself when it scrolls. The page is none. */
+  scrollerOf(el: Element): HTMLElement | null {
+    for (let n: Element | null = el; n && n !== this.doc.body && n !== this.doc.documentElement; ) {
+      if (n instanceof HTMLElement && isScrollable(n)) return n;
+      const root: Node = n.getRootNode();
+      n = n.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
+    }
+    return null;
+  }
+
+  scroll(direction: ScrollDirection, amount?: number, inside?: HTMLElement): ScrollOutcome {
     const win = this.doc.defaultView ?? window;
     const se = (this.doc.scrollingElement ?? this.doc.documentElement) as HTMLElement;
     const pageScrollable = se.scrollHeight > win.innerHeight + 1 || se.scrollWidth > win.innerWidth + 1;
-    const container: HTMLElement = pageScrollable ? se : (this.findScrollContainer() ?? se);
+    const container: HTMLElement = inside ? inside : pageScrollable ? se : (this.findScrollContainer() ?? se);
     const isPage = container === se;
     const viewportH = isPage ? win.innerHeight : container.clientHeight;
     const viewportW = isPage ? win.innerWidth : container.clientWidth;
