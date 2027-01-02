@@ -182,6 +182,72 @@ describe('shortlist evidence filters', () => {
     expect(out.suppressed.map(({ group, detail }) => [group.id, detail])).toEqual([[rejected.id, 'Does not match the visa sponsorship filter.']]);
   });
 
+  it.each([
+    ['Switzerland', 'switzerland', { location: 'Zürich' }, 'jobs'],
+    ['Schweiz', 'switzerland', { location: 'Genève' }, 'jobs'],
+    ['Germany', 'switzerland', { location: 'Zürich' }, 'suppressed'],
+    ['Germany', 'europe', { location: 'Berlin', country: 'DE' }, 'jobs'],
+    ['Allemagne', 'europe', { location: 'Berlin, Deutschland' }, 'jobs'],
+    ['Germany', 'europe', { location: 'Wien', country: 'Austria' }, 'suppressed'],
+    ['Germany', 'europe', { location: 'Berlin' }, 'review'],
+    ['United Arab Emirates', 'uae', { location: 'Dubai', country: 'AE' }, 'jobs'],
+    ['UAE', 'uae', { location: 'Dubai' }, 'review'],
+    ['Hamburg', 'europe', { location: 'Berlin' }, 'suppressed'],
+    ['Berlin, Germany', 'europe', { location: 'Berlin', country: 'DE' }, 'jobs'],
+    ['Berlin, Germany', 'europe', { location: 'Berlin' }, 'review'],
+    ['Berlin, Germany', 'europe', { location: 'Berlin', country: 'US' }, 'suppressed'],
+    ['Berlin, Germany', 'europe', { location: 'Hamburg', country: 'DE' }, 'suppressed'],
+    ['Berlin', 'europe', { location: 'Germany' }, 'review'],
+    ['Zürich', 'switzerland', { location: 'Schweiz' }, 'review'],
+    ['Bern, BE', 'switzerland', { location: '3011 Bern' }, 'jobs'],
+    ['Germany', 'switzerland', { location: 'Berlin / Zürich', country: 'DE / CH' }, 'jobs'],
+    ['Deutschland', 'europe', { location: 'Berlin, Germany / Paris, France' }, 'jobs'],
+  ] as const)('a job is left out of %s only when it names another place (%s, %j)', (location, market, fields, expected) => {
+    const job = listing(fields, { market, description: 'Requirements:\n- Python' });
+    const out = shortlist([job], {}, { filters: { location } });
+    expect({ jobs: out.jobs.length, review: out.review.length, suppressed: out.suppressed.length }).toEqual({ jobs: 0, review: 0, suppressed: 0, [expected]: 1 });
+  });
+
+  it('reads a refused sponsorship beside a required permit', () => {
+    const read = (description: string, field?: string) => listing(field ? { sponsorship: field } : {}, { description }).sponsorship;
+    expect(read('Valid work permit required, no visa sponsorship.')).toBe('not_offered');
+    expect(read('Visa sponsorship is not available; a Swiss work permit is required.')).toBe('not_offered');
+    expect(read('', 'No, work permit required')).toBe('not_offered');
+    expect(read('No work visa required.')).toBe('unknown');
+    expect(read('A work permit is required and visa sponsorship is not provided.')).toBe('not_offered');
+  });
+
+  it('reads each part of a sentence about several offers', () => {
+    const read = (description: string) => (({ sponsorship, relocation }) => [sponsorship, relocation])(listing({}, { description }));
+    expect(read('No relocation, visa sponsorship provided.')).toEqual(['offered', 'not_offered']);
+    expect(read('Visa sponsorship, relocation: not provided.')).toEqual(['not_offered', 'not_offered']);
+    expect(read('We cannot offer relocation, visa sponsorship or housing.')).toEqual(['not_offered', 'not_offered']);
+  });
+
+  it('a copy without an address or requisition does not clear the way for another one', () => {
+    const entry = (fields: Record<string, string>) => listing({ jobId: '1', ...fields });
+    const first = entry({ applyUrl: 'https://careers.example.com/jobs/1', requisitionId: 'R-1' });
+    const merged = mergeImportedListings(mergeImportedListings([first], [entry({})]), []);
+    expect(merged).toMatchObject([{ applyUrl: first.applyUrl, requisitionId: 'R-1', warnings: [] }]);
+    for (const other of <Record<string, string>[]>[{ applyUrl: 'https://other.example.net/jobs/1' }, { requisitionId: 'R-2' }]) {
+      const [kept] = mergeImportedListings(merged, [entry(other)]);
+      expect(kept).toMatchObject({ applyUrl: first.applyUrl, requisitionId: 'R-1' });
+      expect(kept!.warnings.map((w) => w.code)).toContain('identity_conflict');
+    }
+  });
+
+  it('a title that only gains "(m/f/d)" is the same entry', () => {
+    const [kept] = mergeImportedListings([listing({ jobId: '1', title: 'Editor' })], [listing({ jobId: '1', title: 'Editor (m/f/d)' })]);
+    expect(kept).toMatchObject({ title: 'Editor (m/f/d)', warnings: [] });
+  });
+
+  it('a duration is met when every skill it could mean reaches it', () => {
+    const own: MatchFact[] = [{ id: 'a', kind: 'skill', value: 'Python', verified: true, years: 6 }, { id: 'b', kind: 'experience', value: 'data engineer', verified: true, years: 7 }];
+    const status = (years: number) => shortlist([listing({}, { description: `Requirements:\n- ${years} years as a data engineer with Python` })], {}, { facts: own });
+    const of = (years: number) => [...status(years).jobs, ...status(years).review][0]!.match.requirements[0]!.status;
+    expect([of(5), of(7)]).toEqual(['met', 'uncertain']);
+  });
+
   it('keeps contradictory reposts and ambiguous durations visible without claiming a match', () => {
     const a = listing({ requisitionId: 'E-42', remote: 'Remote', sponsorship: 'Yes' }, { description: 'Required: 5 years of Python and SQL' });
     const b = listing({ requisitionId: 'E-42', remote: 'On site', sponsorship: 'No' }, { sourceId: 'another-board' });

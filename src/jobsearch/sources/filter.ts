@@ -38,19 +38,64 @@ export interface ListingFilter extends LocationFilter {
   requireSponsorship?: boolean;
 }
 
+/** Countries of the four markets, by their names in the supported listing languages. */
+const COUNTRIES = 'AT BE BG CH CY CZ DE DK EE ES FI FR GB GR HR HU IE IS IT LI LT LU LV MT NL NO PL PT RO SE SI SK CA AE US'.split(' ');
+let countryNames: Map<string, string> | undefined;
+function countryOf(text: string | undefined): string | undefined {
+  if (!text) return undefined;
+  const plain = (value: string) => fold(value).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  countryNames ??= new Map([
+    ...COUNTRIES.map((code) => [code.toLowerCase(), code] as const),
+    ...['en', 'de', 'fr', 'it', 'es', 'ar'].flatMap((language) => {
+      const names = new Intl.DisplayNames([language], { type: 'region' });
+      return COUNTRIES.map((code) => [plain(names.of(code) ?? code), code] as const);
+    }),
+    ['uae', 'AE'], ['emirates', 'AE'], ['uk', 'GB'], ['great britain', 'GB'], ['usa', 'US'],
+  ]);
+  return countryNames.get(plain(text));
+}
+
+const words = (value: string) => fold(value).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const parts = (value: string | undefined) => (value ?? '').split(/[,;()/|]/).map((part) => part.trim()).filter(Boolean);
+
+/** Every country a listing publishes. A two-letter code counts in the country field only: "BE" in a place is a canton. */
+function countriesOf(l: JobListing): Set<string> {
+  const named = [...parts(l.location.raw).filter((part) => part.length > 2), ...parts(l.location.country)].flatMap((part) => countryOf(part) ?? []);
+  if (!named.length && l.provenance.market === 'switzerland' && cantonsOf(l.location.raw).length) named.push('CH');
+  return new Set(named);
+}
+
+/**
+ * Whether the listing is at the wanted place: "Berlin", "Germany" or "Berlin, Germany". A country is compared as a
+ * country. Refused only when something else is published; what is missing or unclear is `null`.
+ */
+function atPlace(l: JobListing, wanted: string): boolean | null {
+  const text = words([l.location.raw, l.location.country].filter(Boolean).join(' '));
+  const has = (place: string) => ` ${text} `.includes(` ${words(place)} `);
+  if (has(wanted)) return true;
+  if (!text || l.remote === 'remote') return null;
+  const wantedParts = parts(wanted);
+  // "Bern, BE" on a Swiss board names the canton, not Belgium.
+  const asCountry = (part: string | undefined) => (part && l.provenance.market === 'switzerland' && part in CANTONS ? undefined : countryOf(part));
+  const whole = asCountry(wanted.trim());
+  const country = whole ?? (wantedParts.length > 1 ? asCountry(wantedParts.at(-1)) : undefined);
+  const published = countriesOf(l);
+  const inCountry = !country ? null : published.size ? published.has(country) : null;
+  if (whole) return inCountry;
+  if (inCountry === false) return false;
+  const city = (country ? wantedParts.slice(0, -1) : [wanted]).join(', ');
+  const cantons = l.provenance.market === 'switzerland' ? cantonsOf(city) : [];
+  if (has(city) || cantonsOf(l.location.raw).some((canton) => cantons.includes(canton))) return !country || (inCountry && published.size === 1) ? true : null;
+  // Only a country is published: it does not say which city.
+  return parts(l.location.raw).every((part) => countryOf(part)) ? null : false;
+}
+
 type Criterion = 'published location' | 'canton' | 'work arrangement' | 'published language' | 'visa sponsorship';
 
 /** Returns each selected criterion and what this listing actually states. */
 export function filterEvidence(l: JobListing, f: ListingFilter): Partial<Record<Criterion, boolean | null>> {
   const checks: Partial<Record<Criterion, boolean | null>> = {};
-  const words = (value: string) => fold(value).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-  const wantedLocation = f.location && words(f.location);
-  if (wantedLocation) {
-    const published = words([l.location.raw, l.location.country].filter(Boolean).join(' '));
-    const wantedCantons = l.provenance.market === 'switzerland' ? cantonsOf(f.location) : [];
-    const matches = ` ${published} `.includes(` ${wantedLocation} `) || cantonsOf(l.location.raw).some((canton) => wantedCantons.includes(canton));
-    checks['published location'] = matches ? true : !published || l.remote === 'remote' ? null : false;
-  }
+  if (f.location && words(f.location)) checks['published location'] = atPlace(l, f.location);
   if (f.cantons?.length) {
     const cantons = cantonsOf(l.location.raw);
     checks.canton = cantons.length ? cantons.some((code) => f.cantons!.includes(code)) : null;

@@ -80,6 +80,18 @@ describe('priority sources', () => {
     expect(result.rejected[0]?.reason).toMatch(/another market/);
   });
 
+  it('accepts the former address of a board in the address field, and no other board', () => {
+    const at = (url: string) => importListings({ source: JOB_SOURCES.find((x) => x.id === 'foundit-gulf')!, market: 'uae', locale: 'en-AE', content: 'Title: Editor\nCompany: Example Ltd', url, retrievedAt: '2027-01-02T00:00:00Z' });
+    expect(at('https://www.monstergulf.com/job/1')).toMatchObject({ listings: [{ title: 'Editor' }], rejected: [] });
+    expect(at('https://www.indeed.com/job/1').rejected[0]?.reason).toContain('does not belong to');
+  });
+
+  it.each([['foundit-gulf', 'uae', 'https://www.monstergulf.com/job/1'], ['indeed', 'canada', 'https://www.workopolis.com/job/1']] as const)('imports a listing with the former address of %s', (id, market, url) => {
+    const out = importListings({ source: source(id), market, retrievedAt: at, content: `Title: Engineer\nEmployer: Example Robotics\nSource URL: ${url}` });
+    expect(out.rejected).toEqual([]);
+    expect(out.listings[0]).toMatchObject({ applyUrl: url, provenance: { sourceId: id } });
+  });
+
   it('preserves the original application link separately from the posting address', () => {
     const board = 'https://www.jobs.ch/en/vacancies/synthetic-1?trk=board';
     const original = 'https://careers.example.test/apply/12?utm_source=board&role=12';
