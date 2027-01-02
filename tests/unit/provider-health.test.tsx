@@ -8,13 +8,13 @@ import { describe, expect, it } from 'vitest';
 import { listLocalModels, probeProvider, type ProbeFetch } from '../../src/agent/providers/localProviders';
 import { ProviderHealth } from '../../src/agent/providers/ProviderHealth';
 import { ProviderStore } from '../../src/agent/providers/ProviderStore';
-import { createProvider } from '../../src/agent/providers/providerFactory';
+import { createProvider, testProvider } from '../../src/agent/providers/providerFactory';
 import { providerEscalation } from '../../src/agent/recovery/RecoverySupervisor';
 import { classifyProviderError } from '../../src/agent/recovery/failureTaxonomy';
 import type { ModelProviderConfig } from '../../src/agent/types';
 import type { KeyValueArea } from '../../src/storage/settings/SettingsStore';
 import { ProviderStatusPanel } from '../../src/ui/components/ProviderStatus';
-import { isLocalBaseUrl, modelLabel } from '../../src/ui/components/ProviderSettings';
+import { connectionResult, isLocalBaseUrl, modelLabel } from '../../src/ui/components/ProviderSettings';
 
 const EXT = 'chrome-extension://fakefakefakefakefakefakefakefake';
 const OLLAMA = 'http://localhost:11434/v1';
@@ -248,6 +248,19 @@ describe('local-only inference never falls back to a cloud model', () => {
 });
 
 describe('side panel connection status', () => {
+  it.each<[string, Record<string, Route>, string, RegExp]>([
+    ['a blocked origin', { ...healthy, 'POST /api/show qwen3:8b': { status: 403 } }, 'qwen3:8b', /OLLAMA_ORIGINS/],
+    ['a model without tool calling', healthy, 'gemma2:2b', /does not support tool calling/],
+  ])('a connection test that stops before the request does not say it connected: %s', async (_name, routes, model, problem) => {
+    let sent = 0;
+    const provider = { complete: async () => { sent++; throw new Error('not expected'); } } as unknown as Parameters<typeof testProvider>[0];
+    const shown = connectionResult(await testProvider(provider, { baseUrl: OLLAMA, model }, server(routes).fetchFn));
+    expect(shown).toMatchObject({ tone: 'error', text: expect.stringMatching(problem) });
+    expect(shown.text).not.toContain('Connected');
+    expect(sent).toBe(0);
+    expect(connectionResult({ latencyMs: 12, probe: { kind: 'ollama', reachable: true, status: 'ready', supportsTools: true, problems: [] } })).toEqual({ tone: 'ok', text: 'Connected in 12 ms. tool calling supported.' });
+  });
+
   it('shows what is running and what to do when it is not', () => {
     const ready = renderToStaticMarkup(<ProviderStatusPanel view={{ configured: true, kind: 'ollama', baseUrl: OLLAMA, model: 'qwen3:8b', localOnly: true, status: 'ready', problems: [], serverVersion: '0.12.6', supportsTools: true, supportsThinking: true, runtimeContext: 8192 }} />);
     expect(ready).toContain('Ready');
